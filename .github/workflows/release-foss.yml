@@ -27,11 +27,15 @@ jobs:
         run: chmod +x ./gradlew
 
       - name: Decode release keystore (optional for signed FOSS builds)
-        if: ${{ secrets.THBWIKI_KEYSTORE_BASE64 != '' }}
         env:
           THBWIKI_KEYSTORE_BASE64: ${{ secrets.THBWIKI_KEYSTORE_BASE64 }}
         run: |
-          echo "$THBWIKI_KEYSTORE_BASE64" | base64 --decode > thbwiki-release.jks
+          if [ -n "$THBWIKI_KEYSTORE_BASE64" ]; then
+            echo "$THBWIKI_KEYSTORE_BASE64" | base64 --decode > thbwiki-release.jks
+            echo "Keystore decoded for signed FOSS build."
+          else
+            echo "No keystore secret configured; building unsigned FOSS APK."
+          fi
 
       - name: Verify unit tests compile & build fossRelease APK
         env:
