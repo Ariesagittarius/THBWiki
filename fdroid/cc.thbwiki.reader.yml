@@ -1,0 +1,31 @@
+AntiFeatures:
+  Tracking:
+    en-US: Uses the open-source PostHog SDK by default for lightweight anonymous usage analytics to optimize user experience (can be disabled anytime in Settings).
+    zh-CN: 为优化用户体验，默认启用开源 PostHog 轻量匿名统计（不含个人身份信息，可在设置中随时关闭）。
+
+Categories:
+  - Reading
+License: GPL-3.0-only
+WebSite: https://thwiki.cc
+SourceCode: https://github.com/Ariesagittarius/THBWiki
+IssueTracker: https://github.com/Ariesagittarius/THBWiki/issues
+Changelog: https://github.com/Ariesagittarius/THBWiki/releases
+
+AutoName: THBWiki
+
+RepoType: git
+Repo: https://github.com/Ariesagittarius/THBWiki.git
+
+Builds:
+  - versionName: 1.7.3
+    versionCode: 19
+    commit: v1.7.3
+    subdir: app
+    gradle:
+      - fossRelease
+    output: build/outputs/apk/fossRelease/app-fossRelease-unsigned.apk
+
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+CurrentVersion: 1.7.3
+CurrentVersionCode: 19

@@ -1,0 +1,10 @@
+THBWiki is a 100% native, zero-WebView Android reader for THBWiki (thwiki.cc), the Chinese Touhou Project encyclopedia, built with Jetpack Compose and Material 3.
+
+Key features:
+- Native article parser & renderer supporting THBWiki template families (infoboxes, music rooms, translation tables, navboxes, disambiguation pages, Omikuji cards, and native LaTeX math).
+- Semantic MediaWiki (SMW) advanced search with freeform property builder, multi-value OR logic, curated templates, and in-article semantic property pivot lookup.
+- CirrusSearch full-text search with namespace and title scope filters.
+- Adaptive Material 3 themes, font-weight tuning, reading history, bookmarks, and predictive back gestures.
+
+Analytics & privacy disclosure:
+To optimize reading experience and UI compatibility, this app includes the open-source PostHog Android SDK (MIT license) enabled by default for lightweight anonymous usage analytics (screen views and app/device version distribution only; no personal identity or session replay). You can disable it at any time in Settings.

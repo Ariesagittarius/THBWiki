@@ -1,0 +1,28 @@
+# Gradle & Build outputs
+.gradle/
+.kotlin/
+build/
+app/build/
+captures/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Local IDE & SDK configuration
+local.properties
+.idea/
+*.iml
+
+# Keystores & signing secrets (NEVER commit)
+*.jks
+*.keystore
+
+# Local helper scripts & build logs
+_build_*.bat
+_build_*.log
+_build_*.done
+build_*.log
+build_*.done
+_serve_*.py
+serve_*.py

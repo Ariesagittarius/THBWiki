@@ -1,0 +1,4 @@
+- Added Semantic MediaWiki (SMW) filter mode with freeform property builder, multi-value OR queries, and templates
+- Added in-article semantic property inspector with one-tap and multi-select pivot search
+- Added CirrusSearch namespace and title scope filters
+- Improved scroll-reactive filter bar auto-hide and navigation transitions
