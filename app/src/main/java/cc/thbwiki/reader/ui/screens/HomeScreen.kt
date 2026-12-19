@@ -62,6 +62,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -1005,10 +1006,15 @@ fun HomeScreen(
     }
 
     if (showThemeSheet) {
-        ModalBottomSheet(onDismissRequest = { showThemeSheet = false }) {
+        val themeSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showThemeSheet = false },
+            sheetState = themeSheetState
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .nestedScroll(rememberSmoothBottomSheetNestedScroll())
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 22.dp, vertical = 14.dp)
                     .navigationBarsPadding(),

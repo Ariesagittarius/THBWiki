@@ -828,9 +828,13 @@ internal fun NestedListView(
 }
 
 /**
- * Coordinates scrollable lists inside Material 3 ModalBottomSheet so flinging or scrolling
- * back to the top transitions smoothly into native stretch overscroll without jolting/pausing
- * the ModalBottomSheet anchor, while preserving direct pull-down-to-dismiss when already at top.
+ * Coordinates scrollable content inside Material 3 ModalBottomSheet so flinging or scrolling
+ * to either the top or bottom boundary transitions smoothly into native stretch overscroll
+ * without jolting/pausing the ModalBottomSheet anchor, while preserving direct
+ * pull-down-to-dismiss when already at the top.
+ *
+ * Note: For `Column(... .verticalScroll(...))`, place `.nestedScroll(...)` BEFORE
+ * `.verticalScroll(...)` so it sits between `ModalBottomSheet` and the scrollable child.
  */
 @Composable
 fun rememberSmoothBottomSheetNestedScroll(): NestedScrollConnection = remember {
@@ -850,6 +854,9 @@ fun rememberSmoothBottomSheetNestedScroll(): NestedScrollConnection = remember {
             if (available.y > 0f && (source == NestedScrollSource.SideEffect || listScrolledDownwardInGesture)) {
                 return Offset(0f, available.y)
             }
+            if (available.y < 0f) {
+                return Offset(0f, available.y)
+            }
             return Offset.Zero
         }
 
@@ -857,9 +864,10 @@ fun rememberSmoothBottomSheetNestedScroll(): NestedScrollConnection = remember {
             consumed: Velocity,
             available: Velocity
         ): Velocity {
-            val shouldAbsorb = available.y > 0f && (consumed.y > 0f || listScrolledDownwardInGesture)
+            val absorbTop = available.y > 0f && (consumed.y > 0f || listScrolledDownwardInGesture)
+            val absorbBottom = available.y < 0f
             listScrolledDownwardInGesture = false
-            return if (shouldAbsorb) Velocity(0f, available.y) else Velocity.Zero
+            return if (absorbTop || absorbBottom) Velocity(0f, available.y) else Velocity.Zero
         }
     }
 }
