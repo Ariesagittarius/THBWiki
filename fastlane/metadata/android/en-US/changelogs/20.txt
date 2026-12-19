@@ -1,0 +1,5 @@
+1. Smooth audio fade-out on pause and pop-free track transitions, plus Music Room auto-play-next modes
+2. Inline MP3 and native MIDI playback in music entry source tables and File:*.mid pages
+3. Generic Special:RandomInCategory support (e.g. omikuji draw) with one-tap redraw banner
+4. Redesigned multi-language and untranslated lyrics UI
+5. Minimalist Settings feedback box via PostHog and third-party client attribution

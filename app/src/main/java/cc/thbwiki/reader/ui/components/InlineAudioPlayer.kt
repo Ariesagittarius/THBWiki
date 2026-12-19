@@ -626,7 +626,7 @@ object InlineAudioController {
             }
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "THBWiki-Android/1.7.3")
+                .header("User-Agent", "THBWiki-Android/1.7.4")
                 .build()
             midiHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null

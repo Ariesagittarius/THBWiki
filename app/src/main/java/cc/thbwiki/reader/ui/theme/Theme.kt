@@ -1375,50 +1375,6 @@ fun DeveloperFeedbackCard(
 }
 
 /**
- * Minimalist custom vector QQ penguin silhouette icon.
- */
-@Composable
-private fun QqBadgeIcon(
-    tint: Color,
-    modifier: Modifier = Modifier
-) {
-    Canvas(modifier = modifier.size(16.dp)) {
-        val w = size.width
-        val h = size.height
-        // Head
-        drawCircle(
-            color = tint,
-            radius = w * 0.27f,
-            center = androidx.compose.ui.geometry.Offset(w * 0.50f, h * 0.30f)
-        )
-        // Body oval
-        drawOval(
-            color = tint,
-            topLeft = androidx.compose.ui.geometry.Offset(w * 0.21f, h * 0.38f),
-            size = androidx.compose.ui.geometry.Size(w * 0.58f, h * 0.50f)
-        )
-        // Left & right wings
-        drawOval(
-            color = tint,
-            topLeft = androidx.compose.ui.geometry.Offset(w * 0.10f, h * 0.44f),
-            size = androidx.compose.ui.geometry.Size(w * 0.22f, h * 0.32f)
-        )
-        drawOval(
-            color = tint,
-            topLeft = androidx.compose.ui.geometry.Offset(w * 0.68f, h * 0.44f),
-            size = androidx.compose.ui.geometry.Size(w * 0.22f, h * 0.32f)
-        )
-        // Scarf accent cut
-        drawRoundRect(
-            color = Color.White.copy(alpha = 0.88f),
-            topLeft = androidx.compose.ui.geometry.Offset(w * 0.28f, h * 0.45f),
-            size = androidx.compose.ui.geometry.Size(w * 0.44f, h * 0.09f),
-            cornerRadius = androidx.compose.ui.geometry.CornerRadius(w * 0.05f, w * 0.05f)
-        )
-    }
-}
-
-/**
  * Refined cultural-app author signature card inside Settings sheet.
  */
 @Composable
@@ -1426,8 +1382,6 @@ fun DeveloperAboutCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val primary = MaterialTheme.colorScheme.primary
-    val tertiary = MaterialTheme.colorScheme.tertiary
 
     fun copyText(label: String, value: String) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -1478,62 +1432,39 @@ fun DeveloperAboutCard(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            Surface(
+                onClick = {
+                    copyText("邮箱", "ariesagittarius233@gmail.com")
+                    runCatching {
+                        context.startActivity(
+                            Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:ariesagittarius233@gmail.com"))
+                        )
+                    }
+                },
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Surface(
-                    onClick = { copyText("QQ", "2477252192") },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                    modifier = Modifier.weight(0.42f)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        QqBadgeIcon(tint = MaterialTheme.colorScheme.onPrimaryContainer)
-                        androidx.compose.material3.Text(
-                            text = "2477252192",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1
-                        )
-                    }
-                }
-                Surface(
-                    onClick = {
-                        copyText("邮箱", "ariesagittarius233@gmail.com")
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:ariesagittarius233@gmail.com"))
-                            )
-                        }
-                    },
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
-                    modifier = Modifier.weight(0.58f)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Email,
-                            contentDescription = "邮箱",
-                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        androidx.compose.material3.Text(
-                            text = "ariesagittarius233@gmail.com",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            maxLines = 1,
-                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Email,
+                        contentDescription = "邮箱",
+                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    androidx.compose.material3.Text(
+                        text = "ariesagittarius233@gmail.com",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                    )
                 }
             }
         }

@@ -1068,7 +1068,15 @@ fun HomeScreen(
                     DeveloperFeedbackCard()
                 }
                 DeveloperAboutCard()
-                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "本应用为第三方独立开发，非 THBWiki 官方客户端",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp, bottom = 8.dp)
+                )
             }
         }
     }
