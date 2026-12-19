@@ -57,7 +57,9 @@ fun LyricsSheetCard(
     onFootnoteClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var mode by rememberSaveable(sheet.title, sheet.lines.size) { mutableIntStateOf(0) } // 0=双语, 1=仅原文, 2=仅中译
+    var mode by rememberSaveable(sheet.title, sheet.lines.size, sheet.hasTranslation) {
+        mutableIntStateOf(if (sheet.hasTranslation) 0 else 1)
+    } // 0=原译对照, 1=仅原文, 2=仅译文
     var showTime by rememberSaveable(sheet.title) { mutableStateOf(true) }
 
     Surface(
@@ -156,7 +158,7 @@ fun LyricsSheetCard(
             }
 
             if (sheet.hasTranslation) {
-                val tabs = listOf("双语对照", "仅原文", "仅中译")
+                val tabs = listOf("原译对照", "仅原文", "仅译文")
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     tabs.forEachIndexed { idx, label ->
                         SegmentedButton(

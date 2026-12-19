@@ -185,6 +185,8 @@ object WikiDslParsers {
                 if (idx > 0) {
                     val k = pair.substring(0, idx).trim()
                     val v = cleanWikiMarkup(pair.substring(idx + 1).trim())
+                        .trimEnd('，', ',', '、', '；', ';')
+                        .trim()
                     if (k.isNotBlank() && v.isNotBlank()) {
                         metadata[k] = v
                     }
@@ -198,59 +200,126 @@ object WikiDslParsers {
             rawWikitext.replace(infoRegex, "")
         }
 
+        val originalLangKeys = setOf("ja", "en", "ko", "fr", "de", "la", "ru", "es", "it", "text")
+        val translationKeys = setOf("zh", "zh-hans", "zh-hant", "trans")
+
         var curTime = ""
-        var curJa = ""
+        val curOriginals = linkedMapOf<String, String>()
         var curZh = ""
-        var curEn = ""
 
         fun flushLine() {
-            if (curJa.isNotBlank() || curZh.isNotBlank() || curEn.isNotBlank()) {
-                lines += LyricLine(
-                    timestamp = curTime,
-                    ja = cleanWikiMarkup(curJa),
-                    zh = cleanWikiMarkup(curZh),
-                    en = cleanWikiMarkup(curEn)
-                )
+            val cleanOrig = curOriginals.mapValues { cleanWikiMarkup(it.value) }.filterValues { it.isNotBlank() }
+            val cleanZh = cleanWikiMarkup(curZh)
+            if (cleanOrig.isNotEmpty() || cleanZh.isNotBlank()) {
+                val origEntries = cleanOrig.entries.toList()
+                val primary = origEntries.firstOrNull()
+                val secondary = origEntries.getOrNull(1)
+                if (primary != null) {
+                    lines += LyricLine(
+                        timestamp = curTime,
+                        originalText = primary.value,
+                        originalLang = primary.key,
+                        translationText = cleanZh,
+                        translationLang = if (cleanZh.isNotBlank()) "zh" else "",
+                        secondaryOriginalText = secondary?.value.orEmpty(),
+                        secondaryOriginalLang = secondary?.key.orEmpty(),
+                        ja = cleanOrig["ja"].orEmpty(),
+                        zh = cleanZh,
+                        en = cleanOrig["en"].orEmpty()
+                    )
+                } else {
+                    // Chinese-only original lyric line
+                    lines += LyricLine(
+                        timestamp = curTime,
+                        originalText = cleanZh,
+                        originalLang = "zh",
+                        translationText = "",
+                        translationLang = "",
+                        zh = cleanZh
+                    )
+                }
             }
             curTime = ""
-            curJa = ""
+            curOriginals.clear()
             curZh = ""
-            curEn = ""
         }
+
+        val keyValueRegex = Regex("""^([a-zA-Z][a-zA-Z0-9-]*)\s*=(.*)$""")
 
         for (rawLine in bodyText.lines()) {
             val line = rawLine.trim()
             if (line.isBlank() || line == "__LYRICS__" || line.startsWith("[[分类:")) continue
 
-            when {
-                line.startsWith("sep=", ignoreCase = true) || line == "---" -> {
-                    flushLine()
-                    if (lines.lastOrNull()?.isSeparator != true) {
-                        lines += LyricLine(isSeparator = true)
+            val kv = keyValueRegex.matchEntire(line)
+            if (kv != null) {
+                val key = kv.groupValues[1].lowercase()
+                val value = kv.groupValues[2].trim()
+                when {
+                    key == "sep" -> {
+                        flushLine()
+                        if (lines.lastOrNull()?.isSeparator != true) {
+                            lines += LyricLine(isSeparator = true)
+                        }
+                    }
+                    key == "time" -> {
+                        if (curOriginals.isNotEmpty() || curZh.isNotBlank()) flushLine()
+                        curTime = value
+                    }
+                    key in originalLangKeys -> {
+                        if (curOriginals.containsKey(key)) flushLine()
+                        if (value.isNotBlank()) curOriginals[key] = value
+                    }
+                    key in translationKeys -> {
+                        if (value.isNotBlank()) curZh = value
                     }
                 }
-                line.startsWith("time=", ignoreCase = true) -> {
-                    if (curJa.isNotBlank() || curZh.isNotBlank() || curEn.isNotBlank()) flushLine()
-                    curTime = line.substringAfter("=").trim()
+            } else if (line == "---") {
+                flushLine()
+                if (lines.lastOrNull()?.isSeparator != true) {
+                    lines += LyricLine(isSeparator = true)
                 }
-                line.startsWith("ja=", ignoreCase = true) -> {
-                    if (curJa.isNotBlank()) flushLine()
-                    curJa = line.substringAfter("=").trim()
-                }
-                line.startsWith("zh=", ignoreCase = true) -> {
-                    curZh = line.substringAfter("=").trim()
-                }
-                line.startsWith("en=", ignoreCase = true) -> {
-                    curEn = line.substringAfter("=").trim()
-                }
-                !line.startsWith("{{") && !line.startsWith("}}") -> {
-                    flushLine()
-                    lines += LyricLine(zh = cleanWikiMarkup(line))
+            } else if (!line.startsWith("{{") && !line.startsWith("}}")) {
+                flushLine()
+                val cleaned = cleanWikiMarkup(line)
+                if (cleaned.isNotBlank()) {
+                    lines += LyricLine(originalText = cleaned, originalLang = "other", zh = cleaned)
                 }
             }
         }
         flushLine()
-        return LyricsDocument(title = title, metadata = metadata, lines = lines)
+
+        val metaLangs = metadata["语言"]
+            ?.split(Regex("""[，,、/|]+"""))
+            ?.map { it.trim() }
+            ?.filter { it.isNotBlank() }
+            .orEmpty()
+        val detectedLangs = lines
+            .filterNot { it.isSeparator }
+            .flatMap { listOfNotNull(it.originalLang.takeIf(String::isNotBlank), it.secondaryOriginalLang.takeIf(String::isNotBlank)) }
+            .distinct()
+            .map { langCodeToLabel(it) }
+        val finalLangs = metaLangs.ifEmpty { detectedLangs }
+
+        return LyricsDocument(
+            title = title,
+            metadata = metadata,
+            lines = lines,
+            originalLanguages = finalLangs,
+            hasTranslation = lines.any { !it.isSeparator && it.translationText.isNotBlank() },
+            hasTimestamps = lines.any { !it.isSeparator && it.timestamp.isNotBlank() }
+        )
+    }
+
+    private fun langCodeToLabel(code: String): String = when (code.lowercase()) {
+        "ja" -> "日文"
+        "en" -> "英文"
+        "zh", "zh-hans", "zh-hant" -> "中文"
+        "ko" -> "韩文"
+        "fr" -> "法文"
+        "de" -> "德文"
+        "la" -> "拉丁文"
+        "ru" -> "俄文"
+        else -> code.uppercase()
     }
 
     fun parseOmake(title: String, rawWikitext: String): OmakeDocument {
@@ -325,8 +394,11 @@ object WikiDslParsers {
 
     private fun cleanWikiMarkup(raw: String): String {
         return raw
+            .replace(Regex("""\{\{ruby\|([^|{}]+)\|([^|{}]+)\}\}""", RegexOption.IGNORE_CASE), "$1（$2）")
+            .replace(Regex("""\{\{lang\|[^|{}]+\|([^{}]+)\}\}""", RegexOption.IGNORE_CASE), "$1")
+            .replace(Regex("""\[https?://\S+\s+([^\]]+)\]"""), "$1")
             .replace(Regex("""\[\[(?:[^|\]]*\|)?([^\]]+)\]\]"""), "$1")
-            .replace(Regex("""\{\{[^|{}]+\|([^{}]+)\}\}"""), "$1")
+            .replace(Regex("""\{\{[^|{}]+\|(?:[^{}|]*\|)*([^{}|]+)\}\}"""), "$1")
             .replace(Regex("""\{\{[^{}]+\}\}"""), "")
             .replace(Regex("""'''?"""), "")
             .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")

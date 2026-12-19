@@ -1,4 +1,4 @@
-﻿package cc.thbwiki.reader.ui.components
+package cc.thbwiki.reader.ui.components
 
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -12,6 +12,8 @@ import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,10 +26,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Piano
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,8 +48,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.audio.ThbAudioPlaybackService
 import cc.thbwiki.reader.data.model.WikiBlock
 import kotlinx.coroutines.CoroutineScope
@@ -56,6 +63,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+
+enum class AudioPlaybackMode(val label: String) {
+    PLAYLIST_ORDER("顺序连播"),
+    PLAYLIST_LOOP("列表循环"),
+    REPEAT_ONE("单曲循环"),
+    SINGLE_STOP("播完即停");
+
+    fun next(): AudioPlaybackMode {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
 
 data class AudioTrackMeta(
     val url: String,
@@ -73,16 +98,25 @@ data class AudioPlaybackState(
     val isBuffering: Boolean = false,
     val positionMs: Int = 0,
     val durationMs: Int = 0,
-    val isLooping: Boolean = true,
+    val playbackMode: AudioPlaybackMode = AudioPlaybackMode.PLAYLIST_ORDER,
+    val isLooping: Boolean = false,
+    val isMidi: Boolean = false,
     val error: String? = null
 )
 
+fun isMidiUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val clean = url.substringBefore('?').substringBefore('#').lowercase()
+    return clean.endsWith(".mid") || clean.endsWith(".midi")
+}
+
 /**
- * Single-instance native MediaPlayer controller with proper Android system registration:
- * - AudioFocus (AudioFocusRequest USAGE_MEDIA / CONTENT_TYPE_MUSIC)
- * - ACTION_AUDIO_BECOMING_NOISY headphone unplug auto-pause
- * - System MediaSession + MediaMetadata + PlaybackState + Callback
- * - Foreground MediaPlaybackService notification (Control Center / Lock Screen / Bluetooth)
+ * Single-instance native MediaPlayer controller with:
+ * - Pop-free smooth audio transitions (fade-out on pause, gentle fade-in on resume,
+ *   crisp ramp-down + release + fade-in on track switch to eliminate PCM shockwaves)
+ * - 4-mode playlist auto-advance strategy (顺序连播 / 列表循环 / 单曲循环 / 播完即停)
+ * - Native MIDI (.mid/.midi) playback via AOSP Sonivox EAS GM synthesizer over cached local files
+ * - AudioFocus, ACTION_AUDIO_BECOMING_NOISY, MediaSession, and Foreground MediaPlaybackService
  */
 object InlineAudioController {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -96,8 +130,21 @@ object InlineAudioController {
 
     private var mediaPlayer: MediaPlayer? = null
     private var tickerJob: Job? = null
+    private var fadeJob: Job? = null
+    private var prepareJob: Job? = null
+    private var currentVolume: Float = 1.0f
+    private var playbackToken: Long = 0L
+
     private var playlist: List<AudioTrackMeta> = emptyList()
     private var currentTrackMeta: AudioTrackMeta? = null
+
+    private val midiHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
 
     private val _state = MutableStateFlow(AudioPlaybackState())
     val state: StateFlow<AudioPlaybackState> = _state.asStateFlow()
@@ -114,21 +161,28 @@ object InlineAudioController {
             AudioManager.AUDIOFOCUS_LOSS -> {
                 resumeOnFocusGain = false
                 hasAudioFocus = false
-                pauseInternal(abandonFocus = false)
+                pauseInternal(abandonFocus = false, fadeDurationMs = 180L)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
                 resumeOnFocusGain = _state.value.isPlaying
-                pauseInternal(abandonFocus = false)
+                pauseInternal(abandonFocus = false, fadeDurationMs = 160L)
             }
             AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
-                runCatching { mediaPlayer?.setVolume(0.25f, 0.25f) }
+                val mp = mediaPlayer ?: return@OnAudioFocusChangeListener
+                fadeJob?.cancel()
+                fadeJob = scope.launch { rampVolume(mp, currentVolume, 0.22f, 140L) }
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
                 hasAudioFocus = true
-                runCatching { mediaPlayer?.setVolume(1.0f, 1.0f) }
                 if (resumeOnFocusGain) {
                     resumeOnFocusGain = false
                     resumeInternal()
+                } else {
+                    val mp = mediaPlayer
+                    if (mp != null && _state.value.isPlaying) {
+                        fadeJob?.cancel()
+                        fadeJob = scope.launch { rampVolume(mp, currentVolume, 1.0f, 160L) }
+                    }
                 }
             }
         }
@@ -137,7 +191,7 @@ object InlineAudioController {
     private val noisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
-                pauseInternal(abandonFocus = true)
+                pauseInternal(abandonFocus = true, fadeDurationMs = 120L)
             }
         }
     }
@@ -152,6 +206,23 @@ object InlineAudioController {
     fun mediaSessionToken(): MediaSession.Token? = mediaSession?.sessionToken
 
     fun hasMultipleTracks(): Boolean = playlist.size > 1
+
+    fun setPlaybackMode(mode: AudioPlaybackMode) {
+        val repeatOne = mode == AudioPlaybackMode.REPEAT_ONE
+        runCatching { mediaPlayer?.isLooping = repeatOne }
+        _state.value = _state.value.copy(
+            playbackMode = mode,
+            isLooping = repeatOne
+        )
+    }
+
+    fun cyclePlaybackMode() {
+        setPlaybackMode(_state.value.playbackMode.next())
+    }
+
+    fun toggleLoop() {
+        cyclePlaybackMode()
+    }
 
     fun togglePlay(
         url: String,
@@ -185,6 +256,17 @@ object InlineAudioController {
         startFreshTrack(meta)
     }
 
+    fun playAllFromStart(queue: List<AudioTrackMeta>) {
+        if (queue.isEmpty()) return
+        playlist = queue
+        if (_state.value.playbackMode == AudioPlaybackMode.SINGLE_STOP ||
+            _state.value.playbackMode == AudioPlaybackMode.REPEAT_ONE
+        ) {
+            setPlaybackMode(AudioPlaybackMode.PLAYLIST_ORDER)
+        }
+        startFreshTrack(queue.first())
+    }
+
     fun toggleCurrentPlayPause() {
         val cur = _state.value
         if (cur.activeUrl.isNullOrBlank()) return
@@ -214,12 +296,18 @@ object InlineAudioController {
     }
 
     fun stop() {
+        playbackToken++
+        prepareJob?.cancel()
+        prepareJob = null
         resumeOnFocusGain = false
-        releasePlayer()
+        fadeOutAndReleaseCurrent(durationMs = 140L)
         abandonAudioFocus()
         unregisterNoisyReceiver()
-        val looping = _state.value.isLooping
-        _state.value = AudioPlaybackState(isLooping = looping)
+        val mode = _state.value.playbackMode
+        _state.value = AudioPlaybackState(
+            playbackMode = mode,
+            isLooping = mode == AudioPlaybackMode.REPEAT_ONE
+        )
         currentTrackMeta = null
         mediaSession?.let { session ->
             runCatching {
@@ -248,12 +336,6 @@ object InlineAudioController {
         }
     }
 
-    fun toggleLoop() {
-        val nextLoop = !_state.value.isLooping
-        runCatching { mediaPlayer?.isLooping = nextLoop }
-        _state.value = _state.value.copy(isLooping = nextLoop)
-    }
-
     private fun startFreshTrack(meta: AudioTrackMeta) {
         if (!requestAudioFocus()) {
             _state.value = _state.value.copy(error = "无法获取音频焦点")
@@ -262,9 +344,18 @@ object InlineAudioController {
         ensureMediaSession()
         registerNoisyReceiver()
 
-        releasePlayer()
+        val token = ++playbackToken
+        prepareJob?.cancel()
+        prepareJob = null
+
+        // Crisp pop-free ramp-down and release of any previously playing MediaPlayer
+        fadeOutAndReleaseCurrent(durationMs = 60L)
+
         currentTrackMeta = meta
-        val looping = _state.value.isLooping
+        val mode = _state.value.playbackMode
+        val repeatOne = mode == AudioPlaybackMode.REPEAT_ONE
+        val midi = isMidiUrl(meta.url)
+
         _state.value = AudioPlaybackState(
             activeUrl = meta.url,
             title = meta.title,
@@ -272,86 +363,282 @@ object InlineAudioController {
             album = meta.album,
             isPlaying = false,
             isBuffering = true,
-            isLooping = looping
+            playbackMode = mode,
+            isLooping = repeatOne,
+            isMidi = midi
         )
         syncSystemSession(syncNotification = true)
 
-        val mp = MediaPlayer()
-        mediaPlayer = mp
-        runCatching {
-            mp.setAudioAttributes(audioAttributes)
-            mp.setDataSource(meta.url)
-            mp.isLooping = looping
-            mp.setOnPreparedListener { player ->
-                player.start()
-                _state.value = _state.value.copy(
-                    isPlaying = true,
-                    isBuffering = false,
-                    durationMs = player.duration.coerceAtLeast(0),
-                    positionMs = 0,
-                    error = null
-                )
-                startTicker()
-                syncSystemSession(syncNotification = true)
+        prepareJob = scope.launch {
+            val dataSource = if (midi) {
+                resolveLocalMidiPath(meta.url)
+            } else {
+                meta.url
             }
-            mp.setOnCompletionListener {
-                if (!it.isLooping) {
-                    if (playlist.size > 1) {
-                        skipToNext()
-                    } else {
-                        _state.value = _state.value.copy(isPlaying = false, positionMs = 0)
-                        stopTicker()
-                        abandonAudioFocus()
-                        syncSystemSession(syncNotification = true)
-                    }
-                }
-            }
-            mp.setOnErrorListener { _, _, _ ->
+
+            if (token != playbackToken) return@launch
+
+            if (dataSource.isNullOrBlank()) {
                 _state.value = _state.value.copy(
                     isPlaying = false,
                     isBuffering = false,
-                    error = "播放失败"
+                    error = "MIDI 文件加载失败"
                 )
-                stopTicker()
                 abandonAudioFocus()
                 syncSystemSession(syncNotification = true)
-                true
+                return@launch
             }
-            mp.prepareAsync()
-        }.onFailure {
-            _state.value = _state.value.copy(
-                isPlaying = false,
-                isBuffering = false,
-                error = "无法加载音频"
-            )
-            releasePlayer()
-            abandonAudioFocus()
-            syncSystemSession(syncNotification = true)
+
+            val mp = MediaPlayer()
+            mediaPlayer = mp
+            runCatching {
+                mp.setAudioAttributes(audioAttributes)
+                mp.setDataSource(dataSource)
+                mp.isLooping = _state.value.playbackMode == AudioPlaybackMode.REPEAT_ONE
+                mp.setOnPreparedListener { player ->
+                    if (token != playbackToken || mediaPlayer !== player) {
+                        runCatching { player.release() }
+                        return@setOnPreparedListener
+                    }
+                    // Start at zero gain then smoothly fade in (~75ms) to avoid PCM pop
+                    runCatching {
+                        player.setVolume(0.0f, 0.0f)
+                        currentVolume = 0.0f
+                        player.start()
+                    }
+                    _state.value = _state.value.copy(
+                        isPlaying = true,
+                        isBuffering = false,
+                        durationMs = player.duration.coerceAtLeast(0),
+                        positionMs = 0,
+                        error = null
+                    )
+                    fadeJob?.cancel()
+                    fadeJob = scope.launch {
+                        rampVolume(player, 0.0f, 1.0f, durationMs = 75L, steps = 8)
+                    }
+                    startTicker()
+                    syncSystemSession(syncNotification = true)
+                }
+                mp.setOnCompletionListener { player ->
+                    if (token != playbackToken || mediaPlayer !== player) return@setOnCompletionListener
+                    handleTrackCompletion()
+                }
+                mp.setOnErrorListener { player, _, _ ->
+                    if (token != playbackToken || mediaPlayer !== player) return@setOnErrorListener true
+                    _state.value = _state.value.copy(
+                        isPlaying = false,
+                        isBuffering = false,
+                        error = if (midi) "MIDI 播放失败" else "播放失败"
+                    )
+                    stopTicker()
+                    abandonAudioFocus()
+                    syncSystemSession(syncNotification = true)
+                    true
+                }
+                mp.prepareAsync()
+            }.onFailure {
+                if (token != playbackToken) return@onFailure
+                _state.value = _state.value.copy(
+                    isPlaying = false,
+                    isBuffering = false,
+                    error = if (midi) "无法加载 MIDI" else "无法加载音频"
+                )
+                releasePlayerImmediate(mp)
+                if (mediaPlayer === mp) mediaPlayer = null
+                abandonAudioFocus()
+                syncSystemSession(syncNotification = true)
+            }
         }
     }
 
-    private fun pauseInternal(abandonFocus: Boolean) {
-        runCatching { mediaPlayer?.pause() }
+    private fun handleTrackCompletion() {
+        val mode = _state.value.playbackMode
+        if (mode == AudioPlaybackMode.REPEAT_ONE) {
+            return
+        }
+        val curUrl = _state.value.activeUrl
+        val idx = playlist.indexOfFirst { it.url == curUrl }
+        when (mode) {
+            AudioPlaybackMode.PLAYLIST_ORDER -> {
+                if (playlist.size > 1 && idx in 0 until playlist.lastIndex) {
+                    startFreshTrack(playlist[idx + 1])
+                } else {
+                    finishNaturally()
+                }
+            }
+            AudioPlaybackMode.PLAYLIST_LOOP -> {
+                if (playlist.size > 1 && idx >= 0) {
+                    startFreshTrack(playlist[(idx + 1) % playlist.size])
+                } else {
+                    currentTrackMeta?.let { startFreshTrack(it) } ?: finishNaturally()
+                }
+            }
+            AudioPlaybackMode.SINGLE_STOP -> {
+                finishNaturally()
+            }
+            AudioPlaybackMode.REPEAT_ONE -> Unit
+        }
+    }
+
+    private fun finishNaturally() {
+        _state.value = _state.value.copy(isPlaying = false, positionMs = 0)
+        stopTicker()
+        abandonAudioFocus()
+        syncSystemSession(syncNotification = true)
+    }
+
+    /**
+     * Smooth NetEase-Cloud-Music-style fade-out on pause (~260ms).
+     * UI switches to paused immediately while audio volume glides cleanly to 0 before pause().
+     */
+    private fun pauseInternal(abandonFocus: Boolean, fadeDurationMs: Long = 260L) {
+        val mp = mediaPlayer
         _state.value = _state.value.copy(isPlaying = false)
         stopTicker()
         unregisterNoisyReceiver()
-        if (abandonFocus) {
-            abandonAudioFocus()
-        }
         syncSystemSession(syncNotification = true)
+
+        fadeJob?.cancel()
+        if (mp != null && runCatching { mp.isPlaying }.getOrDefault(false)) {
+            val startVol = currentVolume.coerceIn(0f, 1f)
+            fadeJob = scope.launch {
+                rampVolume(mp, startVol, 0.0f, durationMs = fadeDurationMs, steps = 16)
+                // Only pause if user did not resume during the fade
+                if (!_state.value.isPlaying && mediaPlayer === mp) {
+                    runCatching { mp.pause() }
+                    if (abandonFocus) abandonAudioFocus()
+                }
+            }
+        } else {
+            runCatching { mp?.pause() }
+            if (abandonFocus) abandonAudioFocus()
+        }
     }
 
+    /**
+     * Smooth gentle fade-in on resume (~150ms).
+     */
     private fun resumeInternal() {
+        val mp = mediaPlayer ?: return
         if (!requestAudioFocus()) return
         ensureMediaSession()
         registerNoisyReceiver()
+
+        fadeJob?.cancel()
+        val wasPlaying = runCatching { mp.isPlaying }.getOrDefault(false)
+        val startVol = if (wasPlaying) currentVolume.coerceIn(0f, 1f) else 0.02f
         runCatching {
-            mediaPlayer?.setVolume(1.0f, 1.0f)
-            mediaPlayer?.start()
+            if (!wasPlaying) {
+                mp.setVolume(startVol, startVol)
+                currentVolume = startVol
+                mp.start()
+            }
         }
         _state.value = _state.value.copy(isPlaying = true, error = null)
+        fadeJob = scope.launch {
+            rampVolume(mp, startVol, 1.0f, durationMs = 150L, steps = 12)
+        }
         startTicker()
         syncSystemSession(syncNotification = true)
+    }
+
+    /**
+     * Detaches the currently active MediaPlayer immediately and fades it down cleanly
+     * over ~60ms before stop()/release(), eliminating PCM clicks/pops on track switch.
+     */
+    private fun fadeOutAndReleaseCurrent(durationMs: Long) {
+        stopTicker()
+        fadeJob?.cancel()
+        fadeJob = null
+        val old = mediaPlayer ?: return
+        mediaPlayer = null
+        val startVol = currentVolume.coerceIn(0f, 1f)
+        val wasPlaying = runCatching { old.isPlaying }.getOrDefault(false)
+        if (!wasPlaying || startVol <= 0.01f || durationMs <= 0L) {
+            releasePlayerImmediate(old)
+            return
+        }
+        scope.launch {
+            val steps = 6
+            val stepDelay = (durationMs / steps).coerceAtLeast(8L)
+            for (i in 1..steps) {
+                val frac = 1f - (i.toFloat() / steps.toFloat())
+                val v = (startVol * frac * frac).coerceIn(0f, 1f)
+                runCatching { old.setVolume(v, v) }
+                delay(stepDelay)
+            }
+            releasePlayerImmediate(old)
+        }
+    }
+
+    private fun releasePlayerImmediate(mp: MediaPlayer?) {
+        if (mp == null) return
+        runCatching {
+            mp.setVolume(0f, 0f)
+            if (mp.isPlaying) mp.pause()
+            mp.stop()
+        }
+        runCatching { mp.release() }
+    }
+
+    private suspend fun rampVolume(
+        mp: MediaPlayer,
+        from: Float,
+        to: Float,
+        durationMs: Long,
+        steps: Int = 14
+    ) {
+        if (durationMs <= 0L || steps <= 1) {
+            val clamped = to.coerceIn(0f, 1f)
+            runCatching { mp.setVolume(clamped, clamped) }
+            currentVolume = clamped
+            return
+        }
+        val stepDelay = (durationMs / steps).coerceAtLeast(8L)
+        for (i in 1..steps) {
+            val t = i.toFloat() / steps.toFloat()
+            // Smooth cubic ease-out curve for natural perceptual loudness fade
+            val eased = if (to < from) {
+                1f - (1f - t) * (1f - t)
+            } else {
+                t * t * (3f - 2f * t)
+            }
+            val v = (from + (to - from) * eased).coerceIn(0f, 1f)
+            val ok = runCatching { mp.setVolume(v, v) }.isSuccess
+            if (!ok) return
+            currentVolume = v
+            delay(stepDelay)
+        }
+    }
+
+    private suspend fun resolveLocalMidiPath(url: String): String? = withContext(Dispatchers.IO) {
+        val ctx = appContext ?: return@withContext null
+        runCatching {
+            val dir = File(ctx.cacheDir, "midi_cache").apply { mkdirs() }
+            val hash = MessageDigest.getInstance("SHA-256")
+                .digest(url.toByteArray())
+                .joinToString("") { "%02x".format(it) }
+                .take(24)
+            val outFile = File(dir, "$hash.mid")
+            if (outFile.exists() && outFile.length() > 16L) {
+                return@runCatching outFile.absolutePath
+            }
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "THBWiki-Android/1.7.3")
+                .build()
+            midiHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@runCatching null
+                val bytes = resp.body?.bytes() ?: return@runCatching null
+                if (bytes.size < 16) return@runCatching null
+                val tmp = File(dir, "$hash.tmp")
+                tmp.writeBytes(bytes)
+                if (outFile.exists()) outFile.delete()
+                tmp.renameTo(outFile)
+                outFile.absolutePath
+            }
+        }.getOrNull()
     }
 
     private fun ensureMediaSession() {
@@ -489,7 +776,7 @@ object InlineAudioController {
                         durationMs = dur.coerceAtLeast(0)
                     )
                 }
-                delay(400)
+                delay(350)
             }
         }
     }
@@ -499,18 +786,16 @@ object InlineAudioController {
         tickerJob = null
     }
 
-    private fun releasePlayer() {
-        stopTicker()
-        runCatching {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-        }
-        mediaPlayer = null
-    }
-
     private fun extractNameFromUrl(url: String): String {
         return url.substringAfterLast('/').substringBefore('?').ifBlank { "BGM" }
     }
+}
+
+internal fun playbackModeIcon(mode: AudioPlaybackMode) = when (mode) {
+    AudioPlaybackMode.PLAYLIST_ORDER -> Icons.AutoMirrored.Rounded.PlaylistPlay
+    AudioPlaybackMode.PLAYLIST_LOOP -> Icons.Rounded.Repeat
+    AudioPlaybackMode.REPEAT_ONE -> Icons.Rounded.RepeatOne
+    AudioPlaybackMode.SINGLE_STOP -> Icons.Rounded.StopCircle
 }
 
 @Composable
@@ -525,11 +810,22 @@ fun InlineAudioPlayerBar(
     val positionMs = if (isActive) playback.positionMs else 0
     val durationMs = if (isActive) playback.durationMs else 0
     val errorText = if (isActive) playback.error else null
+    val midi = isMidiUrl(track.audioUrl)
+
+    val containerBg by animateColorAsState(
+        targetValue = if (isActive) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        },
+        animationSpec = tween(240),
+        label = "inlineAudioBg"
+    )
 
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow
+        color = containerBg
     ) {
         Column(
             modifier = Modifier
@@ -545,7 +841,7 @@ fun InlineAudioPlayerBar(
                         InlineAudioController.togglePlay(
                             url = track.audioUrl,
                             title = track.title.ifBlank { track.fileName },
-                            artist = track.subtitle.ifBlank { "东方Project" }
+                            artist = track.subtitle.ifBlank { if (midi) "MIDI 合成音源" else "东方Project" }
                         )
                     },
                     shape = CircleShape,
@@ -580,22 +876,59 @@ fun InlineAudioPlayerBar(
                 Spacer(Modifier.width(12.dp))
 
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track.title.ifBlank { track.fileName.ifBlank { "BGM" } },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = track.title.ifBlank { track.fileName.ifBlank { "BGM" } },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (midi) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.tertiaryContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Piano,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = "MIDI",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 10.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
+                            }
+                        }
+                    }
                     val meta = buildString {
-                        if (track.subtitle.isNotBlank()) append(track.subtitle)
+                        if (midi && track.subtitle.isBlank()) {
+                            append("系统合成音源")
+                        } else if (track.subtitle.isNotBlank()) {
+                            append(track.subtitle)
+                        }
                         if (errorText != null) {
                             if (isNotEmpty()) append(" · ")
                             append(errorText)
                         } else if (isActive && durationMs > 0) {
                             if (isNotEmpty()) append(" · ")
                             append("${formatAudioTime(positionMs)} / ${formatAudioTime(durationMs)}")
-                        } else if (track.fileName.isNotBlank() && track.title.isNotBlank()) {
+                        } else if (track.fileName.isNotBlank() && track.title.isNotBlank() && track.fileName != track.title) {
                             if (isNotEmpty()) append(" · ")
                             append(track.fileName)
                         }
@@ -619,16 +952,16 @@ fun InlineAudioPlayerBar(
                 }
 
                 IconButton(
-                    onClick = { InlineAudioController.toggleLoop() },
+                    onClick = { InlineAudioController.cyclePlaybackMode() },
                     modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
-                        imageVector = if (playback.isLooping) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                        contentDescription = "循环",
-                        tint = if (playback.isLooping) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
+                        imageVector = playbackModeIcon(playback.playbackMode),
+                        contentDescription = playback.playbackMode.label,
+                        tint = if (playback.playbackMode == AudioPlaybackMode.SINGLE_STOP) {
                             MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.primary
                         },
                         modifier = Modifier.size(18.dp)
                     )
@@ -643,6 +976,148 @@ fun InlineAudioPlayerBar(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(28.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Compact MD3E inline audio/MIDI playback strip embedded directly inside music entry
+ * source-file data tables (e.g. MP3格式 / 官方MIDI rows), avoiding extra navigation steps.
+ */
+@Composable
+fun CompactTableAudioPlayer(
+    track: WikiBlock.AudioTrack,
+    modifier: Modifier = Modifier
+) {
+    val playback by InlineAudioController.state.collectAsState()
+    val isActive = playback.activeUrl == track.audioUrl
+    val isPlaying = isActive && playback.isPlaying
+    val isBuffering = isActive && playback.isBuffering
+    val positionMs = if (isActive) playback.positionMs else 0
+    val durationMs = if (isActive) playback.durationMs else 0
+    val errorText = if (isActive) playback.error else null
+    val midi = isMidiUrl(track.audioUrl)
+
+    val bg by animateColorAsState(
+        targetValue = if (isActive) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.36f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+        },
+        animationSpec = tween(220),
+        label = "compactAudioBg"
+    )
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = bg
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilledTonalIconButton(
+                    onClick = {
+                        InlineAudioController.togglePlay(
+                            url = track.audioUrl,
+                            title = track.fileName.ifBlank { track.title.ifBlank { "BGM" } },
+                            artist = if (midi) "MIDI 合成音源" else "THBWiki 原声"
+                        )
+                    },
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = if (isPlaying) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.primaryContainer
+                        },
+                        contentColor = if (isPlaying) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        }
+                    ),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    if (isBuffering) {
+                        LoadingIndicator(
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "暂停" else "试听",
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    val label = when {
+                        errorText != null -> errorText
+                        isBuffering -> "加载中…"
+                        isActive && durationMs > 0 -> "${formatAudioTime(positionMs)} / ${formatAudioTime(durationMs)}"
+                        midi -> "试听 MIDI"
+                        else -> "立即试听"
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = if (isActive && durationMs > 0) FontFamily.Monospace else FontFamily.SansSerif
+                        ),
+                        color = when {
+                            errorText != null -> MaterialTheme.colorScheme.error
+                            isActive -> MaterialTheme.colorScheme.primary
+                            else -> MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Surface(
+                    shape = CircleShape,
+                    color = if (midi) {
+                        MaterialTheme.colorScheme.tertiaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    }
+                ) {
+                    Text(
+                        text = if (midi) "MIDI" else track.audioUrl.substringAfterLast('.').substringBefore('?').uppercase().take(4).ifBlank { "AUDIO" },
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 10.sp
+                        ),
+                        color = if (midi) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSecondaryContainer
+                        },
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+
+            if (isActive && durationMs > 0) {
+                Slider(
+                    value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
+                    onValueChange = { InlineAudioController.seekTo(track.audioUrl, it.toInt()) },
+                    valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(24.dp)
                 )
             }
         }

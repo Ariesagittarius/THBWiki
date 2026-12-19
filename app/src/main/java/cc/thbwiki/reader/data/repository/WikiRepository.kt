@@ -40,7 +40,8 @@ data class LoadedArticleBootstrap(
     val lyricsDoc: LyricsDocument? = null,
     val omakeDoc: OmakeDocument? = null,
     val categoryMembers: CategoryMembersPage? = null,
-    val initialAnchor: String? = null
+    val initialAnchor: String? = null,
+    val randomSourceCategory: String? = null
 )
 
 class WikiRepository(
@@ -50,6 +51,7 @@ class WikiRepository(
 ) {
     private val sectionCache = LinkedHashMap<String, ParsedHtmlResult>(32, 0.75f, true)
     private val categoryPoolCache = mutableMapOf<String, List<String>>()
+    private val recentRandomDraws = mutableMapOf<String, ArrayDeque<String>>()
 
     private val wideHeroSeedTitles = listOf(
         // Mainline & spin-off official games
@@ -452,8 +454,22 @@ class WikiRepository(
      */
     suspend fun loadArticleBootstrap(rawTitle: String): LoadedArticleBootstrap = coroutineScope {
         val targetRef = cc.thbwiki.reader.data.model.WikiTargetRef.parse(rawTitle)
-        val title = targetRef.pageTitle.ifBlank { rawTitle.trim() }
+        val requestedTitle = targetRef.pageTitle.ifBlank { rawTitle.trim() }
         val explicitFragment = targetRef.fragment
+
+        // Generic interception for MediaWiki Special:RandomInCategory / 特殊:分类内随机/<Category>
+        // and Special:Random / 特殊:随机页面 (THBWiki blocks direct Special: scrape with HTTP 468).
+        val randomSpecial = parseRandomSpecialTarget(requestedTitle)
+        val (title, randomCategory) = if (randomSpecial != null) {
+            val picked = pickRandomPageForSpecial(randomSpecial)
+                ?: throw IllegalStateException(
+                    if (randomSpecial.isNotBlank()) "分类「$randomSpecial」内暂无可抽取词条"
+                    else "暂无可抽取的随机词条"
+                )
+            picked to randomSpecial
+        } else {
+            requestedTitle to null
+        }
 
         val summaryDeferred = async {
             runCatching { api.fetchPageSummaries(listOf(title), thumbSize = 600).firstOrNull() }.getOrNull()
@@ -502,9 +518,60 @@ class WikiRepository(
                 }
             }
             else -> loadStandardArticle(resolvedTitle, title, explicitFragment, initialSummary, ns)
+        }.let { loaded ->
+            if (randomCategory != null) loaded.copy(randomSourceCategory = randomCategory) else loaded
         }
         recordHistory(result.summary)
         result
+    }
+
+    /**
+     * Parses MediaWiki random special page targets:
+     * - `特殊:分类内随机/<Category>` or `Special:RandomInCategory/<Category>` -> returns `<Category>`
+     * - `特殊:随机页面` or `Special:Random` -> returns `""` (site-wide random)
+     * - Anything else -> returns `null`
+     */
+    private fun parseRandomSpecialTarget(rawTitle: String): String? {
+        val normalized = rawTitle.trim().replace('_', ' ')
+        val randomInCatPrefixes = listOf(
+            "特殊:分类内随机/",
+            "特殊:随机分类内页面/",
+            "Special:RandomInCategory/",
+            "Special:Randomincategory/"
+        )
+        for (prefix in randomInCatPrefixes) {
+            if (normalized.startsWith(prefix, ignoreCase = true)) {
+                val cat = normalized.substring(prefix.length).trim().trim('/')
+                if (cat.isNotBlank()) return cat
+            }
+        }
+        if (normalized.equals("特殊:随机页面", ignoreCase = true) ||
+            normalized.equals("Special:Random", ignoreCase = true) ||
+            normalized.equals("Special:RandomPage", ignoreCase = true)
+        ) {
+            return ""
+        }
+        return null
+    }
+
+    private suspend fun pickRandomPageForSpecial(categoryName: String): String? {
+        if (categoryName.isBlank()) {
+            return api.fetchRandomTitles(1).firstOrNull()
+        }
+        val pool = getCachedCategoryTitles(categoryName, limit = 500)
+        if (pool.isEmpty()) return null
+        val recent = recentRandomDraws.getOrPut(categoryName) { ArrayDeque() }
+        val candidates = pool.filterNot { it in recent }.ifEmpty {
+            recent.clear()
+            pool
+        }
+        val picked = candidates.random()
+        recent.addLast(picked)
+        val maxRemember = (pool.size / 2).coerceIn(1, 24)
+        while (recent.size > maxRemember) {
+            recent.removeFirst()
+        }
+        return picked
     }
 
     private suspend fun loadStandardArticle(

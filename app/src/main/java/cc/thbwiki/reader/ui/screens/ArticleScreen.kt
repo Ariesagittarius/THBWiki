@@ -78,6 +78,7 @@ import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
@@ -1313,6 +1314,67 @@ fun ArticleScreen(
                             )
                         }
                     }
+
+                        // 1.5 Generic MD3E Random-Draw Banner (e.g. 特殊:分类内随机/幻存神签角色页)
+                        if (data.randomSourceCategory != null) {
+                            item(key = "random_draw_banner_${data.summary.title}") {
+                                val cat = data.randomSourceCategory
+                                Surface(
+                                    shape = RoundedCornerShape(22.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Casino,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (cat.isNotBlank()) "随机抽取 · $cat" else "随机词条",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Surface(
+                                            onClick = { loadArticle(forceRefresh = true) },
+                                            shape = CircleShape,
+                                            color = MaterialTheme.colorScheme.tertiary
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Refresh,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onTertiary,
+                                                    modifier = Modifier.size(15.dp)
+                                                )
+                                                Text(
+                                                    text = "再抽一次",
+                                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.onTertiary
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         // 2. SMW Structured Properties — Google Arts & Culture Icon + Key-Value Rows
                         if (data.smwProperties.isNotEmpty()) {
@@ -3092,7 +3154,9 @@ private fun isAudioFilePath(text: String?): Boolean {
         lower.endsWith(".m4a") ||
         lower.endsWith(".flac") ||
         lower.endsWith(".aac") ||
-        lower.endsWith(".opus")
+        lower.endsWith(".opus") ||
+        lower.endsWith(".mid") ||
+        lower.endsWith(".midi")
 }
 
 @OptIn(ExperimentalLayoutApi::class)

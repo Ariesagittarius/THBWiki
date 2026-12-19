@@ -991,6 +991,12 @@ data class DialogueDocument(
 @Immutable
 data class LyricLine(
     val timestamp: String = "",
+    val originalText: String = "",
+    val originalLang: String = "",
+    val translationText: String = "",
+    val translationLang: String = "",
+    val secondaryOriginalText: String = "",
+    val secondaryOriginalLang: String = "",
     val ja: String = "",
     val zh: String = "",
     val en: String = "",
@@ -1001,7 +1007,10 @@ data class LyricLine(
 data class LyricsDocument(
     val title: String,
     val metadata: Map<String, String>,
-    val lines: List<LyricLine>
+    val lines: List<LyricLine>,
+    val originalLanguages: List<String> = emptyList(),
+    val hasTranslation: Boolean = false,
+    val hasTimestamps: Boolean = false
 )
 
 @Immutable

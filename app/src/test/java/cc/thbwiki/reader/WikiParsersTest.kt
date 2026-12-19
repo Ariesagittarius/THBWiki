@@ -107,4 +107,56 @@ class WikiParsersTest {
         assertEquals("序言", omake.sections.first().heading)
         assertEquals(listOf("这是幻想乡的故事。"), omake.sections.first().zhParagraphs)
     }
+
+    @Test
+    fun dataTableExtractsInlineMp3AndMidiAudioTracks() {
+        val html = """
+            <div class="mw-parser-output">
+              <table class="wikitable" border="1">
+                <tbody>
+                  <tr><td width="100"><b>官方MIDI</b></td><td><a href="/%E6%96%87%E4%BB%B6:th08_08.mid" title="文件:th08 08.mid">th08_08.mid</a></td></tr>
+                  <tr><td><b>MP3格式</b></td><td><a href="/%E6%96%87%E4%BB%B6:th08_08.mp3" title="文件:th08 08.mp3">th08_08.mp3</a><br /><audio src="https://upload.thbwiki.cc/9/9c/th08_08.mp3" loop="" controls="" preload="none"></audio></td></tr>
+                </tbody>
+              </table>
+            </div>
+        """.trimIndent()
+        val parsed = WikiHtmlParser.parseSync(html)
+        val table = parsed.blocks.filterIsInstance<WikiBlock.DataTable>().first()
+        val midiCell = table.rows[0][1]
+        val mp3Cell = table.rows[1][1]
+
+        val midiTrack = midiCell.blocks.filterIsInstance<WikiBlock.AudioTrack>().firstOrNull()
+        val mp3Track = mp3Cell.blocks.filterIsInstance<WikiBlock.AudioTrack>().firstOrNull()
+        assertEquals("https://upload.thbwiki.cc/c/c5/th08_08.mid", midiTrack?.audioUrl)
+        assertEquals("https://upload.thbwiki.cc/9/9c/th08_08.mp3", mp3Track?.audioUrl)
+    }
+
+    @Test
+    fun lyricsDslHandlesMixedLanguageAndUntranslatedSongs() {
+        val raw = """
+            __LYRICS__
+            {{歌词信息|
+            | 语言 = 日文，英文，
+            | 翻译 =
+            | 译者 =
+            }}
+            lyrics=
+            time=
+            en=(Fly to the sky…)
+            zh=
+            sep=
+            time=
+            ja={{lang|en|stab&dance}}　{{ruby|天鵞絨|ビロード}}
+            zh=
+        """.trimIndent()
+        val doc = WikiDslParsers.parseLyrics("&dance", raw)
+        assertEquals(false, doc.hasTranslation)
+        assertEquals(listOf("日文", "英文"), doc.originalLanguages)
+        val nonSep = doc.lines.filterNot { it.isSeparator }
+        assertEquals(2, nonSep.size)
+        assertEquals("en", nonSep[0].originalLang)
+        assertEquals("(Fly to the sky…)", nonSep[0].originalText)
+        assertEquals("ja", nonSep[1].originalLang)
+        assertEquals("stab&dance　天鵞絨（ビロード）", nonSep[1].originalText)
+    }
 }

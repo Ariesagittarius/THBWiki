@@ -42,6 +42,7 @@ import cc.thbwiki.reader.data.model.TableCell
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.ui.components.NestedListView
+import cc.thbwiki.reader.ui.components.CompactTableAudioPlayer
 import cc.thbwiki.reader.ui.components.WikiBlockView
 import cc.thbwiki.reader.ui.components.WikiRichText
 import coil.compose.AsyncImage
@@ -440,31 +441,37 @@ private fun TableCellView(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 cell.blocks.forEach { inner ->
-                    if (inner is WikiBlock.Collapsible) {
-                        CollapsibleEditorialRow(
-                            collapsible = inner,
-                            fontScale = fontScale * 0.94f,
-                            revealedHeimuIds = revealedHeimuIds,
-                            onToggleHeimu = onToggleHeimu,
-                            onWikiLinkClick = onWikiLinkClick,
-                            onRedLinkClick = onRedLinkClick,
-                            onExternalLinkClick = onExternalLinkClick,
-                            onFootnoteClick = onFootnoteClick,
-                            onImageClick = onImageClick,
-                            nestedDepth = 1
-                        )
-                    } else {
-                        WikiBlockView(
-                            block = inner,
-                            fontScale = fontScale * 0.94f,
-                            revealedHeimuIds = revealedHeimuIds,
-                            onToggleHeimu = onToggleHeimu,
-                            onWikiLinkClick = onWikiLinkClick,
-                            onRedLinkClick = onRedLinkClick,
-                            onExternalLinkClick = onExternalLinkClick,
-                            onFootnoteClick = onFootnoteClick,
-                            onImageClick = onImageClick
-                        )
+                    when (inner) {
+                        is WikiBlock.AudioTrack -> {
+                            CompactTableAudioPlayer(track = inner)
+                        }
+                        is WikiBlock.Collapsible -> {
+                            CollapsibleEditorialRow(
+                                collapsible = inner,
+                                fontScale = fontScale * 0.94f,
+                                revealedHeimuIds = revealedHeimuIds,
+                                onToggleHeimu = onToggleHeimu,
+                                onWikiLinkClick = onWikiLinkClick,
+                                onRedLinkClick = onRedLinkClick,
+                                onExternalLinkClick = onExternalLinkClick,
+                                onFootnoteClick = onFootnoteClick,
+                                onImageClick = onImageClick,
+                                nestedDepth = 1
+                            )
+                        }
+                        else -> {
+                            WikiBlockView(
+                                block = inner,
+                                fontScale = fontScale * 0.94f,
+                                revealedHeimuIds = revealedHeimuIds,
+                                onToggleHeimu = onToggleHeimu,
+                                onWikiLinkClick = onWikiLinkClick,
+                                onRedLinkClick = onRedLinkClick,
+                                onExternalLinkClick = onExternalLinkClick,
+                                onFootnoteClick = onFootnoteClick,
+                                onImageClick = onImageClick
+                            )
+                        }
                     }
                 }
             }

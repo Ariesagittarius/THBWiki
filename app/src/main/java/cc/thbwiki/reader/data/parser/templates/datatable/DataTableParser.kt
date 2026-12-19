@@ -4,7 +4,10 @@ import cc.thbwiki.reader.data.model.TableCell
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
+import cc.thbwiki.reader.data.parser.templates.media.MediaEmbedParser
 import org.jsoup.nodes.Element
+import java.net.URLEncoder
+import java.security.MessageDigest
 
 /**
  * Decoupled lossless MediaWiki `wikitable` / `sortable` data-table parser with full 2D
@@ -280,11 +283,68 @@ object DataTableParser {
         }
 
         val spans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(cellEl.childNodes()))
+        val inlineAudioBlocks = extractCellAudioTracks(cellEl)
         return TableCell(
             images = images,
             spans = spans,
+            blocks = inlineAudioBlocks,
             isHeader = isHeader
         )
+    }
+
+    /**
+     * Extracts inline `<audio>` elements (e.g. THBWiki music entry `MP3格式` rows) and
+     * direct `.mid`/`.midi` `文件:` links (e.g. `官方MIDI` rows) as playable `WikiBlock.AudioTrack`s.
+     */
+    private fun extractCellAudioTracks(cellEl: Element): List<WikiBlock> {
+        val out = mutableListOf<WikiBlock>()
+        val seenUrls = hashSetOf<String>()
+
+        cellEl.select("audio").forEach { audioEl ->
+            val track = MediaEmbedParser.extractAudioTrack(audioEl, cellEl)
+            if (track != null && seenUrls.add(track.audioUrl)) {
+                out += track
+            }
+        }
+
+        if (out.isEmpty()) {
+            cellEl.select("a[href]").forEach { link ->
+                val titleAttr = link.attr("title").trim()
+                val text = link.text().trim()
+                val rawFile = when {
+                    titleAttr.startsWith("文件:") -> titleAttr.removePrefix("文件:")
+                    titleAttr.startsWith("File:", ignoreCase = true) -> titleAttr.substring(5)
+                    text.lowercase().endsWith(".mid") || text.lowercase().endsWith(".midi") -> text
+                    else -> ""
+                }.trim()
+                val lower = rawFile.lowercase()
+                if (rawFile.isNotBlank() && (lower.endsWith(".mid") || lower.endsWith(".midi"))) {
+                    val uploadUrl = buildMediaWikiUploadUrl(rawFile)
+                    if (seenUrls.add(uploadUrl)) {
+                        out += WikiBlock.AudioTrack(
+                            title = rawFile,
+                            subtitle = "MIDI 合成音源",
+                            fileName = rawFile,
+                            audioUrl = uploadUrl
+                        )
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /**
+     * Derives THBWiki's standard MediaWiki MD5-bucketed upload URL (`upload.thbwiki.cc/a/ab/<Name>`).
+     * MediaWiki normalizes spaces to underscores and capitalizes the first ASCII character if applicable.
+     */
+    private fun buildMediaWikiUploadUrl(rawFileName: String): String {
+        val normalized = rawFileName.trim().replace(' ', '_')
+        val md5 = MessageDigest.getInstance("MD5")
+            .digest(normalized.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val encoded = URLEncoder.encode(normalized, "UTF-8").replace("+", "%20")
+        return "https://upload.thbwiki.cc/${md5[0]}/${md5.substring(0, 2)}/$encoded"
     }
 
     private fun hasCellContent(cell: TableCell): Boolean =

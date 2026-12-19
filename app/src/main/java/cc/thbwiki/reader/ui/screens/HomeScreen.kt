@@ -109,6 +109,7 @@ import cc.thbwiki.reader.ui.components.TouhouSparkleIcon
 import cc.thbwiki.reader.ui.components.rememberSmoothBottomSheetNestedScroll
 import cc.thbwiki.reader.ui.theme.AnalyticsToggleRow
 import cc.thbwiki.reader.ui.theme.DeveloperAboutCard
+import cc.thbwiki.reader.ui.theme.DeveloperFeedbackCard
 import cc.thbwiki.reader.ui.theme.ImmersiveThemeToggleRow
 import cc.thbwiki.reader.ui.theme.ThemeColorSwatchRow
 import coil.compose.AsyncImage
@@ -1064,6 +1065,7 @@ fun HomeScreen(
                             scope.launch { repository.preferences.setAnalyticsEnabled(enabled) }
                         }
                     )
+                    DeveloperFeedbackCard()
                 }
                 DeveloperAboutCard()
                 Spacer(Modifier.height(8.dp))
