@@ -1,0 +1,3 @@
+• 修复引文模板（Tquote / Rquote / Cquote 2 / Quote 等）中装饰性引号 SVG（如 Corner bracket left/right sh1.svg）被误识别为大图的问题，改为原生「」/“”引文卡片与右侧出处排版
+• 泛化过滤排版容器内的小尺寸装饰性 SVG，避免类似符号图标异常放大
+• 修复设置底部弹窗滑动到顶部与底部边界时的卡顿问题

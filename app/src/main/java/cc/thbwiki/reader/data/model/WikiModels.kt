@@ -572,8 +572,17 @@ sealed interface WikiBlock {
     ) : WikiBlock
 
     @Immutable
+    enum class QuoteStyle {
+        CLASSIC,
+        CORNER_BRACKET,
+        DOUBLE_QUOTE
+    }
+
+    @Immutable
     data class Quote(
-        val spans: List<WikiInlineSpan>
+        val spans: List<WikiInlineSpan>,
+        val attributionSpans: List<WikiInlineSpan> = emptyList(),
+        val style: QuoteStyle = QuoteStyle.CLASSIC
     ) : WikiBlock
 
     @Immutable

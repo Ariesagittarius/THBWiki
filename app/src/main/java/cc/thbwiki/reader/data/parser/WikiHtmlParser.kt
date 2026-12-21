@@ -29,6 +29,7 @@ import cc.thbwiki.reader.data.parser.templates.novel.NovelTextParser
 import cc.thbwiki.reader.data.parser.templates.omikuji.OmikujiParser
 import cc.thbwiki.reader.data.parser.templates.poem.PoemParser
 import cc.thbwiki.reader.data.parser.templates.portal.HomePortalParser
+import cc.thbwiki.reader.data.parser.templates.quote.QuoteTemplateParser
 import cc.thbwiki.reader.data.parser.templates.source.SourceCitationParser
 import cc.thbwiki.reader.data.parser.templates.style.CssColorParser
 import cc.thbwiki.reader.data.parser.templates.tabber.TabberParser
@@ -365,10 +366,7 @@ object WikiHtmlParser {
                 }
 
                 tag == "blockquote" -> {
-                    val spans = trimLeadingTrailingBlankLines(parseInlineNodes(child.childNodes()))
-                    if (spans.isNotEmpty()) {
-                        result += WikiBlock.Quote(spans)
-                    }
+                    QuoteTemplateParser.parseBlockquote(child, templateContext)?.let { result += it }
                 }
 
                 tag == "pre" -> {
@@ -465,6 +463,13 @@ object WikiHtmlParser {
                         child.attr("style").contains("text-align:center", ignoreCase = true)
                     if (NoticeBannerParser.isNoticeContainer(child)) {
                         NoticeBannerParser.parse(child, templateContext)?.let { result += it }
+                    } else if (QuoteTemplateParser.isQuoteDivContainer(child)) {
+                        val quote = QuoteTemplateParser.parseDiv(child, templateContext)
+                        if (quote != null) {
+                            result += quote
+                        } else {
+                            result += parseContainer(child, navboxesOut)
+                        }
                     } else if (TranslationTableParser.looksLikeRawTranslationContainer(child)) {
                         val parsed = TranslationTableParser.parseRawContainer(child, templateContext)
                         if (parsed.isNotEmpty()) {
@@ -481,9 +486,9 @@ object WikiHtmlParser {
                                 nested
                             }
                         } else {
-                            // Check standalone centered image inside div
+                            // Check standalone centered image inside div (skip tiny decorative SVGs & quote brackets)
                             val img = child.selectFirst("img")
-                            if (img != null && child.text().isBlank()) {
+                            if (img != null && child.text().isBlank() && !QuoteTemplateParser.isTinyDecorativeSvg(img)) {
                                 extractBestImageUrl(img)?.let { url ->
                                     result += WikiBlock.ImageFigure(
                                         GalleryImage(url, deriveFullImageUrl(url), img.attr("alt"))

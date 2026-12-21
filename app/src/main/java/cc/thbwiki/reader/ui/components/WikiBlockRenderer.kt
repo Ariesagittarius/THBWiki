@@ -60,6 +60,7 @@ import cc.thbwiki.reader.ui.components.templates.NavboxEditorialCard
 import cc.thbwiki.reader.ui.components.templates.NovelSectionCard
 import cc.thbwiki.reader.ui.components.templates.OmikujiEditorialCard
 import cc.thbwiki.reader.ui.components.templates.PagePagerBar
+import cc.thbwiki.reader.ui.components.templates.QuoteBlockEditorialCard
 import cc.thbwiki.reader.ui.components.templates.ScrollableImageCard
 import cc.thbwiki.reader.ui.components.templates.StaffListCard
 import cc.thbwiki.reader.ui.components.templates.StageCueDivider
@@ -317,35 +318,17 @@ fun WikiBlockView(
         }
 
         is WikiBlock.Quote -> {
-            Row(
+            QuoteBlockEditorialCard(
+                quote = block,
+                fontScale = fontScale,
+                revealedHeimuIds = revealedHeimuIds,
+                onToggleHeimu = onToggleHeimu,
+                onWikiLinkClick = onWikiLinkClick,
+                onRedLinkClick = onRedLinkClick,
+                onExternalLinkClick = onExternalLinkClick,
+                onFootnoteClick = onFootnoteClick,
                 modifier = modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-                    .padding(vertical = 2.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(3.dp)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.tertiary.copy(alpha = 0.72f))
-                )
-                Spacer(Modifier.width(12.dp))
-                WikiRichText(
-                    spans = block.spans,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontScale = fontScale,
-                    revealedHeimuIds = revealedHeimuIds,
-                    onToggleHeimu = onToggleHeimu,
-                    onWikiLinkClick = onWikiLinkClick,
-                    onRedLinkClick = onRedLinkClick,
-                    onExternalLinkClick = onExternalLinkClick,
-                    onFootnoteClick = onFootnoteClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 2.dp)
-                )
-            }
+            )
         }
 
         is WikiBlock.Poem -> {

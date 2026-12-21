@@ -10,6 +10,7 @@ import cc.thbwiki.reader.data.parser.templates.lyrics.LyricsTableHandler
 import cc.thbwiki.reader.data.parser.templates.mediacard.MediaShowcaseTableHandler
 import cc.thbwiki.reader.data.parser.templates.musicroom.MusicRoomTableHandler
 import cc.thbwiki.reader.data.parser.templates.pager.PagePagerTableHandler
+import cc.thbwiki.reader.data.parser.templates.quote.QuoteTableHandler
 import cc.thbwiki.reader.data.parser.templates.store.StoreLinksTableHandler
 import cc.thbwiki.reader.data.parser.templates.sysreq.SystemReqTableHandler
 import cc.thbwiki.reader.data.parser.templates.translationtable.TranslationTableTableHandler
@@ -56,6 +57,7 @@ object TemplateParserRegistry {
         MusicRoomTableHandler,
         PagePagerTableHandler,
         LyricsTableHandler,
+        QuoteTableHandler,
         VolumeInfoTableHandler,
         StoreLinksTableHandler,
         BoothListTableHandler,

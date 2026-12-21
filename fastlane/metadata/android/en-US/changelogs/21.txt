@@ -1,0 +1,3 @@
+• Fixed THBWiki quote templates (Tquote, Rquote, Cquote 2, Quote) where decorative bracket/quote SVGs (e.g. Corner bracket left/right sh1.svg) rendered as full-width images; now rendered natively as editorial quote cards with right-aligned attribution
+• Guarded standalone image extraction against tiny decorative SVGs inside layout containers
+• Fixed top/bottom overscroll stutter in the Settings modal bottom sheet

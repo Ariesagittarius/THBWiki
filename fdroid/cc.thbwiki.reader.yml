@@ -33,7 +33,15 @@ Builds:
       - fossRelease
     output: build/outputs/apk/fossRelease/app-fossRelease-unsigned.apk
 
+  - versionName: 1.7.4.1
+    versionCode: 21
+    commit: v1.7.4.1
+    subdir: app
+    gradle:
+      - fossRelease
+    output: build/outputs/apk/fossRelease/app-fossRelease-unsigned.apk
+
 AutoUpdateMode: Version
 UpdateCheckMode: Tags
-CurrentVersion: 1.7.4
-CurrentVersionCode: 20
+CurrentVersion: 1.7.4.1
+CurrentVersionCode: 21

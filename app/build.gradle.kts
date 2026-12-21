@@ -14,8 +14,8 @@ android {
         applicationId = "cc.thbwiki.reader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 20
-        versionName = "1.7.4"
+        versionCode = 21
+        versionName = "1.7.4.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

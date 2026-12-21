@@ -159,4 +159,68 @@ class WikiParsersTest {
         assertEquals("ja", nonSep[1].originalLang)
         assertEquals("stab&dance　天鵞絨（ビロード）", nonSep[1].originalText)
     }
+
+    @Test
+    fun parsesTquoteRquoteCquoteWithoutDecorativeBracketImageLeak() {
+        val html = """
+            <div class="mw-parser-output">
+              <div style="display: table; margin: auto;">
+                <div style="display: table-row;">
+                  <div style="display: table-cell;">
+                    <div style="display: table; margin: 0px 35px 0px 35px;">
+                      <div style="display: table-row;">
+                        <div style="display: table-cell; vertical-align: top; padding: 10px;">
+                          <img alt="Corner bracket left sh1.svg" src="https://upload.thbwiki.cc/thumb/a/a7/Corner_bracket_left_sh1.svg/20px-Corner_bracket_left_sh1.svg.png" width="20" height="29" />
+                        </div>
+                        <div style="display: table-cell; text-align: left; padding: 15px;">觉大师自大唐引声念佛御相传归朝之时。<br/>于船中有虚空声告云。我名摩多罗神。</div>
+                        <div style="display: table-cell; vertical-align: bottom; padding: 10px;">
+                          <img alt="Corner bracket right sh1.svg" src="https://upload.thbwiki.cc/thumb/d/d4/Corner_bracket_right_sh1.svg/20px-Corner_bracket_right_sh1.svg.png" width="20" height="29" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div style="display: table-row;">
+                  <div style="display: table-cell; font-size: small; text-align: right; padding-right: 50px;">——溪岚拾叶集<sup class="reference" id="cite_ref-3"><a href="#cite_note-3">3</a></sup></div>
+                </div>
+              </div>
+              <div style="display: table; margin: auto;">
+                <div style="display: table-row;">
+                  <div style="display: table-cell;">
+                    <div style="display: table; margin: 0px 35px 0px 35px;">
+                      <div style="display: table-row;">
+                        <div style="display: table-cell; vertical-align: top; padding: 5px;">
+                          <img alt="Open Iconic double quote sans left.svg" src="https://upload.thbwiki.cc/thumb/1/11/Open_Iconic_double_quote_sans_left.svg/25px-Open_Iconic_double_quote_sans_left.svg.png" width="25" height="25" />
+                        </div>
+                        <div style="display: table-cell; text-align: left; padding: 15px;">这是双引号引文测试。</div>
+                        <div style="display: table-cell; vertical-align: bottom; padding: 5px;">
+                          <img alt="Open Iconic double quote sans right.svg" src="https://upload.thbwiki.cc/thumb/2/22/Open_Iconic_double_quote_sans_right.svg/25px-Open_Iconic_double_quote_sans_right.svg.png" width="25" height="25" />
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div style="display: table-row;">
+                  <div style="display: table-cell; font-size: small; text-align: right; padding-right: 50px;">——东方文花帖</div>
+                </div>
+              </div>
+              <blockquote class="templatequote">
+                <div>经典引用正文。</div>
+                <div class="templatequotecite">——<cite>幻想乡缘起</cite></div>
+              </blockquote>
+            </div>
+        """.trimIndent()
+
+        val parsed = WikiHtmlParser.parseSync(html)
+        assertTrue(parsed.blocks.filterIsInstance<WikiBlock.ImageFigure>().isEmpty())
+        val quotes = parsed.blocks.filterIsInstance<WikiBlock.Quote>()
+        assertEquals(3, quotes.size)
+        assertEquals(WikiBlock.QuoteStyle.CORNER_BRACKET, quotes[0].style)
+        assertTrue(quotes[0].spans.any { it is WikiInlineSpan.Text && it.text.contains("摩多罗神") })
+        assertTrue(quotes[0].attributionSpans.any { it is WikiInlineSpan.Text && it.text.contains("溪岚拾叶集") })
+        assertEquals(WikiBlock.QuoteStyle.DOUBLE_QUOTE, quotes[1].style)
+        assertTrue(quotes[1].attributionSpans.any { it is WikiInlineSpan.Text && it.text.contains("东方文花帖") })
+        assertEquals(WikiBlock.QuoteStyle.CLASSIC, quotes[2].style)
+        assertTrue(quotes[2].attributionSpans.any { it is WikiInlineSpan.Text && it.text.contains("幻想乡缘起") })
+    }
 }
