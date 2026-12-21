@@ -223,4 +223,34 @@ class WikiParsersTest {
         assertEquals(WikiBlock.QuoteStyle.CLASSIC, quotes[2].style)
         assertTrue(quotes[2].attributionSpans.any { it is WikiInlineSpan.Text && it.text.contains("幻想乡缘起") })
     }
+
+    @Test
+    fun linkRouterExtractsDirectQueryAnchorAndBrowserShareUrls() {
+        assertEquals(
+            "摩多罗隐岐奈/分析考据",
+            cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter.extractTitleFromUrl(
+                "https://thwiki.cc/%E6%91%A9%E5%A4%9A%E7%BD%97%E9%9A%90%E5%B2%90%E5%A5%88/%E5%88%86%E6%9E%90%E8%80%83%E6%8D%AE"
+            )
+        )
+        assertEquals(
+            "摩多罗隐岐奈/分析考据#来源",
+            cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter.extractTitleFromUrl(
+                "https://thwiki.cc/index.php?title=%E6%91%A9%E5%A4%9A%E7%BD%97%E9%9A%90%E5%B2%90%E5%A5%88/%E5%88%86%E6%9E%90%E8%80%83%E6%8D%AE#%E6%9D%A5%E6%BA%90"
+            )
+        )
+        assertEquals(
+            "博丽灵梦",
+            cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter.extractTitleFromSharedText(
+                "博丽灵梦 - THBWiki · 专业性的东方Project维基百科 https://thwiki.cc/%E5%8D%9A%E4%B8%BD%E7%81%B5%E6%A2%A6"
+            )
+        )
+        assertEquals(
+            null,
+            cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter.extractTitleFromUrl("https://thwiki.cc/首页")
+        )
+        assertEquals(
+            null,
+            cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter.extractTitleFromSharedText("https://example.com/test")
+        )
+    }
 }

@@ -164,7 +164,8 @@ private data class ArticleStackEntry(
 @Composable
 fun ThbWikiNavRoot(
     repository: WikiRepository,
-    initialArticleTitle: String? = null
+    initialArticleTitle: String? = null,
+    incomingArticleRequest: Pair<Long, String>? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -256,6 +257,13 @@ fun ThbWikiNavRoot(
                     animationSpec = tween(enterDuration, easing = emphasizedDecelerate)
                 )
             }
+        }
+    }
+
+    LaunchedEffect(incomingArticleRequest?.first) {
+        val target = incomingArticleRequest?.second ?: return@LaunchedEffect
+        if (target.isNotBlank()) {
+            openArticle(target)
         }
     }
 

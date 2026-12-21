@@ -1042,6 +1042,7 @@ fun HomeScreen(
                         scope.launch { repository.preferences.setLinkModeFabEnabled(enabled) }
                     }
                 )
+                cc.thbwiki.reader.ui.theme.DefaultLinkHandlingRow()
                 ThemeColorSwatchRow(
                     selectedIndex = themeSeedIndex,
                     onSelect = { idx ->

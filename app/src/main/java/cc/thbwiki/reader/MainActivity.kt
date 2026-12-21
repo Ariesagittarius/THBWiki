@@ -13,13 +13,17 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import cc.thbwiki.reader.analytics.AnalyticsBridge
+import cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter
 import cc.thbwiki.reader.ui.navigation.ThbWikiNavRoot
 import cc.thbwiki.reader.ui.theme.ThbWikiTheme
-import java.net.URLDecoder
 
 class MainActivity : ComponentActivity() {
+    private var incomingArticleRequest by mutableStateOf<Pair<Long, String>?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.light(
@@ -34,7 +38,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         val app = application as ThbWikiApp
-        val deepLinkTitle = extractTitleFromIntent(intent)
+        val deepLinkTitle = ThbWikiLinkRouter.extractTitleFromIntent(intent)
 
         setContent {
             val themeSeedIndex by app.repository.preferences.themeSeedIndex.collectAsState(initial = 0)
@@ -85,19 +89,19 @@ class MainActivity : ComponentActivity() {
                 }
                 ThbWikiNavRoot(
                     repository = app.repository,
-                    initialArticleTitle = deepLinkTitle
+                    initialArticleTitle = deepLinkTitle,
+                    incomingArticleRequest = incomingArticleRequest
                 )
             }
         }
     }
 
-    private fun extractTitleFromIntent(intent: Intent?): String? {
-        val data = intent?.data ?: return null
-        if (data.host != "thwiki.cc") return null
-        val path = data.path?.removePrefix("/")?.trim().orEmpty()
-        if (path.isBlank() || path == "首页") return null
-        return runCatching {
-            URLDecoder.decode(path, "UTF-8").replace("_", " ")
-        }.getOrNull()
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val title = ThbWikiLinkRouter.extractTitleFromIntent(intent)
+        if (!title.isNullOrBlank()) {
+            incomingArticleRequest = System.nanoTime() to title
+        }
     }
 }

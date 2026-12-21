@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BrightnessAuto
@@ -1152,6 +1153,102 @@ fun ImmersiveThemeToggleRow(
                 checked = enabled,
                 onCheckedChange = onToggle
             )
+        }
+    }
+}
+
+/**
+ * Restrained MD3E Settings row for Android 12+ "Open by default" domain link handling
+ * (`thwiki.cc`) and browser Share-to-App switching.
+ */
+@Composable
+fun DefaultLinkHandlingRow(
+    modifier: Modifier = Modifier
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var linkHandlingEnabled by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(
+            cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter.isThbWikiLinkHandlingEnabled(context)
+        )
+    }
+
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                linkHandlingEnabled = cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter
+                    .isThbWikiLinkHandlingEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val isEnabled = linkHandlingEnabled == true
+    val subtitle = when (linkHandlingEnabled) {
+        true -> "已接管 thwiki.cc，浏览器内可点「分享」直达"
+        false -> "勾选 thwiki.cc 即可自动打开，浏览器内也可「分享」直达"
+        null -> "点击外部链接或浏览器「分享」均可直达词条"
+    }
+    val badgeText = when (linkHandlingEnabled) {
+        true -> "已开启"
+        false -> "去设置"
+        null -> "设置"
+    }
+
+    Surface(
+        onClick = { cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter.openAppLinkSettings(context) },
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                contentDescription = null,
+                tint = if (isEnabled) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp)
+            )
+            androidx.compose.foundation.layout.Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                androidx.compose.material3.Text(
+                    text = "接管网页链接",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                androidx.compose.material3.Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = if (isEnabled) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer
+                }
+            ) {
+                androidx.compose.material3.Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = if (isEnabled) {
+                        MaterialTheme.colorScheme.onSecondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    },
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
+                )
+            }
         }
     }
 }
