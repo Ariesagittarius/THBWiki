@@ -62,6 +62,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
@@ -95,6 +96,8 @@ import androidx.compose.material.icons.rounded.FormatSize
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -107,6 +110,7 @@ import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.ShoppingBag
@@ -158,7 +162,6 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -173,9 +176,12 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -197,20 +203,22 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import cc.thbwiki.reader.data.model.ArticleSectionState
+import cc.thbwiki.reader.data.model.BilingualEntry
 import cc.thbwiki.reader.data.model.CategoryMembersPage
 import cc.thbwiki.reader.data.model.CommentThreadNode
 import cc.thbwiki.reader.data.model.FlowThreadComment
 import cc.thbwiki.reader.data.model.buildCommentThreads
 import cc.thbwiki.reader.data.model.GalleryImage
+import cc.thbwiki.reader.data.model.ListItemNode
 import cc.thbwiki.reader.data.model.NavboxGroup
+import cc.thbwiki.reader.data.model.WikiAnchorTarget
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiFootnote
+import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.data.model.WikiNamespace
 import cc.thbwiki.reader.data.model.WikiSection
 import cc.thbwiki.reader.data.model.WikiTargetRef
-import cc.thbwiki.reader.data.parser.FootnotePostProcessor
-import cc.thbwiki.reader.data.repository.LoadedArticleBootstrap
+import cc.thbwiki.reader.data.repository.LoadedArticle
 import cc.thbwiki.reader.data.repository.WikiRepository
 import cc.thbwiki.reader.ui.components.DialogueReaderContent
 import cc.thbwiki.reader.ui.components.ExpressiveCategoryChip
@@ -231,24 +239,22 @@ import dev.chrisbanes.haze.HazeTint
 import cc.thbwiki.reader.ui.components.claritySafeHazeBackdrop
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
 internal data class CachedArticleSession(
-    val bootstrap: LoadedArticleBootstrap,
-    val sectionStates: Map<String, ArticleSectionState>,
-    val allNavboxes: List<NavboxGroup>,
-    val allFootnotes: Map<String, WikiFootnote>,
+    val article: LoadedArticle,
     val popularComments: List<FlowThreadComment>,
     val latestComments: List<FlowThreadComment>,
     val commentsLoaded: Boolean,
     val categoryMembers: CategoryMembersPage?,
     val revealedHeimuIds: Set<String>,
+    val collapsedSectionIndices: Set<String>,
     val extractedHeroSeed: Color?,
     val firstVisibleItemIndex: Int,
     val firstVisibleItemScrollOffset: Int,
@@ -256,10 +262,10 @@ internal data class CachedArticleSession(
 )
 
 /**
- * Bounded LRU in-memory session cache for recently visited articles.
- * Keeps up to [MAX_ENTRIES] articles (default 8) warm with their loaded sections,
- * comments, theme seed, and exact scroll position so back-navigation between
- * linked articles is instantaneous without unbounded memory growth.
+ * Bounded LRU in-memory session cache for recently visited full-page articles.
+ * Keeps up to [MAX_ENTRIES] articles (default 8) warm with their complete parsed AST,
+ * comments, collapsed section state, theme seed, and exact scroll position so back-navigation
+ * between linked articles is instantaneous without unbounded memory growth.
  */
 internal object ArticleSessionCache {
     private const val MAX_ENTRIES = 8
@@ -337,21 +343,15 @@ private data class PendingScrollTarget(
 
 private sealed interface SectionFeedItem {
     val key: String
+    val contentType: Any
 
-    data class Header(val section: WikiSection) : SectionFeedItem {
+    data class Header(
+        val section: WikiSection,
+        val isCollapsed: Boolean,
+        val blockCount: Int
+    ) : SectionFeedItem {
         override val key: String = "sec_hdr_${section.index}"
-    }
-
-    data class Loading(val section: WikiSection) : SectionFeedItem {
-        override val key: String = "sec_load_${section.index}"
-    }
-
-    data class Error(val section: WikiSection, val message: String) : SectionFeedItem {
-        override val key: String = "sec_err_${section.index}"
-    }
-
-    data class NotLoaded(val section: WikiSection) : SectionFeedItem {
-        override val key: String = "sec_idle_${section.index}"
+        override val contentType: Any = "section_header"
     }
 
     data class Block(
@@ -360,18 +360,272 @@ private sealed interface SectionFeedItem {
         val block: WikiBlock
     ) : SectionFeedItem {
         override val key: String = "sec_${sectionIndex}_blk_$blockIndex"
+        override val contentType: Any = block::class
     }
+}
 
-    data class FootnotesCard(
-        val sectionIndex: String,
-        val footnotes: List<WikiFootnote>
-    ) : SectionFeedItem {
-        override val key: String = "sec_${sectionIndex}_fn_card"
-    }
+private data class ArticleSearchEntry(
+    val itemKey: String,
+    val sectionIndex: String?,
+    val lowercaseText: String
+)
 
-    data class FootnotesLoading(val sectionIndex: String) : SectionFeedItem {
-        override val key: String = "sec_${sectionIndex}_fn_load"
+private fun extractSpansSearchText(spans: List<WikiInlineSpan>, sb: StringBuilder) {
+    for (span in spans) {
+        when (span) {
+            is WikiInlineSpan.Text -> sb.append(span.text)
+            is WikiInlineSpan.Link -> sb.append(span.text)
+            is WikiInlineSpan.Heimu -> sb.append(span.text)
+            is WikiInlineSpan.Ruby -> {
+                sb.append(span.base)
+                if (span.annotation.isNotBlank()) sb.append(' ').append(span.annotation)
+            }
+            is WikiInlineSpan.SourceScope -> extractSpansSearchText(span.children, sb)
+            is WikiInlineSpan.SourceBadge -> sb.append(span.label)
+            is WikiInlineSpan.KeyCap -> sb.append(span.text)
+            is WikiInlineSpan.MathFormula -> sb.append(span.displayText)
+            is WikiInlineSpan.Tooltip -> sb.append(span.text).append(' ').append(span.hint)
+            is WikiInlineSpan.InlineImage -> if (span.alt.isNotBlank()) sb.append(span.alt)
+            is WikiInlineSpan.FootnoteRef -> Unit
+        }
+        sb.append(' ')
     }
+}
+
+private fun extractListItemsSearchText(items: List<ListItemNode>, sb: StringBuilder) {
+    for (item in items) {
+        extractSpansSearchText(item.spans, sb)
+        if (item.children.isNotEmpty()) extractListItemsSearchText(item.children, sb)
+    }
+}
+
+private fun extractBlockSearchText(block: WikiBlock, sb: StringBuilder = StringBuilder()): String {
+    when (block) {
+        is WikiBlock.Heading -> sb.append(block.text)
+        is WikiBlock.Paragraph -> extractSpansSearchText(block.spans, sb)
+        is WikiBlock.Infobox -> {
+            sb.append(block.title).append(' ').append(block.imageCaption).append(' ')
+            block.rows.forEach { row ->
+                sb.append(row.label).append(' ')
+                extractSpansSearchText(row.valueSpans, sb)
+                row.valueBlocks.forEach { extractBlockSearchText(it, sb) }
+            }
+        }
+        is WikiBlock.VolumeInfoCatalog -> {
+            block.volumes.forEach { v ->
+                sb.append(v.title).append(' ')
+                v.specs.forEach { sb.append(it.label).append(' ').append(it.value).append(' ') }
+                v.rows.forEach { r ->
+                    sb.append(r.label).append(' ').append(r.dateText).append(' ')
+                    extractSpansSearchText(r.primarySpans, sb)
+                    extractSpansSearchText(r.priceSpans, sb)
+                    extractSpansSearchText(r.subHeaderSpans, sb)
+                }
+            }
+        }
+        is WikiBlock.DataTable -> {
+            sb.append(block.caption).append(' ')
+            block.headers.forEach { c ->
+                extractSpansSearchText(c.spans, sb)
+                extractListItemsSearchText(c.listItems, sb)
+                c.blocks.forEach { extractBlockSearchText(it, sb) }
+            }
+            block.rows.forEach { row ->
+                row.forEach { c ->
+                    extractSpansSearchText(c.spans, sb)
+                    extractListItemsSearchText(c.listItems, sb)
+                    c.blocks.forEach { extractBlockSearchText(it, sb) }
+                }
+            }
+        }
+        is WikiBlock.Collapsible -> {
+            sb.append(block.title).append(' ')
+            extractSpansSearchText(block.titleSpans, sb)
+            block.blocks.forEach { extractBlockSearchText(it, sb) }
+        }
+        is WikiBlock.Tabber -> {
+            block.tabs.forEach { t ->
+                sb.append(t.title).append(' ')
+                t.blocks.forEach { extractBlockSearchText(it, sb) }
+            }
+        }
+        is WikiBlock.Gallery -> {
+            extractSpansSearchText(block.captionSpans, sb)
+            block.items.forEach { sb.append(it.caption).append(' ') }
+        }
+        is WikiBlock.ImageFigure -> sb.append(block.image.caption)
+        is WikiBlock.ListBlock -> extractListItemsSearchText(block.items, sb)
+        is WikiBlock.DefinitionList -> {
+            block.items.forEach { item ->
+                extractSpansSearchText(item.termSpans, sb)
+                extractSpansSearchText(item.descriptionSpans, sb)
+                item.descriptionBlocks.forEach { extractBlockSearchText(it, sb) }
+            }
+        }
+        is WikiBlock.Quote -> {
+            extractSpansSearchText(block.spans, sb)
+            extractSpansSearchText(block.attributionSpans, sb)
+        }
+        is WikiBlock.Poem -> extractSpansSearchText(block.spans, sb)
+        is WikiBlock.Omikuji -> {
+            sb.append(block.numberText).append(' ').append(block.statusText).append(' ')
+            sb.append(block.characterTitle).append(' ').append(block.characterName).append(' ')
+            sb.append(block.characterAbility).append(' ')
+            block.remarkLines.forEach { sb.append(it).append(' ') }
+            block.noteGroups.forEach { grp -> grp.forEach { extractSpansSearchText(it, sb) } }
+            extractSpansSearchText(block.commentHeaderSpans, sb)
+            block.commentParagraphs.forEach { extractSpansSearchText(it, sb) }
+        }
+        is WikiBlock.BilingualBanner -> {
+            extractSpansSearchText(block.jaSpans, sb)
+            extractSpansSearchText(block.zhSpans, sb)
+        }
+        is WikiBlock.MediaShowcase -> {
+            extractSpansSearchText(block.captionSpans, sb)
+            extractSpansSearchText(block.descriptionSpans, sb)
+        }
+        is WikiBlock.Callout -> {
+            sb.append(block.title).append(' ').append(block.text).append(' ')
+            extractSpansSearchText(block.spans, sb)
+        }
+        is WikiBlock.StatChart -> {
+            sb.append(block.title).append(' ')
+            block.points.forEach { sb.append(it.label).append(' ') }
+        }
+        is WikiBlock.BilingualSection -> {
+            block.entries.forEach { e ->
+                when (e) {
+                    is BilingualEntry.Heading -> sb.append(e.ja).append(' ').append(e.zh).append(' ')
+                    is BilingualEntry.Paragraph -> sb.append(e.ja).append(' ').append(e.zh).append(' ')
+                    is BilingualEntry.BoxedNote -> sb.append(e.ja).append(' ').append(e.zh).append(' ')
+                    is BilingualEntry.Media -> sb.append(e.captionJa).append(' ').append(e.captionZh).append(' ')
+                    is BilingualEntry.StageDirection -> sb.append(e.text).append(' ')
+                    is BilingualEntry.Dialogue -> sb.append(e.speaker).append(' ').append(e.ja).append(' ').append(e.zh).append(' ')
+                }
+            }
+        }
+        is WikiBlock.VideoCard -> {
+            sb.append(block.title).append(' ')
+            block.links.forEach { sb.append(it.label).append(' ') }
+        }
+        is WikiBlock.WorkCard -> {
+            sb.append(block.title).append(' ')
+            block.propLines.forEach { extractSpansSearchText(it, sb) }
+        }
+        is WikiBlock.CharacterDirectory -> {
+            sb.append(block.title).append(' ')
+            block.entries.forEach { e ->
+                sb.append(e.name).append(' ').append(e.jpName).append(' ').append(e.enName)
+                    .append(' ').append(e.nicknames).append(' ').append(e.description).append(' ')
+            }
+        }
+        is WikiBlock.NavboxCard -> {
+            sb.append(block.group.title).append(' ')
+            block.group.links.forEach { sb.append(it.title).append(' ') }
+        }
+        is WikiBlock.AudioTrack -> sb.append(block.title).append(' ').append(block.subtitle)
+        is WikiBlock.AlbumTracklist -> {
+            sb.append(block.title).append(' ')
+            block.tracks.forEach { tr ->
+                sb.append(tr.trackNumber).append(' ').append(tr.titlePlain).append(' ')
+                extractSpansSearchText(tr.titleSpans, sb)
+                tr.fields.forEach { f ->
+                    sb.append(f.label).append(' ')
+                    extractSpansSearchText(f.spans, sb)
+                    f.ogTracks.forEach { extractSpansSearchText(it, sb) }
+                    f.sources.forEach { extractSpansSearchText(it, sb) }
+                }
+            }
+        }
+        is WikiBlock.MusicRoomSection -> {
+            block.tracks.forEach { t ->
+                sb.append(t.categoryText).append(' ').append(t.titleJa).append(' ')
+                sb.append(t.titleZh).append(' ').append(t.composer).append(' ')
+                sb.append(t.sourceLabel).append(' ').append(t.commentJa).append(' ').append(t.commentZh).append(' ')
+            }
+        }
+        is WikiBlock.DialogueTurn -> {
+            sb.append(block.speaker).append(' ')
+            if (block.tag.isNotBlank()) sb.append(block.tag).append(' ')
+            extractSpansSearchText(block.spans, sb)
+        }
+        is WikiBlock.StageCue -> sb.append(block.text)
+        is WikiBlock.PagePager -> {
+            block.resolvedPrevLinks.forEach { sb.append(it.title).append(' ') }
+            sb.append(block.centerTitle.orEmpty()).append(' ')
+            block.resolvedNextLinks.forEach { sb.append(it.title).append(' ') }
+        }
+        is WikiBlock.TranslationTable -> {
+            block.rows.forEach { r ->
+                extractSpansSearchText(r.speakerSpans, sb)
+                r.jaLines.forEach { extractSpansSearchText(it.spans, sb) }
+                r.zhLines.forEach { extractSpansSearchText(it.spans, sb) }
+            }
+        }
+        is WikiBlock.DisambiguationPage -> {
+            sb.append(block.leadPrompt).append(' ')
+            block.entries.forEach { sb.append(it.title).append(' ').append(it.description).append(' ') }
+        }
+        is WikiBlock.LyricsSheet -> {
+            sb.append(block.title).append(' ')
+            block.lines.forEach { l ->
+                extractSpansSearchText(l.originalSpans, sb)
+                extractSpansSearchText(l.translationSpans, sb)
+            }
+        }
+        is WikiBlock.StaffList -> {
+            block.entries.forEach { e ->
+                extractSpansSearchText(e.nameSpans, sb)
+                sb.append(e.roleOrTracks).append(' ')
+            }
+        }
+        is WikiBlock.MultiImageRow -> {
+            sb.append(block.header).append(' ').append(block.footer).append(' ')
+            block.items.forEach { sb.append(it.caption).append(' ') }
+        }
+        is WikiBlock.NovelSection -> {
+            block.paragraphs.forEach { extractSpansSearchText(it.spans, sb) }
+        }
+        is WikiBlock.MusicRoomCitation -> {
+            sb.append(block.category).append(' ').append(block.titleZh).append(' ')
+            sb.append(block.titleJa).append(' ').append(block.composer).append(' ')
+            sb.append(block.commentJa).append(' ').append(block.commentZh)
+        }
+        is WikiBlock.CodeBlock -> sb.append(block.language).append(' ').append(block.code)
+        is WikiBlock.CategoryTree -> {
+            sb.append(block.notice).append(' ')
+            block.nodes.forEach { sb.append(it.title).append(' ') }
+        }
+        is WikiBlock.StoreLinks -> {
+            sb.append(block.title).append(' ')
+            block.channels.forEach { ch ->
+                sb.append(ch.label).append(' ')
+                extractSpansSearchText(ch.spans, sb)
+            }
+        }
+        is WikiBlock.SystemRequirements -> {
+            sb.append(block.title).append(' ').append(block.subtitle).append(' ')
+            block.specs.forEach { sp ->
+                sb.append(sp.label).append(' ')
+                extractSpansSearchText(sp.valueSpans, sb)
+            }
+            block.notes.forEach { extractSpansSearchText(it, sb) }
+        }
+        is WikiBlock.BoothDirectory -> {
+            sb.append(block.title).append(' ')
+            block.booths.forEach { b ->
+                sb.append(b.code).append(' ').append(b.circlePlainName).append(' ')
+                extractSpansSearchText(b.noteSpans, sb)
+            }
+        }
+        is WikiBlock.DisambigHatnote -> {
+            extractSpansSearchText(block.leadSpans, sb)
+            block.detailBlocks.forEach { extractBlockSearchText(it, sb) }
+        }
+        is WikiBlock.ScrollableImage -> sb.append(block.image.caption)
+        is WikiBlock.Divider -> Unit
+    }
+    return sb.toString()
 }
 
 private data class SamePageJumpNode(
@@ -435,21 +689,24 @@ fun ArticleScreen(
     val immersiveThemeEnabled by repository.preferences.immersiveThemeEnabled.collectAsState(initial = false)
     var extractedHeroSeed by remember(title) { mutableStateOf<Color?>(cachedSession?.extractedHeroSeed) }
 
-    var bootstrap by remember(title) { mutableStateOf<LoadedArticleBootstrap?>(cachedSession?.bootstrap) }
+    var article by remember(title) { mutableStateOf<LoadedArticle?>(cachedSession?.article) }
     var showSemanticSheet by remember { mutableStateOf(false) }
     var isLoading by remember(title) { mutableStateOf(cachedSession == null) }
     var errorMsg by remember(title) { mutableStateOf<String?>(null) }
 
-    val sectionStates = remember(title) {
-        mutableStateMapOf<String, ArticleSectionState>().apply {
-            cachedSession?.sectionStates?.forEach { (k, v) -> put(k, v) }
-        }
-    }
-    val allNavboxes = remember(title) { mutableStateOf<List<NavboxGroup>>(cachedSession?.allNavboxes ?: emptyList()) }
-    val allFootnotes = remember(title) { mutableStateOf<Map<String, WikiFootnote>>(cachedSession?.allFootnotes ?: emptyMap()) }
     var revealedHeimuIds by remember(title) { mutableStateOf<Set<String>>(cachedSession?.revealedHeimuIds ?: emptySet()) }
+    var collapsedSectionIndices by remember(title) {
+        mutableStateOf<Set<String>>(cachedSession?.collapsedSectionIndices ?: emptySet())
+    }
 
-    // Inline FlowThread comments (rendered directly at article bottom like webpage!)
+    // In-page full-article search (lazy-indexed on Dispatchers.Default only when opened)
+    var showSearchBar by remember(title) { mutableStateOf(false) }
+    var searchQuery by remember(title) { mutableStateOf("") }
+    var activeSearchHitIndex by remember(title) { mutableIntStateOf(0) }
+    var searchEntries by remember(title) { mutableStateOf<List<ArticleSearchEntry>>(emptyList()) }
+    var pendingSearchScrollKey by remember(title) { mutableStateOf<String?>(null) }
+
+    // Inline FlowThread comments
     var popularComments by remember(title) { mutableStateOf<List<FlowThreadComment>>(cachedSession?.popularComments ?: emptyList()) }
     var latestComments by remember(title) { mutableStateOf<List<FlowThreadComment>>(cachedSession?.latestComments ?: emptyList()) }
     var commentsLoaded by remember(title) { mutableStateOf(cachedSession?.commentsLoaded ?: false) }
@@ -468,64 +725,46 @@ fun ArticleScreen(
     var showNavboxSheet by remember { mutableStateOf(false) }
     var showFontSheet by remember { mutableStateOf(false) }
 
-    val resolvedTitle = bootstrap?.summary?.title ?: cleanRequestTitle
+    val resolvedTitle = article?.summary?.title ?: cleanRequestTitle
+    val navboxes = article?.navboxes.orEmpty()
+    val isDslArticle = article?.let {
+        it.dialogueDoc != null || it.lyricsDoc != null || it.omakeDoc != null
+    } == true
     val isFavorite by repository.observeIsFavorite(resolvedTitle).collectAsState(initial = false)
     val showBackToTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
     val showStickyBar by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 280 }
     }
 
-    fun loadSingleSection(sec: WikiSection, targetTitle: String, forceReload: Boolean = false) {
-        val existing = sectionStates[sec.index]
-        if (existing?.isLoading == true) return
-        if (!forceReload && existing?.isLoaded == true) return
-        sectionStates[sec.index] = ArticleSectionState(section = sec, isLoading = true)
-        scope.launch {
-            runCatching {
-                repository.loadArticleSection(targetTitle, sec.index)
-            }.onSuccess { parsed ->
-                sectionStates[sec.index] = ArticleSectionState(
-                    section = sec,
-                    isLoading = false,
-                    isLoaded = true,
-                    blocks = parsed.blocks
-                )
-                if (parsed.navboxes.isNotEmpty()) {
-                    allNavboxes.value = (allNavboxes.value + parsed.navboxes).distinctBy { it.title }
-                }
-                if (parsed.footnotes.isNotEmpty()) {
-                    allFootnotes.value = allFootnotes.value + parsed.footnotes
-                }
-            }.onFailure { e ->
-                val friendly = cc.thbwiki.reader.data.network.NetworkErrorFormatter.format(e, "「${sec.title}」章节")
-                sectionStates[sec.index] = ArticleSectionState(
-                    section = sec,
-                    isLoading = false,
-                    isLoaded = false,
-                    error = "${friendly.title}\n${friendly.reason}\n${friendly.hint}"
-                )
+    fun handleFootnoteClick(fnId: String) {
+        val footnotesMap = article?.footnotes.orEmpty()
+        val decoded = WikiTargetRef.decodeFragment(fnId)
+        val found = footnotesMap[decoded]
+            ?: footnotesMap[fnId]
+            ?: footnotesMap.entries.firstOrNull {
+                it.key.equals(decoded, ignoreCase = true) || it.key.endsWith("_$decoded")
+            }?.value
+        if (found != null) {
+            activeFootnote = found
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("未找到对应参考注释")
             }
         }
     }
 
     fun saveSessionSnapshot() {
-        val data = bootstrap ?: return
-        val snapshotSections = sectionStates.mapValues { (_, st) ->
-            // Avoid freezing an in-flight loading spinner if user navigated away mid-fetch
-            if (st.isLoading && !st.isLoaded) st.copy(isLoading = false) else st
-        }
+        val data = article ?: return
         ArticleSessionCache.put(
             title = title,
             session = CachedArticleSession(
-                bootstrap = data,
-                sectionStates = snapshotSections,
-                allNavboxes = allNavboxes.value,
-                allFootnotes = allFootnotes.value,
+                article = data,
                 popularComments = popularComments,
                 latestComments = latestComments,
                 commentsLoaded = commentsLoaded,
                 categoryMembers = categoryMembers,
                 revealedHeimuIds = revealedHeimuIds,
+                collapsedSectionIndices = collapsedSectionIndices,
                 extractedHeroSeed = extractedHeroSeed,
                 firstVisibleItemIndex = listState.firstVisibleItemIndex,
                 firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
@@ -534,62 +773,7 @@ fun ArticleScreen(
         )
     }
 
-    fun streamMissingSectionsAndComments(
-        data: LoadedArticleBootstrap,
-        prioritySectionIndex: String? = null
-    ) {
-        val topSecs = data.sections.filter { it.level == 1 }.ifEmpty { data.sections }
-        val isDslDoc = data.dialogueDoc != null || data.lyricsDoc != null || data.omakeDoc != null
-        val rawPending = topSecs.filter { sec ->
-            val st = sectionStates[sec.index]
-            st == null || (!st.isLoaded && !st.isLoading)
-        }
-        val pendingSecs = if (prioritySectionIndex != null) {
-            val prioritized = rawPending.filter { it.index == prioritySectionIndex }
-            val rest = rawPending.filterNot { it.index == prioritySectionIndex }
-            prioritized + rest
-        } else {
-            rawPending
-        }
-        if (!isDslDoc && pendingSecs.isNotEmpty()) {
-            pendingSecs.forEach { sec ->
-                sectionStates[sec.index] = ArticleSectionState(section = sec, isLoading = true)
-            }
-            scope.launch {
-                pendingSecs.chunked(3).forEach { batch ->
-                    batch.map { sec ->
-                        async {
-                            runCatching {
-                                repository.loadArticleSection(data.summary.title, sec.index)
-                            }.onSuccess { parsed ->
-                                sectionStates[sec.index] = ArticleSectionState(
-                                    section = sec,
-                                    isLoading = false,
-                                    isLoaded = true,
-                                    blocks = parsed.blocks
-                                )
-                                if (parsed.navboxes.isNotEmpty()) {
-                                    allNavboxes.value = (allNavboxes.value + parsed.navboxes).distinctBy { it.title }
-                                }
-                                if (parsed.footnotes.isNotEmpty()) {
-                                    allFootnotes.value = allFootnotes.value + parsed.footnotes
-                                }
-                            }.onFailure { e ->
-                                val friendly = cc.thbwiki.reader.data.network.NetworkErrorFormatter.format(e, "「${sec.title}」章节")
-                                sectionStates[sec.index] = ArticleSectionState(
-                                    section = sec,
-                                    isLoading = false,
-                                    isLoaded = false,
-                                    error = "${friendly.title}\n${friendly.reason}\n${friendly.hint}"
-                                )
-                            }
-                        }
-                    }.awaitAll()
-                    saveSessionSnapshot()
-                }
-            }
-        }
-
+    fun loadCommentsIfNeeded(data: LoadedArticle) {
         if (!commentsLoaded && !isLoadingComments && data.summary.pageId > 0) {
             scope.launch {
                 isLoadingComments = true
@@ -604,14 +788,17 @@ fun ArticleScreen(
     }
 
     fun findOwningTopSection(
-        data: LoadedArticleBootstrap,
+        data: LoadedArticle,
         sectionIndex: String? = null,
         anchor: String? = null,
         targetTitle: String? = null
     ): WikiSection? {
         val allSecs = data.sections
         if (allSecs.isEmpty()) return null
-        val topSecs = allSecs.filter { it.level == 1 }.ifEmpty { allSecs }
+        val topSecs = data.parsedSections.map { it.section }.ifEmpty {
+            val minLv = allSecs.minOf { it.level }
+            allSecs.filter { it.level == minLv }.ifEmpty { allSecs }
+        }
         val topIdxSet = topSecs.map { it.index }.toSet()
 
         val normAnchor = anchor?.takeIf { it.isNotBlank() }?.let(WikiTargetRef::normalizeAnchor)
@@ -642,29 +829,28 @@ fun ArticleScreen(
     fun loadArticle(forceRefresh: Boolean = false) {
         if (forceRefresh) {
             ArticleSessionCache.remove(title)
+            repository.evictArticleCache(title)
         }
         scope.launch {
             isLoading = true
             errorMsg = null
-            sectionStates.clear()
+            collapsedSectionIndices = emptySet()
+            searchEntries = emptyList()
             popularComments = emptyList()
             latestComments = emptyList()
             commentsLoaded = false
             runCatching {
-                repository.loadArticleBootstrap(title)
+                repository.loadArticle(title, forceRefresh = forceRefresh)
             }.onSuccess { data ->
-                bootstrap = data
+                article = data
                 categoryMembers = data.categoryMembers
-                allNavboxes.value = data.navboxes
-                allFootnotes.value = data.footnotes
                 isLoading = false
                 val targetAnchor = parsedRequestRef.fragment ?: data.initialAnchor
-                val prioritySecIdx = if (!targetAnchor.isNullOrBlank()) {
+                if (!targetAnchor.isNullOrBlank()) {
                     pendingScrollTarget = PendingScrollTarget(anchor = targetAnchor, title = targetAnchor)
-                    findOwningTopSection(data, anchor = targetAnchor, targetTitle = targetAnchor)?.index
-                } else null
+                }
                 saveSessionSnapshot()
-                streamMissingSectionsAndComments(data, prioritySectionIndex = prioritySecIdx)
+                loadCommentsIfNeeded(data)
             }.onFailure { e ->
                 val friendly = cc.thbwiki.reader.data.network.NetworkErrorFormatter.format(e, "词条「$cleanRequestTitle」")
                 errorMsg = "${friendly.title}\n${friendly.reason}\n${friendly.hint}"
@@ -674,17 +860,16 @@ fun ArticleScreen(
     }
 
     LaunchedEffect(title) {
-        val restored = bootstrap
+        val restored = article
         if (restored == null) {
             loadArticle()
         } else {
-            // Restored instantly from bounded LRU cache; resume only any unfinished sections/comments
+            // Restored instantly from bounded LRU session cache; only load comments if not yet fetched
             val targetAnchor = parsedRequestRef.fragment ?: restored.initialAnchor
-            val prioritySecIdx = if (!targetAnchor.isNullOrBlank()) {
+            if (!targetAnchor.isNullOrBlank()) {
                 pendingScrollTarget = PendingScrollTarget(anchor = targetAnchor, title = targetAnchor)
-                findOwningTopSection(restored, anchor = targetAnchor, targetTitle = targetAnchor)?.index
-            } else null
-            streamMissingSectionsAndComments(restored, prioritySectionIndex = prioritySecIdx)
+            }
+            loadCommentsIfNeeded(restored)
         }
     }
 
@@ -695,8 +880,8 @@ fun ArticleScreen(
     }
 
     fun copyShortUrl() {
-        val summary = bootstrap?.summary ?: return
-        val url = summary.shortUrl ?: "https://thwiki.cc/${Uri.encode(summary.title)}"
+        val summary = article?.summary ?: return
+        val url = summary.shortUrl ?: cc.thbwiki.reader.data.network.ThbWikiSiteConfig.articleUrl(summary.title)
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText("THBWiki 短网址", url))
         scope.launch {
@@ -705,8 +890,8 @@ fun ArticleScreen(
     }
 
     fun shareCurrentArticle() {
-        val summary = bootstrap?.summary ?: return
-        val shareUrl = summary.shortUrl ?: "https://thwiki.cc/${Uri.encode(summary.title)}"
+        val summary = article?.summary ?: return
+        val shareUrl = summary.shortUrl ?: cc.thbwiki.reader.data.network.ThbWikiSiteConfig.articleUrl(summary.title)
         val shareText = "${summary.displayTitle}\n$shareUrl"
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -734,7 +919,8 @@ fun ArticleScreen(
             val req = DownloadManager.Request(Uri.parse(url))
                 .setTitle(cleanName)
                 .setDescription("来自 THBWiki")
-                .addRequestHeader("User-Agent", "THBWikiNativeAndroid/1.6.0")
+                .addRequestHeader("User-Agent", cc.thbwiki.reader.data.network.ThbWikiSiteConfig.USER_AGENT)
+                .addRequestHeader("Referer", cc.thbwiki.reader.data.network.ThbWikiSiteConfig.REFERER)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, cleanName)
             dm.enqueue(req)
@@ -749,48 +935,102 @@ fun ArticleScreen(
         }
     }
 
-    // Compute exact top-level sections & flattened block-level feed for pixel-exact TOC & anchor jumps
-    val topSections = remember(bootstrap) {
-        val secs = bootstrap?.sections.orEmpty()
-        secs.filter { it.level == 1 }.ifEmpty { secs }
+    // Full-page TOC & flattened block-level feed (with section collapse/expand support)
+    val tocSections = remember(article) {
+        val data = article ?: return@remember emptyList()
+        data.sections.ifEmpty { data.parsedSections.map { it.section } }
     }
 
-    val sectionStatesSnapshot = sectionStates.toMap()
-    val footnotesSnapshot = allFootnotes.value
-    val anySectionLoading = sectionStatesSnapshot.values.any { it.isLoading }
-
-    val sectionFeedItems = remember(topSections, sectionStatesSnapshot, footnotesSnapshot, anySectionLoading) {
+    val sectionFeedItems = remember(article, collapsedSectionIndices) {
+        val parsedSections = article?.parsedSections.orEmpty()
         buildList {
-            topSections.forEach { sec ->
-                add(SectionFeedItem.Header(sec))
-                val st = sectionStatesSnapshot[sec.index] ?: ArticleSectionState(section = sec)
-                when {
-                    st.isLoading -> add(SectionFeedItem.Loading(sec))
-                    st.error != null -> add(SectionFeedItem.Error(sec, st.error))
-                    !st.isLoaded -> add(SectionFeedItem.NotLoaded(sec))
-                    else -> {
-                        val isFootnoteSec = FootnotePostProcessor.isDedicatedFootnoteTitle(sec.title)
-                        val hasOwnRefList = st.blocks.any { it is WikiBlock.ListBlock }
-                        if (isFootnoteSec && !hasOwnRefList) {
-                            val collected = footnotesSnapshot.values.toList()
-                            if (collected.isNotEmpty()) {
-                                add(SectionFeedItem.FootnotesCard(sec.index, collected))
-                            } else if (anySectionLoading) {
-                                add(SectionFeedItem.FootnotesLoading(sec.index))
-                            }
-                        }
-                        st.blocks.forEachIndexed { blkIdx, blk ->
-                            val isDuplicateH2 = blk is WikiBlock.Heading &&
-                                blk.level == 2 &&
-                                blk.text == sec.title
-                            if (!isDuplicateH2) {
-                                add(SectionFeedItem.Block(sec.index, blkIdx, blk))
-                            }
+            parsedSections.forEach { parsedSec ->
+                val sec = parsedSec.section
+                val isCollapsed = sec.index in collapsedSectionIndices
+                add(
+                    SectionFeedItem.Header(
+                        section = sec,
+                        isCollapsed = isCollapsed,
+                        blockCount = parsedSec.blocks.size
+                    )
+                )
+                if (!isCollapsed) {
+                    parsedSec.blocks.forEachIndexed { blkIdx, blk ->
+                        add(SectionFeedItem.Block(sec.index, blkIdx, blk))
+                    }
+                }
+            }
+        }
+    }
+
+    // Build in-page search index off the main thread only when the user opens in-page search
+    LaunchedEffect(showSearchBar, article) {
+        val data = article
+        if (!showSearchBar || data == null || isDslArticle) return@LaunchedEffect
+        if (searchEntries.isNotEmpty()) return@LaunchedEffect
+        searchEntries = withContext(Dispatchers.Default) {
+            buildList {
+                data.leadBlocks.forEachIndexed { idx, blk ->
+                    val txt = extractBlockSearchText(blk).trim()
+                    if (txt.isNotEmpty()) {
+                        add(ArticleSearchEntry("lead_$idx", null, txt.lowercase()))
+                    }
+                }
+                data.parsedSections.forEach { parsedSec ->
+                    val secIdx = parsedSec.section.index
+                    if (parsedSec.section.title.isNotBlank()) {
+                        add(
+                            ArticleSearchEntry(
+                                itemKey = "sec_hdr_$secIdx",
+                                sectionIndex = secIdx,
+                                lowercaseText = parsedSec.section.title.lowercase()
+                            )
+                        )
+                    }
+                    parsedSec.blocks.forEachIndexed { blkIdx, blk ->
+                        val txt = extractBlockSearchText(blk).trim()
+                        if (txt.isNotEmpty()) {
+                            add(ArticleSearchEntry("sec_${secIdx}_blk_$blkIdx", secIdx, txt.lowercase()))
                         }
                     }
                 }
             }
         }
+    }
+
+    val trimmedSearchQuery = searchQuery.trim()
+    val searchHits = remember(trimmedSearchQuery, searchEntries) {
+        if (trimmedSearchQuery.isEmpty()) emptyList()
+        else {
+            val needle = trimmedSearchQuery.lowercase()
+            searchEntries.filter { it.lowercaseText.contains(needle) }
+        }
+    }
+    val safeSearchHitIdx = if (searchHits.isEmpty()) 0 else activeSearchHitIndex.coerceIn(0, searchHits.lastIndex)
+    val activeSearchHitKey = if (showSearchBar && searchHits.isNotEmpty()) {
+        searchHits[safeSearchHitIdx].itemKey
+    } else null
+
+    LaunchedEffect(trimmedSearchQuery, searchHits.size) {
+        activeSearchHitIndex = 0
+        if (showSearchBar && searchHits.isNotEmpty()) {
+            val hit = searchHits.first()
+            if (hit.sectionIndex != null && hit.sectionIndex in collapsedSectionIndices) {
+                collapsedSectionIndices = collapsedSectionIndices - hit.sectionIndex
+            }
+            pendingSearchScrollKey = hit.itemKey
+        }
+    }
+
+    fun navigateSearchHit(delta: Int) {
+        if (searchHits.isEmpty()) return
+        val next = (safeSearchHitIdx + delta + searchHits.size) % searchHits.size
+        activeSearchHitIndex = next
+        val hit = searchHits[next]
+        if (hit.sectionIndex != null && hit.sectionIndex in collapsedSectionIndices) {
+            collapsedSectionIndices = collapsedSectionIndices - hit.sectionIndex
+        }
+        pendingSearchScrollKey = hit.itemKey
     }
 
     var activeScrollJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -849,11 +1089,11 @@ fun ArticleScreen(
         }
     }
 
-    val effectiveArticleTrail = remember(breadcrumbs, title, bootstrap?.summary?.displayTitle) {
+    val effectiveArticleTrail = remember(breadcrumbs, title, article?.summary?.displayTitle) {
         if (breadcrumbs.isNotEmpty()) {
             breadcrumbs
         } else {
-            listOf(bootstrap?.summary?.displayTitle ?: WikiTargetRef.parse(title).pageTitle.ifBlank { title })
+            listOf(article?.summary?.displayTitle ?: WikiTargetRef.parse(title).pageTitle.ifBlank { title })
         }
     }
 
@@ -933,10 +1173,10 @@ fun ArticleScreen(
         }
     }
 
-    // Deterministic, pixel-exact TOC & #anchor scroll engine across flattened LazyColumn items
-    LaunchedEffect(pendingScrollTarget, sectionFeedItems, bootstrap) {
+    // Deterministic, pixel-exact TOC & #anchor scroll engine across the full-page LazyColumn feed
+    LaunchedEffect(pendingScrollTarget, sectionFeedItems, article) {
         val target = pendingScrollTarget ?: return@LaunchedEffect
-        val data = bootstrap ?: return@LaunchedEffect
+        val data = article ?: return@LaunchedEffect
         if (data.dialogueDoc != null || data.lyricsDoc != null || data.omakeDoc != null) {
             pendingScrollTarget = null
             return@LaunchedEffect
@@ -944,12 +1184,13 @@ fun ArticleScreen(
 
         val normAnchor = target.anchor?.takeIf { it.isNotBlank() }?.let(WikiTargetRef::normalizeAnchor)
         val normTitle = target.title?.takeIf { it.isNotBlank() }?.let(WikiTargetRef::normalizeAnchor)
-        val leadPrefix = 1 + if (data.smwProperties.isNotEmpty()) 1 else 0
+        val leadPrefix = 1 +
+            (if (data.randomSourceCategory != null) 1 else 0) +
+            (if (data.smwProperties.isNotEmpty()) 1 else 0)
         val sectionPrefix = leadPrefix + data.leadBlocks.size
         val topBarClearancePx = with(density) { -84.dp.roundToPx() }
 
-        // Dispatch scroll on composable `scope` (NOT this LaunchedEffect's scope) so clearing
-        // `pendingScrollTarget = null` or concurrent section loads never cancel the scroll animation!
+        // Dispatch scroll on composable `scope` so clearing `pendingScrollTarget = null` never cancels animation
         fun dispatchScroll(targetIndex: Int) {
             pendingScrollTarget = null
             activeScrollJob?.cancel()
@@ -968,7 +1209,7 @@ fun ArticleScreen(
 
         // 1. Direct top-level section match (by explicit sectionIndex or top-level anchor/title)
         val isExplicitTopSec = !target.sectionIndex.isNullOrBlank() &&
-            topSections.any { it.index == target.sectionIndex }
+            data.parsedSections.any { it.section.index == target.sectionIndex }
         val isAnchorTopSec = target.sectionIndex.isNullOrBlank() && ownerTopSec != null && (
             (normAnchor != null && (
                 WikiTargetRef.normalizeAnchor(ownerTopSec.anchor) == normAnchor ||
@@ -979,6 +1220,10 @@ fun ArticleScreen(
 
         if (isExplicitTopSec || isAnchorTopSec) {
             val targetSecIdx = if (isExplicitTopSec) target.sectionIndex else ownerTopSec?.index
+            if (targetSecIdx != null && targetSecIdx in collapsedSectionIndices) {
+                collapsedSectionIndices = collapsedSectionIndices - targetSecIdx
+                return@LaunchedEffect
+            }
             val feedIdx = sectionFeedItems.indexOfFirst {
                 it is SectionFeedItem.Header && it.section.index == targetSecIdx
             }
@@ -1005,13 +1250,25 @@ fun ArticleScreen(
             }
         }
 
-        // 3. Match a sub-heading (h3/h4/h5/h6) inside the flattened section feed (preferring ownerTopSec)
+        // 3. Match a sub-heading (h3/h4/h5/h6) across full parsed sections (auto-expanding if collapsed)
         fun matchesHeading(blk: WikiBlock): Boolean {
             if (blk !is WikiBlock.Heading) return false
             val blkAnchor = WikiTargetRef.normalizeAnchor(blk.anchor)
             val blkText = WikiTargetRef.normalizeAnchor(blk.text)
             return (normAnchor != null && (blkAnchor == normAnchor || blkText == normAnchor)) ||
                 (normTitle != null && blkText == normTitle)
+        }
+
+        val matchingParsedSec = if (ownerTopSec != null &&
+            data.parsedSections.any { it.section.index == ownerTopSec.index && it.blocks.any(::matchesHeading) }
+        ) {
+            ownerTopSec.index
+        } else {
+            data.parsedSections.firstOrNull { it.blocks.any(::matchesHeading) }?.section?.index
+        }
+        if (matchingParsedSec != null && matchingParsedSec in collapsedSectionIndices) {
+            collapsedSectionIndices = collapsedSectionIndices - matchingParsedSec
+            return@LaunchedEffect
         }
 
         val scopedFeedIdx = if (ownerTopSec != null) {
@@ -1035,14 +1292,48 @@ fun ArticleScreen(
             return@LaunchedEffect
         }
 
-        // 4. If owning top-level section hasn't finished loading yet, prioritize loading it and wait!
-        if (ownerTopSec != null) {
-            val ownerState = sectionStatesSnapshot[ownerTopSec.index]
-            if (ownerState == null || (!ownerState.isLoaded && ownerState.error == null)) {
-                loadSingleSection(ownerTopSec, data.summary.title, forceReload = false)
-                return@LaunchedEffect
+        // 4. Match arbitrary DOM anchors (<table id="...">, <tr id="...">, {{anchor|...}}, headings inside collapsibles)
+        val anchorTarget = normAnchor?.let { data.anchorTargets[it] }
+            ?: normTitle?.let { data.anchorTargets[it] }
+        if (anchorTarget != null) {
+            when (anchorTarget) {
+                is WikiAnchorTarget.LeadBlock -> {
+                    dispatchScroll(leadPrefix + anchorTarget.blockIndex)
+                    return@LaunchedEffect
+                }
+                is WikiAnchorTarget.SectionHeader -> {
+                    if (anchorTarget.sectionIndex in collapsedSectionIndices) {
+                        collapsedSectionIndices = collapsedSectionIndices - anchorTarget.sectionIndex
+                        return@LaunchedEffect
+                    }
+                    val idx = sectionFeedItems.indexOfFirst {
+                        it is SectionFeedItem.Header && it.section.index == anchorTarget.sectionIndex
+                    }
+                    if (idx >= 0) {
+                        dispatchScroll(sectionPrefix + idx)
+                        return@LaunchedEffect
+                    }
+                }
+                is WikiAnchorTarget.SectionBlock -> {
+                    if (anchorTarget.sectionIndex in collapsedSectionIndices) {
+                        collapsedSectionIndices = collapsedSectionIndices - anchorTarget.sectionIndex
+                        return@LaunchedEffect
+                    }
+                    val idx = sectionFeedItems.indexOfFirst {
+                        it is SectionFeedItem.Block &&
+                            it.sectionIndex == anchorTarget.sectionIndex &&
+                            it.blockIndex == anchorTarget.blockIndex
+                    }
+                    if (idx >= 0) {
+                        dispatchScroll(sectionPrefix + idx)
+                        return@LaunchedEffect
+                    }
+                }
             }
-            // Owning section IS loaded (or errored) but no exact heading matched -> fall back to its section header
+        }
+
+        // 5. Fallback to owning top-level section header if present
+        if (ownerTopSec != null) {
             val headerIdx = sectionFeedItems.indexOfFirst {
                 it is SectionFeedItem.Header && it.section.index == ownerTopSec.index
             }
@@ -1052,9 +1343,35 @@ fun ArticleScreen(
             }
         }
 
-        // 5. If no sections are still loading and nothing matched, clear pending target cleanly
-        if (!anySectionLoading && topSections.all { sectionStatesSnapshot[it.index]?.isLoaded == true || sectionStatesSnapshot[it.index]?.error != null }) {
-            pendingScrollTarget = null
+        // 6. Full page is already parsed; clear unmatched target cleanly
+        pendingScrollTarget = null
+    }
+
+    // Scroll to active in-page search hit (after any auto-expansion of collapsed sections)
+    LaunchedEffect(pendingSearchScrollKey, sectionFeedItems, article) {
+        val targetKey = pendingSearchScrollKey ?: return@LaunchedEffect
+        val data = article ?: return@LaunchedEffect
+        val leadPrefix = 1 +
+            (if (data.randomSourceCategory != null) 1 else 0) +
+            (if (data.smwProperties.isNotEmpty()) 1 else 0)
+        val sectionPrefix = leadPrefix + data.leadBlocks.size
+        val topBarClearancePx = with(density) { -112.dp.roundToPx() }
+
+        val targetIndex = if (targetKey.startsWith("lead_")) {
+            val leadIdx = targetKey.removePrefix("lead_").toIntOrNull()
+            if (leadIdx != null && leadIdx in data.leadBlocks.indices) leadPrefix + leadIdx else -1
+        } else {
+            val feedIdx = sectionFeedItems.indexOfFirst { it.key == targetKey }
+            if (feedIdx >= 0) sectionPrefix + feedIdx else -1
+        }
+
+        if (targetIndex >= 0) {
+            pendingSearchScrollKey = null
+            activeScrollJob?.cancel()
+            activeScrollJob = scope.launch {
+                androidx.compose.runtime.withFrameNanos { }
+                listState.animateScrollToItem(targetIndex, topBarClearancePx)
+            }
         }
     }
 
@@ -1067,8 +1384,8 @@ fun ArticleScreen(
         }
     }
 
-    val heroImageForPalette = remember(bootstrap) {
-        val url = bootstrap?.summary?.thumbnailUrl
+    val heroImageForPalette = remember(article) {
+        val url = article?.summary?.thumbnailUrl
         if (!url.isNullOrBlank() && !isAudioFilePath(url)) url else null
     }
 
@@ -1154,7 +1471,7 @@ fun ArticleScreen(
     val supportingNavigator = rememberSupportingPaneScaffoldNavigator()
     var isSupportingPaneOpen by rememberSaveable { mutableStateOf(true) }
     var activeSupportingTab by rememberSaveable(title) { mutableIntStateOf(0) }
-    val showDualPane = adaptive.showArticleSupportingPane && bootstrap != null
+    val showDualPane = adaptive.showArticleSupportingPane && article != null
     val effectiveDirective = if (showDualPane && !isSupportingPaneOpen) {
         supportingNavigator.scaffoldDirective.copy(maxHorizontalPartitions = 1)
     } else {
@@ -1179,7 +1496,7 @@ fun ArticleScreen(
         val loadStage = when {
             isLoading -> 0
             errorMsg != null -> 1
-            bootstrap != null -> 2
+            article != null -> 2
             else -> 0
         }
         AnimatedContent(
@@ -1255,7 +1572,7 @@ fun ArticleScreen(
             }
 
             2 -> {
-                val data = bootstrap ?: return@Box
+                val data = article ?: return@Box
                 val shouldAnimateEntrance = revealedArticleTitle != title
                 LaunchedEffect(title) {
                     if (revealedArticleTitle != title) {
@@ -1422,9 +1739,32 @@ fun ArticleScreen(
                             }
 
                             else -> {
-                                // Section 0 lead blocks
-                                itemsIndexed(data.leadBlocks, key = { idx, _ -> "lead_$idx" }) { _, block ->
-                                    Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+                                // Section 0 lead blocks (itemized with contentType for fast Compose recycling)
+                                itemsIndexed(
+                                    items = data.leadBlocks,
+                                    key = { idx, _ -> "lead_$idx" },
+                                    contentType = { _, blk -> blk::class }
+                                ) { idx, block ->
+                                    val isSearchHighlight = activeSearchHitKey == "lead_$idx"
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(horizontal = 18.dp)
+                                            .then(
+                                                if (isSearchHighlight) {
+                                                    Modifier
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.28f))
+                                                        .border(
+                                                            1.dp,
+                                                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f),
+                                                            RoundedCornerShape(14.dp)
+                                                        )
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                    ) {
                                         WikiBlockView(
                                             block = block,
                                             fontScale = fontScale,
@@ -1443,207 +1783,91 @@ fun ArticleScreen(
                                                 }
                                             },
                                             onExternalLinkClick = { openExternalUrl(it) },
-                                            onFootnoteClick = { fnId ->
-                                                val found = allFootnotes.value[fnId]
-                                                    ?: allFootnotes.value.entries.firstOrNull { it.key.endsWith("_$fnId") }?.value
-                                                if (found != null) {
-                                                    activeFootnote = found
-                                                } else {
-                                                    scope.launch {
-                                                        snackbarHostState.showSnackbar("参考注释正在加载，请稍后再点")
-                                                    }
-                                                }
-                                            },
+                                            onFootnoteClick = ::handleFootnoteClick,
                                             onImageClick = { viewerImage = it }
                                         )
                                     }
                                 }
 
-                                // Continuous Full-Article Sections flattened to block-level items for pixel-exact TOC & anchor jumps
-                                items(sectionFeedItems, key = { it.key }) { feedItem ->
-                                    Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+                                // Continuous Full-Article Sections flattened to block-level LazyColumn items with contentType
+                                items(
+                                    items = sectionFeedItems,
+                                    key = { it.key },
+                                    contentType = { it.contentType }
+                                ) { feedItem ->
+                                    val isSearchHighlight = activeSearchHitKey == feedItem.key
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(horizontal = 18.dp)
+                                            .then(
+                                                if (isSearchHighlight) {
+                                                    Modifier
+                                                        .clip(RoundedCornerShape(14.dp))
+                                                        .background(MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.28f))
+                                                        .border(
+                                                            1.dp,
+                                                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.55f),
+                                                            RoundedCornerShape(14.dp)
+                                                        )
+                                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                                } else {
+                                                    Modifier
+                                                }
+                                            )
+                                    ) {
                                         when (feedItem) {
                                             is SectionFeedItem.Header -> {
-                                                TouhouStarSectionHeader(title = feedItem.section.title)
-                                            }
-
-                                            is SectionFeedItem.Loading -> {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(vertical = 12.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                                ) {
-                                                    LoadingIndicator(
-                                                        color = MaterialTheme.colorScheme.primary,
-                                                        modifier = Modifier.size(26.dp)
+                                                if (feedItem.blockCount > 0) {
+                                                    val chevronAngle by animateFloatAsState(
+                                                        targetValue = if (feedItem.isCollapsed) -90f else 0f,
+                                                        animationSpec = tween(180),
+                                                        label = "sectionCollapseChevron"
                                                     )
-                                                    Text(
-                                                        text = "少女祈祷中…",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                            }
-
-                                            is SectionFeedItem.Error -> {
-                                                Surface(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    shape = RoundedCornerShape(16.dp),
-                                                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
-                                                ) {
-                                                    Column(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = feedItem.message,
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onErrorContainer
-                                                        )
-                                                        TextButton(
-                                                            onClick = { loadSingleSection(feedItem.section, data.summary.title, forceReload = true) }
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.Refresh,
-                                                                contentDescription = null,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
-                                                            Spacer(Modifier.width(4.dp))
-                                                            Text("重试该章节")
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            is SectionFeedItem.NotLoaded -> {
-                                                Surface(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    shape = RoundedCornerShape(16.dp),
-                                                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                                                ) {
                                                     Row(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
-                                                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                            .clip(RoundedCornerShape(12.dp))
+                                                            .clickable {
+                                                                val idx = feedItem.section.index
+                                                                collapsedSectionIndices = if (idx in collapsedSectionIndices) {
+                                                                    collapsedSectionIndices - idx
+                                                                } else {
+                                                                    collapsedSectionIndices + idx
+                                                                }
+                                                            },
+                                                        verticalAlignment = Alignment.Bottom,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                     ) {
-                                                        Text(
-                                                            text = "该章节尚未完成加载",
-                                                            style = MaterialTheme.typography.bodySmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        TouhouStarSectionHeader(
+                                                            title = feedItem.section.title,
+                                                            modifier = Modifier.weight(1f)
                                                         )
-                                                        TextButton(
-                                                            onClick = { loadSingleSection(feedItem.section, data.summary.title, forceReload = true) }
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Rounded.Refresh,
-                                                                contentDescription = null,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
-                                                            Spacer(Modifier.width(4.dp))
-                                                            Text("立即刷新")
-                                                        }
-                                                    }
-                                                }
-                                            }
-
-                                            is SectionFeedItem.FootnotesLoading -> {
-                                                Text(
-                                                    text = "正在汇总正文注释…",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-
-                                            is SectionFeedItem.FootnotesCard -> {
-                                                Surface(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    shape = RoundedCornerShape(16.dp),
-                                                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                                                ) {
-                                                    Column(
-                                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                                    ) {
-                                                        feedItem.footnotes.forEachIndexed { idx, fn ->
-                                                            if (idx > 0) {
-                                                                HorizontalDivider(
-                                                                    thickness = 0.5.dp,
-                                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                                        if (feedItem.isCollapsed) {
+                                                            Surface(
+                                                                shape = CircleShape,
+                                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                                modifier = Modifier.padding(bottom = 8.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = "已折叠",
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                                                                 )
                                                             }
-                                                            Row(
-                                                                modifier = Modifier.fillMaxWidth(),
-                                                                verticalAlignment = Alignment.Top
-                                                            ) {
-                                                                Surface(
-                                                                    shape = RoundedCornerShape(6.dp),
-                                                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
-                                                                ) {
-                                                                    Text(
-                                                                        text = "${idx + 1}",
-                                                                        style = MaterialTheme.typography.labelSmall,
-                                                                        fontWeight = FontWeight.Bold,
-                                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                                    )
-                                                                }
-                                                                Spacer(Modifier.width(10.dp))
-                                                                if (fn.spans.isNotEmpty()) {
-                                                                    WikiRichText(
-                                                                        spans = fn.spans,
-                                                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                                                            fontSize = 14.5.sp,
-                                                                            lineHeight = 21.sp
-                                                                        ),
-                                                                        fontScale = fontScale,
-                                                                        revealedHeimuIds = revealedHeimuIds,
-                                                                        onToggleHeimu = { id ->
-                                                                            revealedHeimuIds = if (id in revealedHeimuIds) {
-                                                                                revealedHeimuIds - id
-                                                                            } else {
-                                                                                revealedHeimuIds + id
-                                                                            }
-                                                                        },
-                                                                        onWikiLinkClick = ::handleWikiLinkClick,
-                                                                        onRedLinkClick = { target ->
-                                                                            scope.launch {
-                                                                                snackbarHostState.showSnackbar("词条「$target」尚未在 THBWiki 创建")
-                                                                            }
-                                                                        },
-                                                                        onExternalLinkClick = { openExternalUrl(it) },
-                                                                        onFootnoteClick = { fnId ->
-                                                                            val found = allFootnotes.value[fnId]
-                                                                                ?: allFootnotes.value.entries.firstOrNull { it.key.endsWith("_$fnId") }?.value
-                                                                            if (found != null) {
-                                                                                activeFootnote = found
-                                                                            } else {
-                                                                                scope.launch {
-                                                                                    snackbarHostState.showSnackbar("参考注释正在加载，请稍后再点")
-                                                                                }
-                                                                            }
-                                                                        },
-                                                                        modifier = Modifier.weight(1f)
-                                                                    )
-                                                                } else {
-                                                                    Text(
-                                                                        text = fn.text,
-                                                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                                                            fontSize = (14.5f * fontScale).sp,
-                                                                            lineHeight = (21f * fontScale).sp
-                                                                        ),
-                                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                                        modifier = Modifier.weight(1f)
-                                                                    )
-                                                                }
-                                                            }
                                                         }
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.ExpandMore,
+                                                            contentDescription = if (feedItem.isCollapsed) "展开章节" else "折叠章节",
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                                            modifier = Modifier
+                                                                .padding(bottom = 8.dp)
+                                                                .size(20.dp)
+                                                                .rotate(chevronAngle)
+                                                        )
                                                     }
+                                                } else {
+                                                    TouhouStarSectionHeader(title = feedItem.section.title)
                                                 }
                                             }
 
@@ -1666,17 +1890,7 @@ fun ArticleScreen(
                                                         }
                                                     },
                                                     onExternalLinkClick = { openExternalUrl(it) },
-                                                    onFootnoteClick = { fnId ->
-                                                        val found = allFootnotes.value[fnId]
-                                                            ?: allFootnotes.value.entries.firstOrNull { it.key.endsWith("_$fnId") }?.value
-                                                        if (found != null) {
-                                                            activeFootnote = found
-                                                        } else {
-                                                            scope.launch {
-                                                                snackbarHostState.showSnackbar("参考注释正在加载，请稍后再点")
-                                                            }
-                                                        }
-                                                    },
+                                                    onFootnoteClick = ::handleFootnoteClick,
                                                     onImageClick = { viewerImage = it }
                                                 )
                                             }
@@ -1824,7 +2038,7 @@ fun ArticleScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                                if (topSections.isNotEmpty()) {
+                                if (tocSections.isNotEmpty()) {
                                     IconButton(
                                         onClick = {
                                             if (showDualPane) {
@@ -1839,6 +2053,24 @@ fun ArticleScreen(
                                             Icons.AutoMirrored.Rounded.FormatListBulleted,
                                             contentDescription = "目录",
                                             tint = toolbarIconTint
+                                        )
+                                    }
+                                }
+
+                                if (!isDslArticle && (data.leadBlocks.isNotEmpty() || data.parsedSections.isNotEmpty())) {
+                                    IconButton(
+                                        onClick = {
+                                            showSearchBar = !showSearchBar
+                                            if (!showSearchBar) {
+                                                searchQuery = ""
+                                                activeSearchHitIndex = 0
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Search,
+                                            contentDescription = "页内搜索",
+                                            tint = if (showSearchBar) MaterialTheme.colorScheme.primary else toolbarIconTint
                                         )
                                     }
                                 }
@@ -1879,7 +2111,7 @@ fun ArticleScreen(
                                 }
 
                                 AnimatedVisibility(
-                                    visible = allNavboxes.value.isNotEmpty() || showBreadcrumbBar,
+                                    visible = navboxes.isNotEmpty() || showBreadcrumbBar,
                                     enter = fadeIn(animationSpec = tween(260)) +
                                         expandHorizontally(
                                             expandFrom = Alignment.CenterHorizontally,
@@ -1950,7 +2182,7 @@ fun ArticleScreen(
 
         // Sticky translucent top bar fades in smoothly only after scrolling past the hero
         AnimatedVisibility(
-            visible = showStickyBar && bootstrap != null,
+            visible = showStickyBar && article != null && !showSearchBar,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
@@ -1968,7 +2200,7 @@ fun ArticleScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = bootstrap?.summary?.displayTitle ?: title,
+                        text = article?.summary?.displayTitle ?: title,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -2081,6 +2313,121 @@ fun ArticleScreen(
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(20.dp)
                 )
+            }
+        }
+
+        // Floating In-Page Search Bar (full-page instant search across all sections)
+        AnimatedVisibility(
+            visible = showSearchBar && article != null,
+            enter = fadeIn(tween(180)) + expandVertically(expandFrom = Alignment.Top),
+            exit = fadeOut(tween(140)) + shrinkVertically(shrinkTowards = Alignment.Top),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(start = 64.dp, end = 14.dp, top = 6.dp)
+        ) {
+            val searchFocusRequester = remember { FocusRequester() }
+            LaunchedEffect(showSearchBar) {
+                if (showSearchBar) {
+                    runCatching { searchFocusRequester.requestFocus() }
+                }
+            }
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
+                shadowElevation = 6.dp,
+                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        if (searchQuery.isEmpty()) {
+                            Text(
+                                text = "页内搜索…",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        BasicTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                color = MaterialTheme.colorScheme.onSurface
+                            ),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchFocusRequester)
+                        )
+                    }
+                    if (trimmedSearchQuery.isNotEmpty()) {
+                        Text(
+                            text = if (searchHits.isEmpty()) "0/0" else "${safeSearchHitIdx + 1}/${searchHits.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (searchHits.isEmpty()) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        )
+                        IconButton(
+                            onClick = { navigateSearchHit(-1) },
+                            enabled = searchHits.isNotEmpty(),
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowUp,
+                                contentDescription = "上一个匹配",
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { navigateSearchHit(1) },
+                            enabled = searchHits.isNotEmpty(),
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "下一个匹配",
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            showSearchBar = false
+                            searchQuery = ""
+                            activeSearchHitIndex = 0
+                        },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "关闭页内搜索",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -2376,7 +2723,7 @@ fun ArticleScreen(
 
         if (showSemanticSheet && onPivotSemanticSearch != null) {
             cc.thbwiki.reader.ui.components.ArticleSemanticSheet(
-                articleTitle = bootstrap?.summary?.title ?: cleanRequestTitle,
+                articleTitle = article?.summary?.title ?: cleanRequestTitle,
                 repository = repository,
                 onDismiss = { showSemanticSheet = false },
                 onPivotSearch = { req ->
@@ -2393,8 +2740,8 @@ fun ArticleScreen(
                 AnimatedPane {
                     ArticleSupportingPane(
                         title = title,
-                        tocSections = bootstrap?.sections?.takeIf { it.isNotEmpty() } ?: topSections,
-                        navboxes = allNavboxes.value,
+                        tocSections = tocSections,
+                        navboxes = navboxes,
                         breadcrumbs = if (showBreadcrumbBar) displayBreadcrumbs else emptyList(),
                         onDismissBreadcrumbs = {
                             isBreadcrumbDismissed = true
@@ -2475,8 +2822,7 @@ fun ArticleScreen(
         }
     }
 
-    if (showTocSheet && topSections.isNotEmpty()) {
-        val tocSections = bootstrap?.sections?.takeIf { it.isNotEmpty() } ?: topSections
+    if (showTocSheet && tocSections.isNotEmpty()) {
         val minTocLevel = tocSections.minOfOrNull { it.level } ?: 1
         ModalBottomSheet(onDismissRequest = { showTocSheet = false }) {
             Column(
@@ -2603,13 +2949,13 @@ fun ArticleScreen(
                         onDismiss = {
                             isBreadcrumbDismissed = true
                             samePageHops.clear()
-                            if (allNavboxes.value.isEmpty()) {
+                            if (navboxes.isEmpty()) {
                                 showNavboxSheet = false
                             }
                         },
                         contentPadding = PaddingValues(0.dp)
                     )
-                    if (allNavboxes.value.isNotEmpty()) {
+                    if (navboxes.isNotEmpty()) {
                         HorizontalDivider(
                             thickness = 0.6.dp,
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -2619,7 +2965,7 @@ fun ArticleScreen(
                         Spacer(Modifier.height(20.dp))
                     }
                 }
-                if (allNavboxes.value.isNotEmpty()) {
+                if (navboxes.isNotEmpty()) {
                     Text(
                         text = "相关词条导航",
                         style = MaterialTheme.typography.titleLarge
@@ -2630,7 +2976,7 @@ fun ArticleScreen(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         contentPadding = PaddingValues(bottom = 28.dp)
                     ) {
-                        items(allNavboxes.value) { group ->
+                        items(navboxes) { group ->
                             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text(
                                     text = group.title,
@@ -2834,7 +3180,7 @@ fun ArticleScreen(
 
 @Composable
 private fun ArticleTitleHeader(
-    data: LoadedArticleBootstrap,
+    data: LoadedArticle,
     isFavorite: Boolean,
     onParentClick: (String) -> Unit,
     onToggleFavorite: () -> Unit,
@@ -3535,331 +3881,6 @@ private fun semanticSmwIconForKey(key: String): androidx.compose.ui.graphics.vec
     key.contains("备注") || key.contains("概要") || key.contains("描述") -> Icons.Rounded.EditNote
     // Clean neutral fallback (never a wall of heavy red (i) circles)
     else -> Icons.Rounded.BookmarkBorder
-}
-
-@Composable
-private fun InlineTocCard(
-    sections: List<WikiSection>,
-    onSectionClick: (WikiSection) -> Unit
-) {
-    var expanded by rememberSaveable { mutableStateOf(true) }
-    val rotation by animateFloatAsState(
-        targetValue = if (expanded) 180f else 0f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
-        label = "tocChevron"
-    )
-
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { expanded = !expanded }
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "目录",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = if (expanded) "隐藏" else "展开",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Spacer(Modifier.width(2.dp))
-                Icon(
-                    imageVector = Icons.Rounded.ExpandMore,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .rotate(rotation)
-                )
-            }
-            AnimatedVisibility(
-                visible = expanded,
-                enter = expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeIn(),
-                exit = shrinkVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeOut()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    sections.forEachIndexed { idx, sec ->
-                        val indent = ((sec.level - 1).coerceIn(0, 2) * 16).dp
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { onSectionClick(sec) }
-                                .padding(start = 4.dp + indent, end = 4.dp, top = 5.dp, bottom = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = sec.number.ifBlank { "${idx + 1}" },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.width(if (sec.level > 1) 34.dp else 26.dp)
-                            )
-                            Text(
-                                text = sec.title,
-                                style = if (sec.level > 1) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ContinuousSectionBlock(
-    state: ArticleSectionState,
-    allFootnotes: Map<String, WikiFootnote>,
-    isAnySectionLoading: Boolean,
-    fontScale: Float,
-    revealedHeimuIds: Set<String>,
-    onRetry: () -> Unit,
-    onToggleHeimu: (String) -> Unit,
-    onWikiLinkClick: (String) -> Unit,
-    onRedLinkClick: (String) -> Unit,
-    onExternalLinkClick: (String) -> Unit,
-    onFootnoteClick: (String) -> Unit,
-    onImageClick: (GalleryImage) -> Unit
-) {
-    val isFootnoteSection = remember(state.section.title) {
-        FootnotePostProcessor.isDedicatedFootnoteTitle(state.section.title)
-    }
-
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        TouhouStarSectionHeader(title = state.section.title)
-
-        when {
-            state.isLoading -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    LoadingIndicator(
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Text(
-                        text = "少女祈祷中…",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            state.error != null -> {
-                val parts = state.error.split("\n")
-                val errTitle = parts.getOrNull(0).orEmpty().ifBlank { "章节加载失败" }
-                val errReason = parts.getOrNull(1).orEmpty()
-                val errHint = parts.getOrNull(2).orEmpty()
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.36f),
-                    border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.28f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = errTitle,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.weight(1f)
-                            )
-                            FilledTonalButton(
-                                onClick = onRetry,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(Modifier.width(4.dp))
-                                Text("刷新本节", style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                        if (errReason.isNotBlank()) {
-                            Text(
-                                text = errReason,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        if (errHint.isNotBlank()) {
-                            Text(
-                                text = errHint,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-
-            !state.isLoaded -> {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "该章节尚未完成加载",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        TextButton(onClick = onRetry) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text("立即刷新")
-                        }
-                    }
-                }
-            }
-
-            else -> {
-                val hasOwnReferenceList = state.blocks.any { it is WikiBlock.ListBlock }
-                if (isFootnoteSection && !hasOwnReferenceList) {
-                    val collected = remember(allFootnotes) { allFootnotes.values.toList() }
-                    if (collected.isNotEmpty()) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                collected.forEachIndexed { idx, fn ->
-                                    if (idx > 0) {
-                                        HorizontalDivider(
-                                            thickness = 0.5.dp,
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f)
-                                        ) {
-                                            Text(
-                                                text = "${idx + 1}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
-                                        }
-                                        Spacer(Modifier.width(10.dp))
-                                        if (fn.spans.isNotEmpty()) {
-                                            WikiRichText(
-                                                spans = fn.spans,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontSize = 14.5.sp,
-                                                    lineHeight = 21.sp
-                                                ),
-                                                fontScale = fontScale,
-                                                revealedHeimuIds = revealedHeimuIds,
-                                                onToggleHeimu = onToggleHeimu,
-                                                onWikiLinkClick = onWikiLinkClick,
-                                                onRedLinkClick = onRedLinkClick,
-                                                onExternalLinkClick = onExternalLinkClick,
-                                                onFootnoteClick = onFootnoteClick,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        } else {
-                                            Text(
-                                                text = fn.text,
-                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                    fontSize = (14.5f * fontScale).sp,
-                                                    lineHeight = (21f * fontScale).sp
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else if (isAnySectionLoading) {
-                        Text(
-                            text = "正在汇总正文注释…",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                state.blocks.forEach { block ->
-                    if (block is WikiBlock.Heading &&
-                        block.level == 2 &&
-                        block.text == state.section.title
-                    ) {
-                        return@forEach
-                    }
-                    WikiBlockView(
-                        block = block,
-                        fontScale = fontScale,
-                        revealedHeimuIds = revealedHeimuIds,
-                        onToggleHeimu = onToggleHeimu,
-                        onWikiLinkClick = onWikiLinkClick,
-                        onRedLinkClick = onRedLinkClick,
-                        onExternalLinkClick = onExternalLinkClick,
-                        onFootnoteClick = onFootnoteClick,
-                        onImageClick = onImageClick
-                    )
-                }
-            }
-        }
-    }
 }
 
 @Composable

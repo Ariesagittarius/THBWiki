@@ -1,5 +1,6 @@
 package cc.thbwiki.reader.ui.components.templates
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,8 +26,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import cc.thbwiki.reader.data.model.DialogueBubbleStyle
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.ui.components.WikiRichText
@@ -34,7 +37,8 @@ import coil.compose.AsyncImage
 
 /**
  * Decoupled renderer for THBWiki NS 508 stage cues (`dialogue-status` / `dialogue-text`)
- * and dialogue cards (`dialogue-card`).
+ * and dialogue cards (`dialogue-card`), including `模板:简单对话Beta` tags, reversed avatars,
+ * and `bb-sharp` / `bb-cloud` / `bb-cloudgray` speech/thought bubble variants.
  */
 @Composable
 fun StageCueDivider(
@@ -144,15 +148,53 @@ fun DialogueTurnRow(
         return
     }
 
-    val bubbleColor = if (turn.isPlayer) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
+    val bubbleColor = when (turn.bubbleStyle) {
+        DialogueBubbleStyle.NORMAL -> if (turn.isPlayer) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        }
+        DialogueBubbleStyle.SHARP -> if (turn.isPlayer) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+        } else {
+            MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.36f)
+        }
+        DialogueBubbleStyle.CLOUD -> if (turn.isPlayer) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.34f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLowest
+        }
+        DialogueBubbleStyle.CLOUD_GRAY -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
     }
-    val bubbleShape = if (turn.isPlayer) {
-        RoundedCornerShape(topStart = 18.dp, topEnd = 4.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
-    } else {
-        RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+
+    val bubbleBorder = when (turn.bubbleStyle) {
+        DialogueBubbleStyle.NORMAL -> null
+        DialogueBubbleStyle.SHARP -> BorderStroke(
+            width = 1.5.dp,
+            color = if (turn.isPlayer) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+            } else {
+                MaterialTheme.colorScheme.error.copy(alpha = 0.52f)
+            }
+        )
+        DialogueBubbleStyle.CLOUD -> BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f)
+        )
+        DialogueBubbleStyle.CLOUD_GRAY -> BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.38f)
+        )
+    }
+
+    val bubbleShape = when (turn.bubbleStyle) {
+        DialogueBubbleStyle.SHARP -> RoundedCornerShape(4.dp)
+        DialogueBubbleStyle.CLOUD, DialogueBubbleStyle.CLOUD_GRAY -> RoundedCornerShape(24.dp)
+        DialogueBubbleStyle.NORMAL -> if (turn.isPlayer) {
+            RoundedCornerShape(topStart = 18.dp, topEnd = 4.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+        } else {
+            RoundedCornerShape(topStart = 4.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+        }
     }
 
     Row(
@@ -167,6 +209,7 @@ fun DialogueTurnRow(
                 avatarUrl = turn.avatarUrl,
                 fallback = turn.avatarFallback,
                 isPlayer = false,
+                reversed = turn.avatarReversed,
                 onClick = {
                     turn.avatarUrl?.let { url ->
                         onImageClick(GalleryImage(url, url, turn.speaker))
@@ -180,17 +223,46 @@ fun DialogueTurnRow(
             modifier = Modifier.weight(1f, fill = false),
             horizontalAlignment = if (turn.isPlayer) Alignment.End else Alignment.Start
         ) {
-            if (turn.speaker.isNotBlank()) {
-                Text(
-                    text = turn.speaker,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (turn.isPlayer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                )
+            if (turn.speaker.isNotBlank() || turn.tag.isNotBlank()) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (turn.isPlayer && turn.tag.isNotBlank()) {
+                        DialogueTagBadge(tag = turn.tag)
+                    }
+                    if (turn.speaker.isNotBlank()) {
+                        Text(
+                            text = turn.speaker,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (turn.isPlayer) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (!turn.isPlayer && turn.tag.isNotBlank()) {
+                        DialogueTagBadge(tag = turn.tag)
+                    }
+                }
+            }
+            if (turn.bubbleStyle == DialogueBubbleStyle.CLOUD || turn.bubbleStyle == DialogueBubbleStyle.CLOUD_GRAY) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val dotColor = if (turn.bubbleStyle == DialogueBubbleStyle.CLOUD_GRAY) {
+                        MaterialTheme.colorScheme.outline.copy(alpha = 0.48f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+                    }
+                    Box(Modifier.size(4.dp).clip(CircleShape).background(dotColor))
+                    Box(Modifier.size(6.dp).clip(CircleShape).background(dotColor))
+                }
             }
             Surface(
                 shape = bubbleShape,
-                color = bubbleColor
+                color = bubbleColor,
+                border = bubbleBorder
             ) {
                 Column(
                     modifier = Modifier.padding(horizontal = 13.dp, vertical = 9.dp),
@@ -231,6 +303,7 @@ fun DialogueTurnRow(
                 avatarUrl = turn.avatarUrl,
                 fallback = turn.avatarFallback,
                 isPlayer = true,
+                reversed = turn.avatarReversed,
                 onClick = {
                     turn.avatarUrl?.let { url ->
                         onImageClick(GalleryImage(url, url, turn.speaker))
@@ -242,10 +315,26 @@ fun DialogueTurnRow(
 }
 
 @Composable
+private fun DialogueTagBadge(tag: String) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+    ) {
+        Text(
+            text = tag,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+        )
+    }
+}
+
+@Composable
 private fun DialogueAvatar(
     avatarUrl: String?,
     fallback: String,
     isPlayer: Boolean,
+    reversed: Boolean = false,
     onClick: () -> Unit
 ) {
     if (!avatarUrl.isNullOrBlank()) {
@@ -258,6 +347,9 @@ private fun DialogueAvatar(
                 .size(40.dp)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .graphicsLayer {
+                    if (reversed) scaleX = -1f
+                }
                 .clickable(onClick = onClick)
         )
     } else {

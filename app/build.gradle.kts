@@ -11,16 +11,24 @@ android {
     compileSdk = 36
 
     defaultConfig {
+        // Single-point wiki primary host (override via `-PwikiPrimaryHost=test.thwiki.cc` if needed).
+        val wikiPrimaryHost = (project.findProperty("wikiPrimaryHost") as String?)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "thwiki.cc"
+
         applicationId = "cc.thbwiki.reader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
-        versionName = "1.7.4.1"
+        versionCode = 24
+        versionName = "1.7.4.10"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
+        manifestPlaceholders["wikiPrimaryHost"] = wikiPrimaryHost
+        buildConfigField("String", "WIKI_PRIMARY_HOST", "\"$wikiPrimaryHost\"")
         buildConfigField("Boolean", "ANALYTICS_ENABLED", "true")
         buildConfigField("Boolean", "SELF_UPDATE_ENABLED", "true")
         buildConfigField("String", "DISTRIBUTION_CHANNEL", "\"direct\"")

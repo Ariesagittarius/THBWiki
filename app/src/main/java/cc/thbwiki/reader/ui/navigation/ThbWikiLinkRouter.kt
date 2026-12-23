@@ -7,6 +7,7 @@ import android.content.pm.verify.domain.DomainVerificationUserState
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import cc.thbwiki.reader.data.network.ThbWikiSiteConfig
 import java.net.URI
 import java.net.URLDecoder
 
@@ -19,13 +20,7 @@ import java.net.URLDecoder
  */
 object ThbWikiLinkRouter {
 
-    const val PRIMARY_HOST = "thwiki.cc"
-    private val supportedHosts = setOf("thwiki.cc", "www.thwiki.cc", "m.thwiki.cc")
-
-    private val thbUrlRegex = Regex(
-        pattern = "https?://(?:(?:www|m)\\.)?thwiki\\.cc[^\\s<>\"'\\])）}」』】]*",
-        option = RegexOption.IGNORE_CASE
-    )
+    val PRIMARY_HOST: String get() = ThbWikiSiteConfig.PRIMARY_HOST
 
     fun extractTitleFromIntent(intent: Intent?): String? {
         if (intent == null) return null
@@ -45,7 +40,7 @@ object ThbWikiLinkRouter {
     }
 
     fun extractTitleFromSharedText(text: String): String? {
-        val match = thbUrlRegex.find(text) ?: return null
+        val match = ThbWikiSiteConfig.WIKI_URL_REGEX.find(text) ?: return null
         return extractTitleFromUrl(match.value)
     }
 
@@ -59,7 +54,7 @@ object ThbWikiLinkRouter {
     fun extractTitleFromUrl(rawUrl: String): String? {
         val uri = runCatching { URI(rawUrl.trim()) }.getOrNull() ?: return null
         val host = uri.host?.lowercase() ?: return null
-        if (host !in supportedHosts) return null
+        if (!ThbWikiSiteConfig.isWikiHost(host)) return null
 
         val rawPath = uri.rawPath.orEmpty().removePrefix("/").trim()
         val rawTitle = if (rawPath.equals("index.php", ignoreCase = true) || rawPath.isBlank()) {

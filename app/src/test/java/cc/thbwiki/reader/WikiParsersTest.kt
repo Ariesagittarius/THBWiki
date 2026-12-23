@@ -253,4 +253,38 @@ class WikiParsersTest {
             cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter.extractTitleFromSharedText("https://example.com/test")
         )
     }
+
+    @Test
+    fun preservesInlineSpritesAndMixedParagraphImagesWithoutBlockSplit() {
+        val html = """
+            <div class="mw-parser-output">
+              <h4><span class="mw-headline" id="P点">P点</span></h4>
+              <p><a href="/文件:P点（灵异传）.gif" class="image"><img alt="P点（灵异传）.gif" src="https://upload.thbwiki.cc/8/8e/P.gif" width="25" height="25" data-file-width="25" data-file-height="25" /></a></p>
+              <h4><span class="mw-headline" id="反弹圆球与反弹杆">反弹圆球与反弹杆</span></h4>
+              <p><a href="/文件:反弹圆球（灵异传）.gif" class="image"><img alt="反弹圆球（灵异传）.gif" src="https://upload.thbwiki.cc/7/75/Ball.gif" width="26" height="26" /></a>与<a href="/文件:反弹杆（灵异传）.gif" class="image"><img alt="反弹杆（灵异传）.gif" src="https://upload.thbwiki.cc/0/0d/Bar.gif" width="66" height="8" /></a></p>
+              <div class="thumb tright"><div class="thumbinner"><a href="/文件:灵异传游戏截图.jpg" class="image"><img alt="灵异传游戏截图.jpg" src="https://upload.thbwiki.cc/c/cc/Shot.jpg" width="640" height="400" class="thumbimage" /></a><div class="thumbcaption">游戏画面</div></div></div>
+            </div>
+        """.trimIndent()
+
+        val parsed = WikiHtmlParser.parseSync(html)
+        // Small sprites must stay inline inside Paragraph (zero Gallery / zero stretched ImageFigure for sprites)
+        assertTrue(parsed.blocks.filterIsInstance<WikiBlock.Gallery>().isEmpty())
+        val figures = parsed.blocks.filterIsInstance<WikiBlock.ImageFigure>()
+        assertEquals(1, figures.size)
+        assertEquals("游戏画面", figures.first().image.caption)
+
+        val paragraphs = parsed.blocks.filterIsInstance<WikiBlock.Paragraph>()
+        assertEquals(2, paragraphs.size)
+        val pPointImg = paragraphs[0].spans.single() as WikiInlineSpan.InlineImage
+        assertEquals(25, pPointImg.widthPx)
+        assertEquals(25, pPointImg.heightPx)
+
+        val mixed = paragraphs[1].spans
+        assertEquals(3, mixed.size)
+        assertTrue(mixed[0] is WikiInlineSpan.InlineImage)
+        assertEquals("与", (mixed[1] as WikiInlineSpan.Text).text)
+        val barImg = mixed[2] as WikiInlineSpan.InlineImage
+        assertEquals(66, barImg.widthPx)
+        assertEquals(8, barImg.heightPx)
+    }
 }

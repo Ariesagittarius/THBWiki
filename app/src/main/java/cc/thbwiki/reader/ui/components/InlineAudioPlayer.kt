@@ -11,6 +11,7 @@ import android.media.MediaMetadata
 import android.media.MediaPlayer
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
+import android.net.Uri
 import android.os.Build
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -52,8 +53,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cc.thbwiki.reader.BuildConfig
 import cc.thbwiki.reader.audio.ThbAudioPlaybackService
 import cc.thbwiki.reader.data.model.WikiBlock
+import cc.thbwiki.reader.data.network.ThbWikiSiteConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -393,7 +396,19 @@ object InlineAudioController {
             mediaPlayer = mp
             runCatching {
                 mp.setAudioAttributes(audioAttributes)
-                mp.setDataSource(dataSource)
+                val ctx = appContext
+                if (!midi && ctx != null && (dataSource.startsWith("http://", true) || dataSource.startsWith("https://", true))) {
+                    mp.setDataSource(
+                        ctx,
+                        Uri.parse(dataSource),
+                        mapOf(
+                            "User-Agent" to ThbWikiSiteConfig.USER_AGENT,
+                            "Referer" to ThbWikiSiteConfig.REFERER
+                        )
+                    )
+                } else {
+                    mp.setDataSource(dataSource)
+                }
                 mp.isLooping = _state.value.playbackMode == AudioPlaybackMode.REPEAT_ONE
                 mp.setOnPreparedListener { player ->
                     if (token != playbackToken || mediaPlayer !== player) {
@@ -626,7 +641,8 @@ object InlineAudioController {
             }
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "THBWiki-Android/1.7.4")
+                .header("User-Agent", ThbWikiSiteConfig.USER_AGENT)
+                .header("Referer", ThbWikiSiteConfig.REFERER)
                 .build()
             midiHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
@@ -644,7 +660,7 @@ object InlineAudioController {
     private fun ensureMediaSession() {
         if (mediaSession != null) return
         val ctx = appContext ?: return
-        val session = MediaSession(ctx, "THBWikiAudioSession").apply {
+        val session = MediaSession(ctx, "${BuildConfig.APPLICATION_ID}.AudioSession").apply {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay() {
                     resumeInternal()

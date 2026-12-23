@@ -66,7 +66,7 @@ fun DisambigHatnoteCard(
                     color = MaterialTheme.colorScheme.secondaryContainer
                 ) {
                     Text(
-                        text = "消歧义导向",
+                        text = hatnote.badgeLabel.ifBlank { "消歧义导向" },
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)

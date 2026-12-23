@@ -1,40 +1,35 @@
 package cc.thbwiki.reader.data.parser
 
+import cc.thbwiki.reader.data.model.DefinitionListItem
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.HomePortalData
 import cc.thbwiki.reader.data.model.ListItemNode
 import cc.thbwiki.reader.data.model.NavboxGroup
 import cc.thbwiki.reader.data.model.ParsedHtmlResult
+import cc.thbwiki.reader.data.model.WikiAnchorTarget
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
+import cc.thbwiki.reader.data.model.WikiParsedSection
+import cc.thbwiki.reader.data.model.WikiSection
+import cc.thbwiki.reader.data.model.WikiTargetRef
+import cc.thbwiki.reader.data.network.ThbWikiSiteConfig
+import cc.thbwiki.reader.data.parser.templates.BlockDispatchContext
+import cc.thbwiki.reader.data.parser.templates.BlockDispatchOutcome
+import cc.thbwiki.reader.data.parser.templates.BlockTemplateRegistry
+import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
 import cc.thbwiki.reader.data.parser.templates.TemplateParserRegistry
-import cc.thbwiki.reader.data.parser.templates.album.StaffListParser
 import cc.thbwiki.reader.data.parser.templates.bilingual.BilingualDslParser
-import cc.thbwiki.reader.data.parser.templates.categorytree.CategoryTreeParser
-import cc.thbwiki.reader.data.parser.templates.code.CodeBlockParser
 import cc.thbwiki.reader.data.parser.templates.collapsible.CollapsibleParser
 import cc.thbwiki.reader.data.parser.templates.datatable.DataTableParser
-import cc.thbwiki.reader.data.parser.templates.dialogue.DialogueCardParser
-import cc.thbwiki.reader.data.parser.templates.directory.CharacterDirectoryParser
-import cc.thbwiki.reader.data.parser.templates.disambiguation.DisambigHatnoteParser
 import cc.thbwiki.reader.data.parser.templates.math.MathFormulaParser
 import cc.thbwiki.reader.data.parser.templates.media.MediaEmbedParser
-import cc.thbwiki.reader.data.parser.templates.multiimage.MultiImageParser
-import cc.thbwiki.reader.data.parser.templates.musicroom.MusicRoomCitationParser
 import cc.thbwiki.reader.data.parser.templates.musicroom.MusicRoomDslParser
-import cc.thbwiki.reader.data.parser.templates.navbox.NavboxParser
 import cc.thbwiki.reader.data.parser.templates.notice.NoticeBannerParser
-import cc.thbwiki.reader.data.parser.templates.novel.NovelTextParser
-import cc.thbwiki.reader.data.parser.templates.omikuji.OmikujiParser
-import cc.thbwiki.reader.data.parser.templates.poem.PoemParser
 import cc.thbwiki.reader.data.parser.templates.portal.HomePortalParser
 import cc.thbwiki.reader.data.parser.templates.quote.QuoteTemplateParser
 import cc.thbwiki.reader.data.parser.templates.source.SourceCitationParser
 import cc.thbwiki.reader.data.parser.templates.style.CssColorParser
-import cc.thbwiki.reader.data.parser.templates.tabber.TabberParser
-import cc.thbwiki.reader.data.parser.templates.translationtable.TranslationTableParser
-import cc.thbwiki.reader.data.parser.templates.workcard.WorkCardParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
@@ -42,10 +37,11 @@ import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 import java.net.URLDecoder
+import java.util.concurrent.atomic.AtomicInteger
 
 object WikiHtmlParser {
 
-    private var heimuCounter = 0
+    private val heimuCounter = AtomicInteger(0)
 
     private val templateContext: TemplateParseContext = object : TemplateParseContext {
         override fun parseInlineNodes(nodes: List<Node>): List<WikiInlineSpan> =
@@ -82,30 +78,47 @@ object WikiHtmlParser {
             this@WikiHtmlParser.parseContainer(container, mutableListOf())
     }
 
-    suspend fun parse(html: String, sectionKey: String = ""): ParsedHtmlResult = withContext(Dispatchers.Default) {
-        parseSync(html, sectionKey)
+    suspend fun parse(
+        html: String,
+        apiSections: List<WikiSection> = emptyList(),
+        chartsById: Map<String, WikiBlock.StatChart> = emptyMap()
+    ): ParsedHtmlResult = withContext(Dispatchers.Default) {
+        parseSync(html, apiSections, chartsById)
     }
 
-    fun parseSync(html: String, sectionKey: String = ""): ParsedHtmlResult {
+    suspend fun parseHomePortal(html: String): HomePortalData = withContext(Dispatchers.Default) {
+        parseHomePortalSync(html)
+    }
+
+    fun parseSync(
+        html: String,
+        apiSections: List<WikiSection> = emptyList(),
+        chartsById: Map<String, WikiBlock.StatChart> = emptyMap()
+    ): ParsedHtmlResult {
         if (html.isBlank()) {
             return ParsedHtmlResult(emptyList(), emptyList(), emptyMap())
         }
         val doc = Jsoup.parseBodyFragment(html)
         val root = doc.selectFirst(".mw-parser-output") ?: doc.body()
+        // Extract `.toclimit-N` BEFORE removing `.toc` containers so deep TOC filtering works accurately
+        val tocMaxLevel = extractTocMaxLevel(doc)
 
-        // 1. Document-level footnote extraction & per-section normalization (with rich inline spans for math & links)
-        val footnotes = FootnotePostProcessor.extractAndNormalize(root, sectionKey) { nodes ->
+        // 1. Document-level footnote extraction & canonical ID normalization (full-page Cite support)
+        val footnotes = FootnotePostProcessor.extractAndNormalize(root) { nodes ->
             trimLeadingTrailingBlankLines(parseInlineNodes(nodes))
         }
 
         // 2. Remove pure noise nodes (keep .navbox so we convert it into inline NavboxCard,
-        // and keep THBWiki source-scope spans .bg-color-* and .Template-Fact source badges!)
-        root.select("#toc, .toc, .disambig-description, script, style, .mw-editsection, .magnify, .mw-empty-elt").remove()
+        // keep ol.references inside 注释/参考资料, and keep THBWiki source-scope spans .bg-color-* & .Template-Fact)
+        root.select("#toc, .toc, .disambig-description, script, style, .mw-editsection, .magnify, .mw-empty-elt, .mw-cite-backlink").remove()
         // Remove hidden SEO / metadata elements (style="display:none") while keeping collapsible/tab panels
         root.select("[style]").forEach { el ->
             val st = el.attr("style").replace(" ", "").lowercase()
             if (st.contains("display:none")) {
                 val keepHidden = el.hasClass("mw-collapsible-content") ||
+                    el.hasClass("mw-collapsible") ||
+                    el.hasClass("mw-collapsed") ||
+                    el.id().startsWith("mw-customcollapsible-") ||
                     el.hasClass("tabbertab") ||
                     el.hasClass("tabber-panel") ||
                     el.hasClass("bili-video-placeholder")
@@ -114,22 +127,492 @@ object WikiHtmlParser {
         }
         root.select(".noprint").forEach { el ->
             val cls = el.className()
-            val isSourceNode = el.hasClass("Template-Fact") ||
+            val keepNoprint = el.hasClass("Template-Fact") ||
+                el.hasClass("external-box") ||
+                (el.hasClass("plainlinks") && el.selectFirst("a.external, a[href^=http], a[href^=//]") != null) ||
+                TemplateContract.hasAnyClass(
+                    el,
+                    TemplateContract.CLASS_FACT,
+                    TemplateContract.CLASS_FACT_SCOPE,
+                    TemplateContract.CLASS_NOFACT,
+                    TemplateContract.CLASS_NOFACT_SCOPE,
+                    TemplateContract.CLASS_FANWORK_REF,
+                    TemplateContract.CLASS_FANWORK_REF_SCOPE,
+                    TemplateContract.CLASS_EXTERNAL_BOX
+                ) ||
                 cls.contains("bg-color-") ||
-                el.selectFirst(".Template-Fact, [class*=\"bg-color-\"]") != null
-            if (!isSourceNode) el.remove()
+                el.selectFirst(
+                    ".Template-Fact, .external-box, .${TemplateContract.CLASS_FACT}, .${TemplateContract.CLASS_NOFACT}, " +
+                        ".${TemplateContract.CLASS_FANWORK_REF}, .${TemplateContract.CLASS_FACT_SCOPE}, " +
+                        ".${TemplateContract.CLASS_NOFACT_SCOPE}, .${TemplateContract.CLASS_FANWORK_REF_SCOPE}, " +
+                        ".${TemplateContract.CLASS_EXTERNAL_BOX}, [class*=\"bg-color-\"]"
+                ) != null
+            if (!keepNoprint) el.remove()
         }
 
         val navboxes = mutableListOf<NavboxGroup>()
-        val blocks = when {
-            MusicRoomDslParser.matches(root) -> MusicRoomDslParser.parse(root, navboxes, templateContext)
-            BilingualDslParser.matches(root) -> BilingualDslParser.parse(root, navboxes, templateContext)
-            else -> parseContainer(root, navboxes)
+        val consumedChartIds = HashSet<String>()
+        val rawBlockAnchors = HashMap<Int, MutableList<String>>()
+        val allBlocks = mutableListOf<WikiBlock>()
+
+        // 3. Partition full-page top-level children into heading-bounded segments so section-scoped
+        //    raw DSL blocks (MusicRoomDsl / BilingualDsl) never hijack normal prose in other sections.
+        val topChildren = root.children().toList()
+        val segments = partitionRootIntoSegments(topChildren)
+        val pendingAnchors = mutableListOf<String>()
+        if (segments.size <= 1) {
+            when {
+                MusicRoomDslParser.matches(root) -> {
+                    allBlocks += MusicRoomDslParser.parse(root, navboxes, templateContext)
+                }
+                BilingualDslParser.matches(root) -> {
+                    allBlocks += BilingualDslParser.parse(root, navboxes, templateContext)
+                }
+                else -> {
+                    parseElementsInto(
+                        elements = topChildren,
+                        navboxesOut = navboxes,
+                        chartsById = chartsById,
+                        consumedChartIds = consumedChartIds,
+                        result = allBlocks,
+                        blockAnchorsOut = rawBlockAnchors,
+                        pendingAnchors = pendingAnchors
+                    )
+                }
+            }
+        } else {
+            for (segElements in segments) {
+                val segStartIdx = allBlocks.size
+                val dslHandled = tryParseDslSegment(segElements, navboxes, allBlocks)
+                if (dslHandled) {
+                    if (allBlocks.size > segStartIdx && pendingAnchors.isNotEmpty()) {
+                        rawBlockAnchors.getOrPut(segStartIdx) { mutableListOf() }.addAll(pendingAnchors)
+                        pendingAnchors.clear()
+                    }
+                    // Also collect non-heading anchors on DSL segment elements
+                    if (allBlocks.size > segStartIdx) {
+                        segElements.forEach { el ->
+                            val anchors = collectElementAnchors(el)
+                            if (anchors.isNotEmpty()) {
+                                rawBlockAnchors.getOrPut(segStartIdx) { mutableListOf() }.addAll(anchors)
+                            }
+                        }
+                    }
+                } else {
+                    parseElementsInto(
+                        elements = segElements,
+                        navboxesOut = navboxes,
+                        chartsById = chartsById,
+                        consumedChartIds = consumedChartIds,
+                        result = allBlocks,
+                        blockAnchorsOut = rawBlockAnchors,
+                        pendingAnchors = pendingAnchors
+                    )
+                }
+            }
         }
+        // Preserve any trailing `.anchor[id]` / `.hide-header` anchors at the very end of the page
+        if (pendingAnchors.isNotEmpty() && allBlocks.isNotEmpty()) {
+            rawBlockAnchors.getOrPut(allBlocks.lastIndex) { mutableListOf() }.addAll(pendingAnchors)
+            pendingAnchors.clear()
+        }
+
+        // 4. Append any remaining jqPlot charts whose placeholder IDs did not match an explicit DOM container
+        if (chartsById.isNotEmpty()) {
+            chartsById.forEach { (id, chart) ->
+                if (id !in consumedChartIds) {
+                    allBlocks += chart
+                }
+            }
+        }
+
+        val uniqueNavboxes = navboxes.distinctBy { it.title }
+
+        // 5. Split full-page AST into lead blocks (section 0) + top-level sections + TOC + anchor map
+        val split = splitBlocksIntoSections(
+            allBlocks = allBlocks,
+            rawBlockAnchors = rawBlockAnchors,
+            apiSections = apiSections,
+            tocMaxLevel = tocMaxLevel
+        )
+
         return ParsedHtmlResult(
-            blocks = blocks,
-            navboxes = navboxes,
-            footnotes = footnotes
+            blocks = allBlocks,
+            navboxes = uniqueNavboxes,
+            footnotes = footnotes,
+            leadBlocks = split.leadBlocks,
+            sections = split.sections,
+            tocSections = split.tocSections,
+            anchorTargets = split.anchorTargets,
+            tocMaxLevel = tocMaxLevel
+        )
+    }
+
+    private val tocLimitRegex = Regex("""\btoclimit-([1-6])\b""", RegexOption.IGNORE_CASE)
+
+    private fun extractTocMaxLevel(doc: Element): Int? {
+        var minLimit: Int? = null
+        doc.select("[class*=toclimit-]").forEach { el ->
+            tocLimitRegex.findAll(el.className()).forEach { match ->
+                val level = match.groupValues[1].toIntOrNull() ?: return@forEach
+                if (minLimit == null || level < minLimit!!) {
+                    minLimit = level
+                }
+            }
+        }
+        return minLimit
+    }
+
+    private fun extractDirectHeadingLevel(el: Element): Int? {
+        val tag = el.tagName().lowercase()
+        if (tag in setOf("h1", "h2", "h3", "h4", "h5", "h6")) {
+            return tag.substring(1).toIntOrNull()
+        }
+        if (tag == "div" && el.hasClass("mw-heading")) {
+            val inner = el.selectFirst("> h1, > h2, > h3, > h4, > h5, > h6")
+            if (inner != null) return inner.tagName().substring(1).toIntOrNull()
+        }
+        return null
+    }
+
+    private fun partitionRootIntoSegments(topChildren: List<Element>): List<List<Element>> {
+        if (topChildren.isEmpty()) return emptyList()
+        val minHeadingLevel = topChildren.mapNotNull { extractDirectHeadingLevel(it) }.minOrNull()
+            ?: return listOf(topChildren)
+        val splitThreshold = if (minHeadingLevel <= 2) 2 else minHeadingLevel
+        val segments = mutableListOf<List<Element>>()
+        var current = mutableListOf<Element>()
+        for (el in topChildren) {
+            val level = extractDirectHeadingLevel(el)
+            if (level != null && level <= splitThreshold && current.isNotEmpty()) {
+                segments += current
+                current = mutableListOf()
+            }
+            current += el
+        }
+        if (current.isNotEmpty()) segments += current
+        return segments
+    }
+
+    private fun tryParseDslSegment(
+        segElements: List<Element>,
+        navboxesOut: MutableList<NavboxGroup>,
+        result: MutableList<WikiBlock>
+    ): Boolean {
+        // Fast pre-filter before allocating a synthetic wrapper Element
+        var maybeMusicRoom = false
+        var maybeBilingual = false
+        for (el in segElements) {
+            if (el.tagName().equals("p", ignoreCase = true)) {
+                val txt = el.wholeText()
+                if (!maybeMusicRoom && (txt.contains("titleJA") || txt.contains("titleZH"))) {
+                    maybeMusicRoom = true
+                }
+                if (!maybeBilingual && (
+                        txt.contains("jah") || txt.contains("zhh") ||
+                            txt.contains("char=") || txt.contains("\nja") || txt.contains("\nzh") ||
+                            txt.trim().let { it == "ja" || it == "zh" }
+                        )
+                ) {
+                    maybeBilingual = true
+                }
+            }
+        }
+        if (!maybeMusicRoom && !maybeBilingual) return false
+
+        val wrapper = Element("div")
+        segElements.forEach { wrapper.appendChild(it) }
+        return when {
+            maybeMusicRoom && MusicRoomDslParser.matches(wrapper) -> {
+                result += MusicRoomDslParser.parse(wrapper, navboxesOut, templateContext)
+                true
+            }
+            maybeBilingual && BilingualDslParser.matches(wrapper) -> {
+                result += BilingualDslParser.parse(wrapper, navboxesOut, templateContext)
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun normalizeValidDomAnchor(rawId: String): String? {
+        val trimmed = rawId.trim()
+        if (trimmed.isBlank()) return null
+        if (trimmed.startsWith("cite_note", ignoreCase = true) ||
+            trimmed.startsWith("cite_ref", ignoreCase = true) ||
+            trimmed.startsWith("jqplot-", ignoreCase = true) ||
+            trimmed.equals("toc", ignoreCase = true) ||
+            trimmed.equals("catlinks", ignoreCase = true) ||
+            trimmed.equals("firstHeading", ignoreCase = true)
+        ) {
+            return null
+        }
+        return WikiTargetRef.normalizeAnchor(trimmed).takeIf { it.isNotBlank() }
+    }
+
+    private fun collectElementAnchors(el: Element): List<String> {
+        if (el.hasClass("navbox")) return emptyList()
+        val anchors = LinkedHashSet<String>()
+        normalizeValidDomAnchor(el.id())?.let { anchors += it }
+        for (desc in el.select("[id]")) {
+            if (desc === el) continue
+            if (desc.closest(".navbox") != null) continue
+            normalizeValidDomAnchor(desc.id())?.let { anchors += it }
+        }
+        return anchors.toList()
+    }
+
+    private data class SplitSectionsResult(
+        val leadBlocks: List<WikiBlock>,
+        val sections: List<WikiParsedSection>,
+        val tocSections: List<WikiSection>,
+        val anchorTargets: Map<String, WikiAnchorTarget>
+    )
+
+    private fun splitBlocksIntoSections(
+        allBlocks: List<WikiBlock>,
+        rawBlockAnchors: Map<Int, List<String>>,
+        apiSections: List<WikiSection>,
+        tocMaxLevel: Int? = null
+    ): SplitSectionsResult {
+        if (allBlocks.isEmpty()) {
+            val limitedApi = tocMaxLevel?.let { maxLvl ->
+                apiSections.filter { it.htmlLevel <= maxLvl }.ifEmpty { apiSections }
+            } ?: apiSections
+            return SplitSectionsResult(
+                leadBlocks = emptyList(),
+                sections = emptyList(),
+                tocSections = limitedApi,
+                anchorTargets = emptyMap()
+            )
+        }
+
+        val leadBlocks = mutableListOf<WikiBlock>()
+        val sections = mutableListOf<WikiParsedSection>()
+        val anchorTargets = LinkedHashMap<String, WikiAnchorTarget>()
+        val deferredExtraAnchors = mutableListOf<Pair<Int, WikiAnchorTarget>>()
+
+        fun registerHeading(anchor: String, title: String, target: WikiAnchorTarget) {
+            anchor.takeIf { it.isNotBlank() }
+                ?.let(WikiTargetRef::normalizeAnchor)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { anchorTargets.putIfAbsent(it, target) }
+            title.takeIf { it.isNotBlank() }
+                ?.let(WikiTargetRef::normalizeAnchor)
+                ?.takeIf { it.isNotBlank() }
+                ?.let { anchorTargets.putIfAbsent(it, target) }
+        }
+
+        val effectiveTocSections: List<WikiSection>
+
+        if (apiSections.isNotEmpty()) {
+            val minTocLevel = apiSections.minOf { it.level }
+            val topApiSections = apiSections.filter { it.level == minTocLevel }
+            val topHtmlLevel = topApiSections.minOfOrNull { it.htmlLevel } ?: 2
+
+            var currentSection: WikiSection? = null
+            var currentBlocks = mutableListOf<WikiBlock>()
+            var apiCursor = 0
+            var autoCounter = 1
+            val usedSectionIndices = apiSections.map { it.index }.toMutableSet()
+
+            fun flushCurrentSection() {
+                val sec = currentSection ?: return
+                sections += WikiParsedSection(section = sec, blocks = currentBlocks)
+                currentSection = null
+                currentBlocks = mutableListOf()
+            }
+
+            allBlocks.forEachIndexed { blkIdx, block ->
+                if (block is WikiBlock.Heading && block.isHtmlHeading) {
+                    val normAnchor = block.anchor.takeIf { it.isNotBlank() }?.let(WikiTargetRef::normalizeAnchor)
+                    val normTitle = WikiTargetRef.normalizeAnchor(block.text)
+
+                    var matchPos = -1
+                    if (normAnchor != null) {
+                        for (i in apiCursor..topApiSections.lastIndex) {
+                            val candidate = topApiSections[i]
+                            if (block.level <= candidate.htmlLevel &&
+                                WikiTargetRef.normalizeAnchor(candidate.anchor) == normAnchor
+                            ) {
+                                matchPos = i
+                                break
+                            }
+                        }
+                    }
+                    if (matchPos < 0) {
+                        for (i in apiCursor..topApiSections.lastIndex) {
+                            val candidate = topApiSections[i]
+                            if (block.level == candidate.htmlLevel &&
+                                WikiTargetRef.normalizeAnchor(candidate.title) == normTitle
+                            ) {
+                                matchPos = i
+                                break
+                            }
+                        }
+                    }
+
+                    if (matchPos >= 0) {
+                        flushCurrentSection()
+                        val matched = topApiSections[matchPos]
+                        val effectiveSec = if (matched.anchor.isBlank() && block.anchor.isNotBlank()) {
+                            matched.copy(anchor = block.anchor)
+                        } else {
+                            matched
+                        }
+                        currentSection = effectiveSec
+                        apiCursor = matchPos + 1
+                        val target = WikiAnchorTarget.SectionHeader(effectiveSec.index)
+                        registerHeading(effectiveSec.anchor, effectiveSec.title, target)
+                        registerHeading(block.anchor, block.text, target)
+                        deferredExtraAnchors += blkIdx to target
+                    } else if (block.level <= topHtmlLevel) {
+                        flushCurrentSection()
+                        var autoIdx = "auto_h_${autoCounter++}"
+                        while (!usedSectionIndices.add(autoIdx)) {
+                            autoIdx = "auto_h_${autoCounter++}"
+                        }
+                        val syntheticSec = WikiSection(
+                            index = autoIdx,
+                            level = minTocLevel,
+                            title = block.text,
+                            number = "",
+                            anchor = block.anchor.ifBlank { block.text },
+                            htmlLevel = block.level
+                        )
+                        currentSection = syntheticSec
+                        val target = WikiAnchorTarget.SectionHeader(syntheticSec.index)
+                        registerHeading(block.anchor, block.text, target)
+                        deferredExtraAnchors += blkIdx to target
+                    } else {
+                        val sec = currentSection
+                        if (sec == null) {
+                            val pos = leadBlocks.size
+                            leadBlocks += block
+                            val target = WikiAnchorTarget.LeadBlock(pos)
+                            registerHeading(block.anchor, block.text, target)
+                            deferredExtraAnchors += blkIdx to target
+                        } else {
+                            val pos = currentBlocks.size
+                            currentBlocks += block
+                            val target = WikiAnchorTarget.SectionBlock(sec.index, pos)
+                            registerHeading(block.anchor, block.text, target)
+                            deferredExtraAnchors += blkIdx to target
+                        }
+                    }
+                } else {
+                    val sec = currentSection
+                    if (sec == null) {
+                        val pos = leadBlocks.size
+                        leadBlocks += block
+                        deferredExtraAnchors += blkIdx to WikiAnchorTarget.LeadBlock(pos)
+                    } else {
+                        val pos = currentBlocks.size
+                        currentBlocks += block
+                        deferredExtraAnchors += blkIdx to WikiAnchorTarget.SectionBlock(sec.index, pos)
+                    }
+                }
+            }
+            flushCurrentSection()
+            effectiveTocSections = apiSections
+        } else {
+            val htmlHeadings = allBlocks.filterIsInstance<WikiBlock.Heading>().filter { it.isHtmlHeading }
+            if (htmlHeadings.isEmpty()) {
+                allBlocks.forEachIndexed { blkIdx, block ->
+                    leadBlocks += block
+                    deferredExtraAnchors += blkIdx to WikiAnchorTarget.LeadBlock(blkIdx)
+                }
+                effectiveTocSections = emptyList()
+            } else {
+                val minHtmlLevel = htmlHeadings.minOf { it.level }
+                val synthesizedToc = mutableListOf<WikiSection>()
+                val levelCounters = IntArray(7)
+                var secOrdinal = 0
+                var currentSection: WikiSection? = null
+                var currentBlocks = mutableListOf<WikiBlock>()
+
+                fun flushCurrentSection() {
+                    val sec = currentSection ?: return
+                    sections += WikiParsedSection(section = sec, blocks = currentBlocks)
+                    currentSection = null
+                    currentBlocks = mutableListOf()
+                }
+
+                allBlocks.forEachIndexed { blkIdx, block ->
+                    if (block is WikiBlock.Heading && block.isHtmlHeading) {
+                        secOrdinal++
+                        val tocDepth = (block.level - minHtmlLevel).coerceIn(0, 5)
+                        levelCounters[tocDepth]++
+                        for (d in (tocDepth + 1)..6) levelCounters[d] = 0
+                        val number = (0..tocDepth).joinToString(".") { d ->
+                            levelCounters[d].coerceAtLeast(1).toString()
+                        }
+                        val sec = WikiSection(
+                            index = secOrdinal.toString(),
+                            level = tocDepth + 1,
+                            title = block.text,
+                            number = number,
+                            anchor = block.anchor.ifBlank { block.text },
+                            htmlLevel = block.level
+                        )
+                        synthesizedToc += sec
+
+                        if (block.level <= minHtmlLevel) {
+                            flushCurrentSection()
+                            currentSection = sec
+                            val target = WikiAnchorTarget.SectionHeader(sec.index)
+                            registerHeading(sec.anchor, sec.title, target)
+                            deferredExtraAnchors += blkIdx to target
+                        } else {
+                            val active = currentSection
+                            if (active == null) {
+                                val pos = leadBlocks.size
+                                leadBlocks += block
+                                val target = WikiAnchorTarget.LeadBlock(pos)
+                                registerHeading(sec.anchor, sec.title, target)
+                                deferredExtraAnchors += blkIdx to target
+                            } else {
+                                val pos = currentBlocks.size
+                                currentBlocks += block
+                                val target = WikiAnchorTarget.SectionBlock(active.index, pos)
+                                registerHeading(sec.anchor, sec.title, target)
+                                deferredExtraAnchors += blkIdx to target
+                            }
+                        }
+                    } else {
+                        val active = currentSection
+                        if (active == null) {
+                            val pos = leadBlocks.size
+                            leadBlocks += block
+                            deferredExtraAnchors += blkIdx to WikiAnchorTarget.LeadBlock(pos)
+                        } else {
+                            val pos = currentBlocks.size
+                            currentBlocks += block
+                            deferredExtraAnchors += blkIdx to WikiAnchorTarget.SectionBlock(active.index, pos)
+                        }
+                    }
+                }
+                flushCurrentSection()
+                effectiveTocSections = synthesizedToc
+            }
+        }
+
+        // Register non-heading DOM anchors (e.g. <table id="...">, <tr id="...">, {{anchor|...}}) without overriding headings
+        for ((blkIdx, target) in deferredExtraAnchors) {
+            rawBlockAnchors[blkIdx]?.forEach { normAnchor ->
+                anchorTargets.putIfAbsent(normAnchor, target)
+            }
+        }
+
+        val limitedTocSections = tocMaxLevel?.let { maxLvl ->
+            effectiveTocSections.filter { it.htmlLevel <= maxLvl }.ifEmpty { effectiveTocSections }
+        } ?: effectiveTocSections
+
+        return SplitSectionsResult(
+            leadBlocks = leadBlocks,
+            sections = sections,
+            tocSections = limitedTocSections,
+            anchorTargets = anchorTargets
         )
     }
 
@@ -189,313 +672,269 @@ object WikiHtmlParser {
 
     private fun parseContainer(container: Element, navboxesOut: MutableList<NavboxGroup>): List<WikiBlock> {
         val result = mutableListOf<WikiBlock>()
-        for (child in container.children()) {
+        parseElementsInto(
+            elements = container.children(),
+            navboxesOut = navboxesOut,
+            chartsById = emptyMap(),
+            consumedChartIds = mutableSetOf(),
+            result = result,
+            blockAnchorsOut = null,
+            pendingAnchors = mutableListOf()
+        )
+        return result
+    }
+
+    private fun parseElementsInto(
+        elements: List<Element>,
+        navboxesOut: MutableList<NavboxGroup>,
+        chartsById: Map<String, WikiBlock.StatChart>,
+        consumedChartIds: MutableSet<String>,
+        result: MutableList<WikiBlock>,
+        blockAnchorsOut: MutableMap<Int, MutableList<String>>?,
+        pendingAnchors: MutableList<String>
+    ) {
+        val dispatchCtx = BlockDispatchContext(
+            templateContext = templateContext,
+            chartsById = chartsById,
+            consumedChartIds = consumedChartIds,
+            navboxesOut = navboxesOut,
+            resultBlocks = result
+        )
+
+        for (child in elements) {
             val tag = child.tagName().lowercase()
-            when {
-                // THBWiki official character roster Vue widget (<div id="chara-list" class="chara-list">)
-                child.id() == "chara-list" || child.hasClass("chara-list") -> {
-                    CharacterDirectoryParser.parse(child, templateContext)?.let { result += it }
-                }
+            val startIdx = result.size
+            var anchorsDelegated = false
 
-                // THBWiki circle work list card (<div class="simple_work">) -> compact horizontal WorkCard
-                child.hasClass("simple_work") -> {
-                    WorkCardParser.parse(child, templateContext)?.let { result += it }
+            // 1. Unified container/element template registry (Pass 1 contracts + Pass 2 handlers)
+            when (val outcome = BlockTemplateRegistry.dispatch(child, dispatchCtx)) {
+                BlockDispatchOutcome.Ignore -> {
+                    anchorsDelegated = true
                 }
-
-                // THBWiki side-by-side image comparison (`模板:并列图像`, <div class="multi-image">)
-                child.hasClass("multi-image") -> {
-                    MultiImageParser.parse(child, templateContext)?.let { result += it }
-                }
-
-                // THBWiki official light-novel prose (`模板:引用小说`, <div class="novel-text">)
-                child.hasClass("novel-text") -> {
-                    NovelTextParser.parseSingle(child, templateContext)?.let {
-                        NovelTextParser.appendToBlocks(it, result)
+                BlockDispatchOutcome.CollectAnchorsOnly -> {
+                    if (blockAnchorsOut != null) {
+                        val anchors = collectElementAnchors(child).toMutableList()
+                        child.select("h1, h2, h3, h4, h5, h6, .mw-headline").forEach { h ->
+                            normalizeValidDomAnchor(h.text())?.let { anchors += it }
+                        }
+                        pendingAnchors += anchors.distinct()
                     }
+                    anchorsDelegated = true
                 }
-
-                // THBWiki Music Room inline citation (`模板:音乐室引用`, <div class="musicroom-citation">)
-                child.hasClass("musicroom-citation") -> {
-                    MusicRoomCitationParser.parse(child, templateContext)?.let { result += it }
+                BlockDispatchOutcome.HandledInPlace -> Unit
+                is BlockDispatchOutcome.Handled -> {
+                    result += outcome.blocks
                 }
-
-                // THBWiki doujin album staff roster (<div class="stafflist-wrapper"> / <table class="stafflist">)
-                child.hasClass("stafflist-wrapper") || (tag == "table" && child.hasClass("stafflist")) -> {
-                    StaffListParser.parse(child, templateContext)?.let { result += it }
+                BlockDispatchOutcome.UnwrapChildren -> {
+                    if (blockAnchorsOut != null) {
+                        normalizeValidDomAnchor(child.id())?.let { pendingAnchors += it }
+                    }
+                    anchorsDelegated = true
+                    parseElementsInto(
+                        elements = child.children(),
+                        navboxesOut = navboxesOut,
+                        chartsById = chartsById,
+                        consumedChartIds = consumedChartIds,
+                        result = result,
+                        blockAnchorsOut = blockAnchorsOut,
+                        pendingAnchors = pendingAnchors
+                    )
                 }
+                BlockDispatchOutcome.Pass -> when {
+                    // Ornamental horizontal rule (<hr />)
+                    tag == "hr" -> {
+                        result += WikiBlock.Divider
+                    }
 
-                // Legacy collapsible NavFrame
-                child.hasClass("NavFrame") -> {
-                    CollapsibleParser.parseNavFrame(child, templateContext)?.let { result += it }
-                }
+                    // MediaWiki 1.43+ heading wrapper (<div class="mw-heading mw-headingN"><hN id="...">)
+                    tag == "div" && child.hasClass("mw-heading") -> {
+                        val headingEl = child.selectFirst("> h1, > h2, > h3, > h4, > h5, > h6")
+                        if (headingEl != null) {
+                            val level = headingEl.tagName().substring(1).toIntOrNull() ?: 2
+                            val headline = headingEl.selectFirst(".mw-headline")
+                            val text = (headline ?: headingEl).text().trim()
+                            val anchor = headline?.id()?.takeIf { it.isNotBlank() }
+                                ?: headingEl.id().takeIf { it.isNotBlank() }
+                                ?: headingEl.selectFirst("span[id]")?.id().orEmpty()
+                            if (text.isNotBlank()) {
+                                result += WikiBlock.Heading(level = level, text = text, anchor = anchor, isHtmlHeading = true)
+                            }
+                        }
+                    }
 
-                // MediaWiki SyntaxHighlight (<div class="mw-highlight mw-highlight-lang-*">)
-                child.hasClass("mw-highlight") -> {
-                    CodeBlockParser.parse(child)?.let { result += it }
-                }
+                    tag in setOf("h1", "h2", "h3", "h4", "h5", "h6") -> {
+                        val level = tag.substring(1).toIntOrNull() ?: 2
+                        val headline = child.selectFirst(".mw-headline")
+                        val text = (headline ?: child).text().trim()
+                        val anchor = headline?.id()?.takeIf { it.isNotBlank() }
+                            ?: child.id().takeIf { it.isNotBlank() }
+                            ?: child.selectFirst("span[id]")?.id().orEmpty()
+                        if (text.isNotBlank()) {
+                            result += WikiBlock.Heading(level = level, text = text, anchor = anchor, isHtmlHeading = true)
+                        }
+                    }
 
-                // MediaWiki CategoryTree (<div class="CategoryTreeTag">)
-                child.hasClass("CategoryTreeTag") -> {
-                    CategoryTreeParser.parse(child, templateContext)?.let { result += it }
-                }
-
-                // Top-of-article disambiguation hatnote (模板:消歧义 / <div class="disambig-box">)
-                child.hasClass("disambig-box") -> {
-                    DisambigHatnoteParser.parse(child, templateContext)?.let { result += it }
-                }
-
-                // Ornamental horizontal rule (<hr />)
-                tag == "hr" -> {
-                    result += WikiBlock.Divider
-                }
-
-                // Embedded YouTube / Bilibili / SoundCloud / Niconico / NetEase / Vimeo containers
-                child.hasClass("bilibili-video-container") ||
-                    (child.selectFirst("iframe[src*=youtube], iframe[src*=soundcloud], iframe[src*=nicovideo], iframe[src*=music.163.com], iframe[src*=vimeo], .bilibili-video-container") != null &&
-                        (tag == "p" || child.select("p, h2, h3, h4").isEmpty())) -> {
-                    val (vLinks, vThumb) = MediaEmbedParser.extractVideoLinks(child)
-                    if (vLinks.isNotEmpty()) {
-                        val prev = result.lastOrNull()
-                        if (prev is WikiBlock.VideoCard) {
-                            result[result.lastIndex] = prev.copy(
-                                thumbnailUrl = prev.thumbnailUrl ?: vThumb,
-                                links = (prev.links + vLinks).distinctBy { it.watchUrl }
-                                    .sortedBy { if (it.platform == "哔哩哔哩") 0 else 1 }
-                            )
+                    tag == "p" -> {
+                        val audioEl = child.selectFirst("audio[src], audio source[src]")
+                        if (audioEl != null) {
+                            MediaEmbedParser.extractAudioTrack(audioEl, child)?.let { result += it }
                         } else {
-                            result += WikiBlock.VideoCard(
-                                title = "附带视频",
-                                thumbnailUrl = vThumb,
-                                links = vLinks.sortedBy { if (it.platform == "哔哩哔哩") 0 else 1 }
-                            )
-                        }
-                    }
-                }
-
-                // Navbox -> inline expandable NavboxCard + register in navboxesOut
-                child.hasClass("navbox") -> {
-                    extractNavboxGroup(child)?.let { group ->
-                        navboxesOut += group
-                        result += WikiBlock.NavboxCard(group)
-                    }
-                }
-
-                child.hasClass("omikuji-container") -> {
-                    OmikujiParser.parse(child, templateContext)?.let { result += it }
-                }
-
-                child.hasClass("tabber") -> {
-                    TabberParser.parse(child, templateContext)?.let { result += it }
-                }
-
-                child.hasClass("mw-collapsible") && tag != "table" -> {
-                    CollapsibleParser.parse(child, templateContext)?.let { result += it }
-                }
-
-                child.hasClass("gallery") || child.selectFirst("> ul.gallery") != null -> {
-                    val galleryEl = if (child.hasClass("gallery")) child else child.selectFirst("> ul.gallery")!!
-                    MediaEmbedParser.parseGallery(galleryEl, templateContext)?.let { result += it }
-                }
-
-                child.hasClass("thumb") || tag == "figure" -> {
-                    MediaEmbedParser.parseThumb(child, templateContext)?.let { result += it }
-                }
-
-                // THBWiki HTML Dialogue cards & stage cues (NS 508 rendered via template)
-                child.hasClass("dialogue-card") -> {
-                    DialogueCardParser.parse(child, templateContext)?.let { result += it }
-                }
-
-                child.hasClass("dialogue-status") || child.hasClass("dialogue-text") -> {
-                    val cue = child.text().trim()
-                    if (cue.isNotBlank()) {
-                        result += WikiBlock.StageCue(
-                            text = cue,
-                            isBgm = cue.startsWith("BGM", ignoreCase = true)
-                        )
-                    }
-                }
-
-                // Standalone <audio> element
-                tag == "audio" -> {
-                    MediaEmbedParser.extractAudioTrack(child, null)?.let { result += it }
-                }
-
-                child.hasClass("tt-zhh") || child.hasClass("tt-jah") -> {
-                    PoemParser.parse(child, templateContext, isHeading = true)?.let { result += it }
-                }
-
-                child.hasClass("poem") -> {
-                    val audioEl = child.selectFirst("audio[src], audio source[src]")
-                    if (audioEl != null) {
-                        MediaEmbedParser.extractAudioTrack(audioEl, child)?.let { result += it }
-                    } else {
-                        PoemParser.parse(child, templateContext)?.let { result += it }
-                    }
-                }
-
-                tag in setOf("h2", "h3", "h4", "h5", "h6") -> {
-                    val level = tag.substring(1).toIntOrNull() ?: 2
-                    val headline = child.selectFirst(".mw-headline")
-                    val text = (headline ?: child).text().trim()
-                    val anchor = headline?.id()?.takeIf { it.isNotBlank() } ?: child.id().orEmpty()
-                    if (text.isNotBlank()) {
-                        result += WikiBlock.Heading(level = level, text = text, anchor = anchor)
-                    }
-                }
-
-                tag == "p" -> {
-                    val audioEl = child.selectFirst("audio[src], audio source[src]")
-                    if (audioEl != null) {
-                        MediaEmbedParser.extractAudioTrack(audioEl, child)?.let { result += it }
-                    } else {
-                        val imgs = parseAllContentImagesIn(child)
-                        if (imgs.size == 1) {
-                            result += WikiBlock.ImageFigure(imgs.first())
-                        } else if (imgs.size > 1) {
-                            result += WikiBlock.Gallery(imgs)
-                        }
-                        val spans = trimLeadingTrailingBlankLines(parseInlineNodes(child.childNodes()))
-                        if (spans.isNotEmpty()) {
                             val centered = child.attr("style").contains("text-align: center", ignoreCase = true) ||
                                 child.attr("style").contains("text-align:center", ignoreCase = true) ||
                                 child.attr("align").equals("center", ignoreCase = true)
-                            result += WikiBlock.Paragraph(spans, alignCenter = centered)
-                        }
-                    }
-                }
+                            val hasText = child.text().isNotBlank()
+                            val rawImgs = child.select("img").filter { !QuoteTemplateParser.isDecorativeQuoteImage(it) }
+                            val blockImgs = rawImgs
+                                .filter { !shouldRenderInlineImage(it, mixedWithText = hasText) }
+                                .mapNotNull { buildGalleryImage(it) }
 
-                tag == "blockquote" -> {
-                    QuoteTemplateParser.parseBlockquote(child, templateContext)?.let { result += it }
-                }
+                            if (blockImgs.size == 1) {
+                                result += WikiBlock.ImageFigure(blockImgs.first())
+                            } else if (blockImgs.size > 1) {
+                                result += WikiBlock.Gallery(blockImgs)
+                            }
 
-                tag == "pre" -> {
-                    val spans = if (child.children().isEmpty()) {
-                        val rawText = child.wholeText().replace("\r\n", "\n").trim('\n')
-                        if (rawText.isNotBlank()) listOf(WikiInlineSpan.Text(rawText)) else emptyList()
-                    } else {
-                        val preSpans = mutableListOf<WikiInlineSpan>()
-                        for (node in child.childNodes()) {
-                            when (node) {
-                                is TextNode -> {
-                                    val t = node.wholeText.replace("\r\n", "\n")
-                                    if (t.isNotEmpty()) preSpans += WikiInlineSpan.Text(t)
-                                }
-                                is Element -> {
-                                    preSpans += parseInlineNodes(listOf(node))
-                                }
+                            val spans = trimLeadingTrailingBlankLines(
+                                parseInlineNodes(child.childNodes(), mixedWithText = hasText)
+                            )
+                            if (spans.isNotEmpty()) {
+                                result += WikiBlock.Paragraph(spans, alignCenter = centered)
                             }
                         }
-                        trimLeadingTrailingBlankLines(preSpans)
                     }
-                    if (spans.isNotEmpty()) {
-                        result += WikiBlock.Quote(spans)
-                    }
-                }
 
-                // Lists (including ol.references for 注释!)
-                tag == "ul" || tag == "ol" -> {
-                    if (child.hasClass("gallery")) {
-                        MediaEmbedParser.parseGallery(child, templateContext)?.let { result += it }
-                    } else {
+                    tag == "blockquote" -> {
+                        QuoteTemplateParser.parseBlockquote(child, templateContext)?.let { result += it }
+                    }
+
+                    // Preformatted monospace code/text block (decoupled from Quote)
+                    tag == "pre" -> {
+                        val rawText = child.wholeText().replace("\r\n", "\n").trim('\n')
+                        if (rawText.isNotBlank()) {
+                            result += WikiBlock.CodeBlock(language = "", code = rawText)
+                        }
+                    }
+
+                    // Lists (including ol.references for 注释!)
+                    tag == "ul" || tag == "ol" -> {
                         val items = parseListElement(child)
                         if (items.isNotEmpty()) {
                             result += WikiBlock.ListBlock(ordered = tag == "ol", items = items)
                         }
                     }
-                }
 
-                tag == "dl" -> {
-                    child.select("> dt, > dd").forEach { item ->
-                        val spans = trimLeadingTrailingBlankLines(parseInlineNodes(item.childNodes()))
-                        if (spans.isNotEmpty()) {
-                            result += if (item.tagName().equals("dt", true)) {
-                                WikiBlock.Heading(level = 4, text = item.text().trim())
-                            } else {
-                                WikiBlock.Quote(spans)
-                            }
-                        }
+                    // Definition / indented list (<dl><dt><dd>) decoupled from Quote
+                    tag == "dl" -> {
+                        parseDefinitionList(child, navboxesOut)?.let { result += it }
                     }
-                }
 
-                tag == "table" -> {
-                    when {
-                        child.hasClass("tt-type-musicroom") -> {
-                            parseMusicRoomTable(child)?.let { result += it }
-                        }
-                        child.hasClass("navbox") -> {
-                            extractNavboxGroup(child)?.let { group ->
-                                navboxesOut += group
-                                result += WikiBlock.NavboxCard(group)
+                    tag == "table" -> {
+                        when {
+                            child.hasClass("tt-type-musicroom") -> {
+                                parseMusicRoomTable(child)?.let { result += it }
                             }
-                        }
-                        child.hasClass("mw-collapsible") -> {
-                            val collapsedBlock = CollapsibleParser.parseTable(child, templateContext)
-                            if (collapsedBlock != null) {
-                                result += collapsedBlock
-                            } else {
+                            child.hasClass("mw-collapsible") || child.hasClass(TemplateContract.CLASS_HIDE) -> {
+                                val collapsedBlock = CollapsibleParser.parseTable(child, templateContext)
+                                if (collapsedBlock != null) {
+                                    result += collapsedBlock
+                                } else {
+                                    result += parseTableOrLayout(child, navboxesOut)
+                                }
+                            }
+                            NoticeBannerParser.isNoticeTable(child) -> {
+                                NoticeBannerParser.parse(child, templateContext)?.let { result += it }
+                            }
+                            else -> {
                                 result += parseTableOrLayout(child, navboxesOut)
                             }
                         }
-                        NoticeBannerParser.isNoticeTable(child) -> {
-                            NoticeBannerParser.parse(child, templateContext)?.let { result += it }
-                        }
-                        else -> {
-                            result += parseTableOrLayout(child, navboxesOut)
-                        }
                     }
-                }
 
-                tag in setOf("big", "small", "center", "font", "span", "b", "strong", "i", "em", "u", "s", "del", "article", "main", "aside") -> {
-                    if (child.selectFirst("> ul, > ol, > table, > div, > p, > dl, > blockquote, > h2, > h3, > h4, > h5, > figure") != null) {
-                        result += parseContainer(child, navboxesOut)
-                    } else {
-                        val spans = trimLeadingTrailingBlankLines(parseInlineNodes(listOf(child)))
-                        if (spans.isNotEmpty()) {
-                            result += WikiBlock.Paragraph(spans, alignCenter = tag == "center")
-                        }
-                    }
-                }
-
-                tag == "div" || tag == "section" -> {
-                    val isCenteredDiv = child.hasClass("center") ||
-                        child.attr("style").contains("text-align: center", ignoreCase = true) ||
-                        child.attr("style").contains("text-align:center", ignoreCase = true)
-                    if (NoticeBannerParser.isNoticeContainer(child)) {
-                        NoticeBannerParser.parse(child, templateContext)?.let { result += it }
-                    } else if (QuoteTemplateParser.isQuoteDivContainer(child)) {
-                        val quote = QuoteTemplateParser.parseDiv(child, templateContext)
-                        if (quote != null) {
-                            result += quote
-                        } else {
-                            result += parseContainer(child, navboxesOut)
-                        }
-                    } else if (TranslationTableParser.looksLikeRawTranslationContainer(child)) {
-                        val parsed = TranslationTableParser.parseRawContainer(child, templateContext)
-                        if (parsed.isNotEmpty()) {
-                            result += parsed
-                        } else {
-                            result += parseContainer(child, navboxesOut)
-                        }
-                    } else {
-                        val nested = parseContainer(child, navboxesOut)
-                        if (nested.isNotEmpty()) {
-                            result += if (isCenteredDiv) {
-                                nested.map { if (it is WikiBlock.Paragraph) it.copy(alignCenter = true) else it }
+                    // MediaWiki 1.43+ unframed standalone file span (<span typeof="mw:File...">)
+                    tag == "span" && child.attr("typeof").startsWith("mw:File", ignoreCase = true) && child.text().isBlank() -> {
+                        val img = child.selectFirst("img")
+                        if (img != null && !QuoteTemplateParser.isTinyDecorativeSvg(img)) {
+                            if (isInlineSizedImage(img)) {
+                                val linkTarget = child.selectFirst("a[href]")?.let { extractWikiTarget(it) }
+                                buildInlineImageSpan(img, linkTarget = linkTarget)?.let { span ->
+                                    result += WikiBlock.Paragraph(listOf(span))
+                                }
                             } else {
-                                nested
+                                buildGalleryImage(img)?.let { gImg ->
+                                    result += WikiBlock.ImageFigure(gImg)
+                                }
+                            }
+                        }
+                    }
+
+                    tag in setOf("big", "small", "center", "font", "span", "b", "strong", "i", "em", "u", "s", "del", "article", "main", "aside") -> {
+                        if (child.selectFirst("> ul, > ol, > table, > div, > p, > dl, > blockquote, > h1, > h2, > h3, > h4, > h5, > h6, > figure") != null) {
+                            if (blockAnchorsOut != null) {
+                                normalizeValidDomAnchor(child.id())?.let { pendingAnchors += it }
+                            }
+                            anchorsDelegated = true
+                            parseElementsInto(
+                                elements = child.children(),
+                                navboxesOut = navboxesOut,
+                                chartsById = chartsById,
+                                consumedChartIds = consumedChartIds,
+                                result = result,
+                                blockAnchorsOut = blockAnchorsOut,
+                                pendingAnchors = pendingAnchors
+                            )
+                        } else {
+                            val spans = trimLeadingTrailingBlankLines(parseInlineNodes(listOf(child)))
+                            if (spans.isNotEmpty()) {
+                                result += WikiBlock.Paragraph(spans, alignCenter = tag == "center")
+                            }
+                        }
+                    }
+
+                    tag == "div" || tag == "section" -> {
+                        val isCenteredDiv = child.hasClass("center") ||
+                            child.hasClass("template-center-block") ||
+                            child.attr("style").contains("text-align: center", ignoreCase = true) ||
+                            child.attr("style").contains("text-align:center", ignoreCase = true)
+                        val beforeNested = result.size
+                        if (blockAnchorsOut != null) {
+                            normalizeValidDomAnchor(child.id())?.let { pendingAnchors += it }
+                        }
+                        parseElementsInto(
+                            elements = child.children(),
+                            navboxesOut = navboxesOut,
+                            chartsById = chartsById,
+                            consumedChartIds = consumedChartIds,
+                            result = result,
+                            blockAnchorsOut = blockAnchorsOut,
+                            pendingAnchors = pendingAnchors
+                        )
+                        if (result.size > beforeNested) {
+                            anchorsDelegated = true
+                            if (isCenteredDiv) {
+                                for (i in beforeNested until result.size) {
+                                    val blk = result[i]
+                                    if (blk is WikiBlock.Paragraph && !blk.alignCenter) {
+                                        result[i] = blk.copy(alignCenter = true)
+                                    }
+                                }
                             }
                         } else {
                             // Check standalone centered image inside div (skip tiny decorative SVGs & quote brackets)
                             val img = child.selectFirst("img")
                             if (img != null && child.text().isBlank() && !QuoteTemplateParser.isTinyDecorativeSvg(img)) {
-                                extractBestImageUrl(img)?.let { url ->
-                                    result += WikiBlock.ImageFigure(
-                                        GalleryImage(url, deriveFullImageUrl(url), img.attr("alt"))
-                                    )
+                                if (isInlineSizedImage(img)) {
+                                    buildInlineImageSpan(img, linkTarget = child.selectFirst("a[href]")?.let { extractWikiTarget(it) })?.let { span ->
+                                        result += WikiBlock.Paragraph(listOf(span), alignCenter = isCenteredDiv)
+                                    }
+                                } else {
+                                    buildGalleryImage(img)?.let { gImg ->
+                                        result += WikiBlock.ImageFigure(gImg)
+                                    }
                                 }
                             } else {
-                                val spans = trimLeadingTrailingBlankLines(parseInlineNodes(child.childNodes()))
+                                val spans = trimLeadingTrailingBlankLines(
+                                    parseInlineNodes(child.childNodes(), mixedWithText = child.text().isNotBlank())
+                                )
                                 if (spans.isNotEmpty()) {
                                     result += WikiBlock.Paragraph(spans, alignCenter = isCenteredDiv)
                                 }
@@ -504,12 +943,68 @@ object WikiHtmlParser {
                     }
                 }
             }
+
+            if (blockAnchorsOut != null && !anchorsDelegated) {
+                val collected = collectElementAnchors(child)
+                if (result.size > startIdx) {
+                    if (pendingAnchors.isNotEmpty() || collected.isNotEmpty()) {
+                        val list = blockAnchorsOut.getOrPut(startIdx) { mutableListOf() }
+                        if (pendingAnchors.isNotEmpty()) {
+                            list.addAll(pendingAnchors)
+                            pendingAnchors.clear()
+                        }
+                        if (collected.isNotEmpty()) {
+                            list.addAll(collected)
+                        }
+                    }
+                } else if (collected.isNotEmpty()) {
+                    pendingAnchors.addAll(collected)
+                }
+            }
         }
-        return result
     }
 
-    private fun extractNavboxGroup(navEl: Element): NavboxGroup? =
-        NavboxParser.parse(navEl, templateContext)
+    private fun parseDefinitionList(
+        dlEl: Element,
+        navboxesOut: MutableList<NavboxGroup>
+    ): WikiBlock.DefinitionList? {
+        val items = mutableListOf<DefinitionListItem>()
+        var pendingTerm: List<WikiInlineSpan> = emptyList()
+
+        for (child in dlEl.select("> dt, > dd")) {
+            if (child.tagName().equals("dt", ignoreCase = true)) {
+                if (pendingTerm.isNotEmpty()) {
+                    items += DefinitionListItem(termSpans = pendingTerm)
+                }
+                pendingTerm = trimLeadingTrailingBlankLines(parseInlineNodes(child.childNodes()))
+            } else {
+                val hasBlockChildren = child.selectFirst("> dl, > ul, > ol, > table, > div, > p, > blockquote, > pre, > figure") != null
+                if (hasBlockChildren) {
+                    val nestedBlocks = parseContainer(child, navboxesOut)
+                    if (nestedBlocks.isNotEmpty()) {
+                        items += DefinitionListItem(
+                            termSpans = pendingTerm,
+                            descriptionBlocks = nestedBlocks
+                        )
+                        pendingTerm = emptyList()
+                        continue
+                    }
+                }
+                val descSpans = trimLeadingTrailingBlankLines(parseInlineNodes(child.childNodes()))
+                if (descSpans.isNotEmpty() || pendingTerm.isNotEmpty()) {
+                    items += DefinitionListItem(
+                        termSpans = pendingTerm,
+                        descriptionSpans = descSpans
+                    )
+                    pendingTerm = emptyList()
+                }
+            }
+        }
+        if (pendingTerm.isNotEmpty()) {
+            items += DefinitionListItem(termSpans = pendingTerm)
+        }
+        return if (items.isNotEmpty()) WikiBlock.DefinitionList(items) else null
+    }
 
     private fun parseListElement(listEl: Element): List<ListItemNode> {
         return listEl.select("> li").mapNotNull { li ->
@@ -557,19 +1052,65 @@ object WikiHtmlParser {
         }
     }
 
+    private fun extractImageDimensions(img: Element): Pair<Int?, Int?> {
+        val w = img.attr("width").toIntOrNull()?.takeIf { it > 0 }
+            ?: img.attr("data-file-width").toIntOrNull()?.takeIf { it > 0 }
+        val h = img.attr("height").toIntOrNull()?.takeIf { it > 0 }
+            ?: img.attr("data-file-height").toIntOrNull()?.takeIf { it > 0 }
+        return w to h
+    }
+
+    private fun isInlineSizedImage(img: Element): Boolean {
+        if (QuoteTemplateParser.isDecorativeQuoteImage(img)) return false
+        val (w, h) = extractImageDimensions(img)
+        return when {
+            w != null && h != null -> h <= 64 && w <= 160
+            h != null -> h <= 64
+            w != null -> w <= 96
+            else -> false
+        }
+    }
+
+    private fun shouldRenderInlineImage(img: Element, mixedWithText: Boolean): Boolean {
+        if (QuoteTemplateParser.isDecorativeQuoteImage(img)) return false
+        if (isInlineSizedImage(img)) return true
+        if (!mixedWithText) return false
+        val (w, h) = extractImageDimensions(img)
+        return (h != null && h <= 120) || (w != null && w <= 160)
+    }
+
+    private fun buildGalleryImage(img: Element): GalleryImage? {
+        val src = extractBestImageUrl(img) ?: return null
+        val (w, h) = extractImageDimensions(img)
+        return GalleryImage(
+            thumbnailUrl = src,
+            fullUrl = deriveFullImageUrl(src),
+            caption = img.attr("alt").trim(),
+            widthPx = w,
+            heightPx = h
+        )
+    }
+
+    private fun buildInlineImageSpan(img: Element, linkTarget: String? = null): WikiInlineSpan.InlineImage? {
+        val src = extractBestImageUrl(img) ?: return null
+        val (w, h) = extractImageDimensions(img)
+        return WikiInlineSpan.InlineImage(
+            url = src,
+            fullUrl = deriveFullImageUrl(src),
+            alt = img.attr("alt").trim(),
+            widthPx = w,
+            heightPx = h,
+            linkTarget = linkTarget
+        )
+    }
+
     private fun parseAllContentImagesIn(el: Element): List<GalleryImage> {
         return el.select("img").mapNotNull { img ->
-            val w = img.attr("width").toIntOrNull()
-            val h = img.attr("height").toIntOrNull()
+            val (w, h) = extractImageDimensions(img)
             // Only skip tiny square UI icons (<= 18x18), preserving slender standing character sprites (e.g. 20x40, 22x40)
             if (w != null && h != null && w <= 18 && h <= 18) return@mapNotNull null
             if (w != null && h == null && w in 1..18) return@mapNotNull null
-            val src = extractBestImageUrl(img) ?: return@mapNotNull null
-            GalleryImage(
-                thumbnailUrl = src,
-                fullUrl = deriveFullImageUrl(src),
-                caption = img.attr("alt").trim()
-            )
+            buildGalleryImage(img)
         }
     }
 
@@ -581,12 +1122,27 @@ object WikiHtmlParser {
         //    (MusicRoom, PagePager, VolumeInfo, TranslationTable, MediaShowcase, Infobox).
         TemplateParserRegistry.dispatchTable(table, trs, templateContext)?.let { return listOf(it) }
 
-        // 2. Detect borderless multi-column layout tables (e.g. 东方求闻口授 book spreads).
-        if (trs.size == 1 && !table.hasClass("infobox")) {
-            val cells = trs.first()!!.select("> td, > th")
-            val isBorderlessLayout = (table.attr("border") == "0" || table.className().isBlank()) &&
-                cells.size in 1..3 &&
-                (table.selectFirst("p, table, ul, ol") != null || table.select("img").size >= 2)
+        // 2. Detect explicit layout-unwrap contract tables (`.template-layout-split`,
+        //    `.template-book-layout`, `data-thb-block="layout-unwrap"`) or legacy borderless
+        //    multi-column layout tables (e.g. 东方求闻口授 book spreads).
+        //    Explicitly protect `.template-manual-spec` & `.template-book-toc` data tables.
+        val isExplicitLayoutUnwrap = TemplateContract.isLayoutUnwrap(table)
+        val isProtectedSpecTable = TemplateContract.hasAnyClass(
+            table,
+            TemplateContract.CLASS_MANUAL_SPEC,
+            TemplateContract.CLASS_BOOK_TOC
+        )
+        if (!isProtectedSpecTable && (isExplicitLayoutUnwrap || (trs.size == 1 && !table.hasClass("infobox")))) {
+            val cells = if (isExplicitLayoutUnwrap) {
+                trs.flatMap { it.select("> td, > th") }
+            } else {
+                trs.first()!!.select("> td, > th")
+            }
+            val isBorderlessLayout = isExplicitLayoutUnwrap || (
+                (table.attr("border") == "0" || table.className().isBlank()) &&
+                    cells.size in 1..3 &&
+                    (table.selectFirst("p, table, ul, ol") != null || table.select("img").size >= 2)
+                )
             if (isBorderlessLayout) {
                 val unwrapped = mutableListOf<WikiBlock>()
                 for (td in cells) {
@@ -634,6 +1190,9 @@ object WikiHtmlParser {
     fun parseHomePortalSync(html: String): HomePortalData =
         HomePortalParser.parse(html, templateContext)
 
+    fun parseHomePortalSync(html: String, todayYmd: Int): HomePortalData =
+        HomePortalParser.parse(html, templateContext, todayYmd)
+
     private fun parseInlineNodes(
         nodes: List<Node>,
         bold: Boolean = false,
@@ -645,7 +1204,8 @@ object WikiHtmlParser {
         small: Boolean = false,
         superscript: Boolean = false,
         subscript: Boolean = false,
-        colorHex: String? = null
+        colorHex: String? = null,
+        mixedWithText: Boolean = false
     ): List<WikiInlineSpan> {
         val out = mutableListOf<WikiInlineSpan>()
         fun makeText(t: String, cHex: String? = colorHex) = WikiInlineSpan.Text(
@@ -724,6 +1284,12 @@ object WikiHtmlParser {
                         tag == "b" || tag == "strong" -> {
                             out += parseInlineNodes(node.childNodes(), bold = true, italic = italic, underline = underline, strike = strike, code = code, large = large, small = small, superscript = superscript, subscript = subscript, colorHex = inheritedColor)
                         }
+                        tag == "i" && node.hasClass("touhou98") -> {
+                            val glyph = node.text().trim().ifBlank { node.attr("title").trim() }
+                            if (glyph.isNotEmpty()) {
+                                out += WikiInlineSpan.KeyCap(glyph)
+                            }
+                        }
                         tag == "i" || tag == "em" -> {
                             out += parseInlineNodes(node.childNodes(), bold = bold, italic = true, underline = underline, strike = strike, code = code, large = large, small = small, superscript = superscript, subscript = subscript, colorHex = inheritedColor)
                         }
@@ -748,24 +1314,90 @@ object WikiHtmlParser {
                                 out += WikiInlineSpan.KeyCap(keyText)
                             }
                         }
+                        node.hasClass(TemplateContract.CLASS_GAME_INPUT) -> {
+                            if (node.selectFirst("kbd, .keyboard-key, img") != null) {
+                                out += parseInlineNodes(node.childNodes(), bold = true, italic = italic, underline = underline, strike = strike, code = code, large = large, small = small, superscript = superscript, subscript = subscript, colorHex = inheritedColor, mixedWithText = true)
+                            } else {
+                                val inputText = node.text().trim()
+                                if (inputText.isNotEmpty()) {
+                                    out += WikiInlineSpan.KeyCap(inputText)
+                                }
+                            }
+                        }
+                        (
+                            TemplateContract.hasAnyClass(
+                                node,
+                                TemplateContract.CLASS_INLINE_BADGE,
+                                TemplateContract.CLASS_STATUS_BADGE
+                            ) || node.hasClass("languageicon")
+                            ) && node.selectFirst("a[href]") == null -> {
+                            val badgeText = node.text().trim().removePrefix("(").removeSuffix(")")
+                                .removePrefix("（").removeSuffix("）").trim()
+                            if (badgeText.isNotEmpty() && badgeText.length <= 24) {
+                                out += WikiInlineSpan.KeyCap(badgeText)
+                            } else if (badgeText.isNotEmpty()) {
+                                out += makeText(badgeText, inheritedColor)
+                            }
+                        }
                         node.hasClass("smj-container") -> {
                             MathFormulaParser.parse(node)?.let { out += it }
                         }
-                        node.hasClass("heimu") || node.hasClass("colormu") -> {
+                        node.hasClass("heimu") ||
+                            node.hasClass("colormu") ||
+                            node.hasClass(TemplateContract.CLASS_HEIMU) ||
+                            (tag == "span" && node.hasClass("inside")) -> {
                             val txt = node.text().trim()
                             if (txt.isNotEmpty()) {
-                                heimuCounter++
+                                val seq = heimuCounter.incrementAndGet()
                                 out += WikiInlineSpan.Heimu(
-                                    id = "heimu_$heimuCounter",
+                                    id = "heimu_$seq",
                                     text = txt,
                                     hint = node.attr("title").ifBlank { "你知道的太多了" }
                                 )
                             }
                         }
-                        node.hasClass("Template-Fact") -> {
+                        node.hasClass("thcsearchlinks") || node.hasClass(TemplateContract.CLASS_SEARCH_LINK) -> {
+                            val anchor = node.selectFirst("a[href]")
+                            val rawHref = anchor?.attr("href")?.trim().orEmpty()
+                            val resolvedHref = rawHref.takeIf { it.isNotBlank() }
+                                ?.let { ThbWikiSiteConfig.resolveSiteUrl(it) ?: it }
+                                .orEmpty()
+                            if (resolvedHref.startsWith("http://", ignoreCase = true) ||
+                                resolvedHref.startsWith("https://", ignoreCase = true)
+                            ) {
+                                val rawLabel = anchor?.text()?.trim().orEmpty()
+                                    .ifBlank { node.attr(TemplateContract.ATTR_LABEL).trim() }
+                                    .ifBlank { anchor?.attr("aria-label")?.trim().orEmpty() }
+                                    .ifBlank { anchor?.attr("title")?.trim().orEmpty() }
+                                    .ifBlank { anchor?.selectFirst("[title]")?.attr("title")?.trim().orEmpty() }
+                                val displayLabel = if (rawLabel.isNotBlank()) "🔍 $rawLabel" else "🔍 流通检索"
+                                out += WikiInlineSpan.Link(
+                                    text = displayLabel,
+                                    targetPage = "",
+                                    isExternal = true,
+                                    externalUrl = resolvedHref,
+                                    bold = bold
+                                )
+                            }
+                        }
+                        node.hasClass("Template-Fact") ||
+                            TemplateContract.hasAnyClass(
+                                node,
+                                TemplateContract.CLASS_FACT,
+                                TemplateContract.CLASS_NOFACT,
+                                TemplateContract.CLASS_FANWORK_REF
+                            ) -> {
                             SourceCitationParser.parse(node, templateContext)?.let { out += it }
                         }
-                        tag == "span" && node.className().contains("bg-color-") -> {
+                        tag == "span" && (
+                            node.className().contains("bg-color-") ||
+                                TemplateContract.hasAnyClass(
+                                    node,
+                                    TemplateContract.CLASS_FACT_SCOPE,
+                                    TemplateContract.CLASS_NOFACT_SCOPE,
+                                    TemplateContract.CLASS_FANWORK_REF_SCOPE
+                                )
+                            ) -> {
                             val scopedChildren = parseInlineNodes(
                                 node.childNodes(),
                                 bold = bold,
@@ -780,14 +1412,17 @@ object WikiHtmlParser {
                                 colorHex = inheritedColor
                             )
                             if (scopedChildren.isNotEmpty()) {
+                                val scopeHint = node.attr("title").trim()
                                 out += WikiInlineSpan.SourceScope(
                                     children = scopedChildren,
-                                    sourceHint = node.attr("title").trim()
+                                    sourceHint = scopeHint,
+                                    kind = classifySourceScopeKind(node, scopeHint)
                                 )
                             }
                         }
                         tag == "span" && node.hasAttr("title") &&
-                            node.attr("style").contains("border-bottom", ignoreCase = true) -> {
+                            (node.hasClass(TemplateContract.CLASS_TOOLTIP) ||
+                                node.attr("style").contains("border-bottom", ignoreCase = true)) -> {
                             val txt = node.text().trim()
                             val hint = node.attr("title").trim()
                             if (txt.isNotEmpty() && hint.isNotEmpty()) {
@@ -819,11 +1454,22 @@ object WikiHtmlParser {
                                 out += WikiInlineSpan.Ruby(base = base, annotation = rt)
                             }
                         }
+                        tag == "img" -> {
+                            if (shouldRenderInlineImage(node, mixedWithText = mixedWithText)) {
+                                buildInlineImageSpan(node)?.let { out += it }
+                            }
+                        }
                         tag == "a" -> {
+                            val target = extractWikiTarget(node)
+                            val href = node.attr("href")
+                            val nestedImgs = node.select("img").filter {
+                                shouldRenderInlineImage(it, mixedWithText = mixedWithText)
+                            }
+                            nestedImgs.forEach { imgEl ->
+                                buildInlineImageSpan(imgEl, linkTarget = target)?.let { out += it }
+                            }
                             val txt = node.text()
                             if (txt.isNotBlank()) {
-                                val target = extractWikiTarget(node)
-                                val href = node.attr("href")
                                 if (target != null) {
                                     out += WikiInlineSpan.Link(
                                         text = txt,
@@ -832,12 +1478,17 @@ object WikiHtmlParser {
                                         isRedLink = node.hasClass("new"),
                                         bold = bold
                                     )
-                                } else if (href.startsWith("http://") || href.startsWith("https://")) {
+                                } else if (
+                                    href.startsWith("http://", ignoreCase = true) ||
+                                    href.startsWith("https://", ignoreCase = true) ||
+                                    href.startsWith("//")
+                                ) {
+                                    val resolvedExt = ThbWikiSiteConfig.resolveSiteUrl(href) ?: href
                                     out += WikiInlineSpan.Link(
                                         text = txt,
                                         targetPage = "",
                                         isExternal = true,
-                                        externalUrl = href,
+                                        externalUrl = resolvedExt,
                                         bold = bold
                                     )
                                 } else {
@@ -847,16 +1498,36 @@ object WikiHtmlParser {
                         }
                         tag == "p" -> {
                             if (out.isNotEmpty()) out += WikiInlineSpan.Text("\n")
-                            out += parseInlineNodes(node.childNodes(), bold = bold, italic = italic, underline = underline, strike = strike, code = code, large = large, small = small, superscript = superscript, subscript = subscript, colorHex = inheritedColor)
+                            out += parseInlineNodes(node.childNodes(), bold = bold, italic = italic, underline = underline, strike = strike, code = code, large = large, small = small, superscript = superscript, subscript = subscript, colorHex = inheritedColor, mixedWithText = mixedWithText)
                         }
                         else -> {
-                            out += parseInlineNodes(node.childNodes(), bold = bold, italic = italic, underline = underline, strike = strike, code = code, large = large, small = small, superscript = superscript, subscript = subscript, colorHex = inheritedColor)
+                            out += parseInlineNodes(node.childNodes(), bold = bold, italic = italic, underline = underline, strike = strike, code = code, large = large, small = small, superscript = superscript, subscript = subscript, colorHex = inheritedColor, mixedWithText = mixedWithText)
                         }
                     }
                 }
             }
         }
         return trimSpans(out)
+    }
+
+    private fun classifySourceScopeKind(el: Element, hint: String): WikiInlineSpan.SourceCitationKind {
+        if (el.hasClass(TemplateContract.CLASS_NOFACT_SCOPE)) {
+            return WikiInlineSpan.SourceCitationKind.DUBIOUS
+        }
+        if (el.hasClass(TemplateContract.CLASS_FANWORK_REF_SCOPE)) {
+            return WikiInlineSpan.SourceCitationKind.FANWORK
+        }
+        if (el.hasClass(TemplateContract.CLASS_FACT_SCOPE)) {
+            return WikiInlineSpan.SourceCitationKind.VERIFIED
+        }
+        val lowerClass = el.className().lowercase()
+        if ("bg-color-warning" in lowerClass || hint.contains("不确定") || hint.contains("争议")) {
+            return WikiInlineSpan.SourceCitationKind.DUBIOUS
+        }
+        if (hint.startsWith("可以参考") || hint.contains("二设") || hint.contains("代表作")) {
+            return WikiInlineSpan.SourceCitationKind.FANWORK
+        }
+        return WikiInlineSpan.SourceCitationKind.VERIFIED
     }
 
     private fun extractInlineColor(el: Element): String? = CssColorParser.extractColorHex(el)
@@ -905,27 +1576,29 @@ object WikiHtmlParser {
             val decodedFrag = cc.thbwiki.reader.data.model.WikiTargetRef.decodeFragment(rawFrag)
             return if (decodedFrag.isNotBlank()) "#$decodedFrag" else null
         }
-        if (href.startsWith("http://") || href.startsWith("https://")) {
-            if (!href.contains("thwiki.cc/")) return null
-        }
-        val rawFragment = href.substringAfter("#", "").trim()
+        val path = ThbWikiSiteConfig.extractInternalWikiHref(href) ?: return null
+        val rawFragment = path.substringAfter("#", "").trim()
         val decodedFragment = rawFragment
             .takeIf { it.isNotBlank() }
             ?.let { cc.thbwiki.reader.data.model.WikiTargetRef.decodeFragment(it) }
             ?.takeIf { it.isNotBlank() }
 
-        if (href.contains("title=")) {
-            val raw = href.substringAfter("title=").substringBefore("&").substringBefore("#")
+        if (path.contains("title=")) {
+            val raw = path.substringAfter("title=").substringBefore("&").substringBefore("#")
             val page = decodeTitle(raw)
             return if (decodedFragment != null) "$page#$decodedFragment" else page
         }
-        val path = href
-            .removePrefix("https://thwiki.cc")
-            .removePrefix("http://thwiki.cc")
         if (path.startsWith("/") && !path.startsWith("//") && !path.startsWith("/api.php")) {
             val raw = path.removePrefix("/").substringBefore("#").substringBefore("?")
             if (raw.isNotBlank() && !raw.startsWith("特殊:") && !raw.startsWith("Special:") && !raw.startsWith("文件:") && !raw.startsWith("File:")) {
-                val page = decodeTitle(raw)
+                val decoded = decodeTitle(raw)
+                val page = when {
+                    decoded.startsWith("omakezh:", ignoreCase = true) ->
+                        "附带文档:${decoded.substringAfter(':').trimStart('/')}"
+                    decoded.startsWith("omakeja:", ignoreCase = true) ->
+                        "附带文档:${decoded.substringAfter(':').trimStart('/')}"
+                    else -> decoded
+                }
                 return if (decodedFragment != null) "$page#$decodedFragment" else page
             }
         }
@@ -950,16 +1623,8 @@ object WikiHtmlParser {
         return normalizeUrl(img.attr("src").ifBlank { img.attr("data-src") })
     }
 
-    private fun normalizeUrl(url: String): String? {
-        val trimmed = url.trim()
-        if (trimmed.isBlank()) return null
-        return when {
-            trimmed.startsWith("https://") || trimmed.startsWith("http://") -> trimmed
-            trimmed.startsWith("//") -> "https:$trimmed"
-            trimmed.startsWith("/") -> "https://thwiki.cc$trimmed"
-            else -> null
-        }
-    }
+    private fun normalizeUrl(url: String): String? =
+        ThbWikiSiteConfig.resolveSiteUrl(url)
 
     private fun deriveFullImageUrl(thumbUrl: String): String {
         if (thumbUrl.contains("/thumb/")) {

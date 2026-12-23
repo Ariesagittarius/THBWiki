@@ -1,7 +1,10 @@
 package cc.thbwiki.reader.data.parser
 
+import cc.thbwiki.reader.data.model.ChartDataPoint
+import cc.thbwiki.reader.data.model.WikiAnchorTarget
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
+import cc.thbwiki.reader.data.model.WikiSection
 import cc.thbwiki.reader.data.parser.templates.TemplateParserRegistry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -17,7 +20,12 @@ class TemplateRegistryTest {
     @Test
     fun registryPrioritizesSpecializedTemplatesOverGenericInfobox() {
         val ids = TemplateParserRegistry.registeredIds()
-        assertEquals(listOf("musicroom_table", "volume_info", "infobox"), ids)
+        assertTrue(ids.contains("musicroom_table"))
+        assertTrue(ids.contains("volume_info"))
+        assertTrue(ids.contains("infobox"))
+        assertTrue(ids.indexOf("musicroom_table") < ids.indexOf("volume_info"))
+        assertTrue(ids.indexOf("volume_info") < ids.indexOf("infobox"))
+        assertEquals("infobox", ids.last())
     }
 
     @Test
@@ -44,7 +52,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "1")
+        val result = WikiHtmlParser.parseSync(html)
         val catalog = result.blocks.filterIsInstance<WikiBlock.VolumeInfoCatalog>().firstOrNull()
         assertNotNull("Expected VolumeInfoCatalog block", catalog)
         assertEquals(1, catalog!!.volumes.size)
@@ -84,7 +92,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "1")
+        val result = WikiHtmlParser.parseSync(html)
         val infobox = result.blocks.filterIsInstance<WikiBlock.Infobox>().firstOrNull()
         assertNotNull(infobox)
         assertEquals("测试条目", infobox!!.title)
@@ -114,7 +122,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "1")
+        val result = WikiHtmlParser.parseSync(html)
         val mr = result.blocks.filterIsInstance<WikiBlock.MusicRoomSection>().firstOrNull()
         assertNotNull(mr)
         val track = mr!!.tracks.first()
@@ -127,28 +135,46 @@ class TemplateRegistryTest {
     }
 
     @Test
-    fun footnotePostProcessorNamespacesIdsAndStripsAutoAppendedListInBodySection() {
+    fun fullPageFootnotePostProcessorResolvesCrossSectionRefsAndPreservesReferencesSection() {
         val html = """
             <div class="mw-parser-output">
-              <h2><span class="mw-headline">目录</span></h2>
-              <p>第57话<sup class="reference" id="cite_ref-1"><a href="#cite_note-1">1</a></sup></p>
+              <p>导语引用<sup class="reference" id="cite_ref-1"><a href="#cite_note-1">[1]</a></sup></p>
+              <h2><span class="mw-headline" id="目录">目录</span></h2>
+              <p>第57话<sup class="reference" id="cite_ref-named"><a href="#cite_note-%E6%B1%82%E9%97%BB-2">[注 1]</a></sup></p>
+              <h2><span class="mw-headline" id="注释">注释</span></h2>
               <div class="mw-references-wrap">
                 <ol class="references">
-                  <li id="cite_note-1"><span class="mw-cite-backlink">↑</span> <span class="reference-text">“遺る”在连载中误写作“遣る”，下同。</span></li>
+                  <li id="cite_note-1"><span class="mw-cite-backlink">↑</span> <span class="reference-text">导语出处说明。</span></li>
+                  <li id="cite_note-求闻-2"><span class="mw-cite-backlink">↑</span> <span class="reference-text">“遺る”在连载中误写作“遣る”，下同。</span></li>
                 </ol>
               </div>
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "17")
-        assertTrue(result.footnotes.containsKey("s17_cite_note-1"))
-        assertEquals("“遺る”在连载中误写作“遣る”，下同。", result.footnotes["s17_cite_note-1"]?.text)
-        // Auto-appended ol.references must NOT leak as a stray ListBlock in non-footnote section
-        assertTrue(result.blocks.none { it is WikiBlock.ListBlock })
-        // Inline FootnoteRef href must be rewritten to the section-scoped ID
-        val para = result.blocks.filterIsInstance<WikiBlock.Paragraph>().first()
-        val ref = para.spans.filterIsInstance<WikiInlineSpan.FootnoteRef>().first()
-        assertEquals("s17_cite_note-1", ref.footnoteId)
+        val result = WikiHtmlParser.parseSync(html)
+        assertEquals(2, result.footnotes.size)
+        assertEquals("导语出处说明。", result.footnotes["cite_note-1"]?.text)
+        assertEquals("1", result.footnotes["cite_note-1"]?.label)
+        assertEquals("“遺る”在连载中误写作“遣る”，下同。", result.footnotes["cite_note-求闻-2"]?.text)
+        assertEquals("注 1", result.footnotes["cite_note-求闻-2"]?.label)
+
+        // Lead and body FootnoteRef IDs must resolve cleanly to decoded footnote keys
+        val leadRef = result.leadBlocks.filterIsInstance<WikiBlock.Paragraph>().first()
+            .spans.filterIsInstance<WikiInlineSpan.FootnoteRef>().first()
+        assertEquals("cite_note-1", leadRef.footnoteId)
+
+        val bodySec = result.sections.first { it.section.title == "目录" }
+        val bodyRef = bodySec.blocks.filterIsInstance<WikiBlock.Paragraph>().first()
+            .spans.filterIsInstance<WikiInlineSpan.FootnoteRef>().first()
+        assertEquals("cite_note-求闻-2", bodyRef.footnoteId)
+
+        // Dedicated 注释 section must preserve ol.references natively as an ordered ListBlock without ↑ backlink leak
+        val refSec = result.sections.first { it.section.title == "注释" }
+        val refList = refSec.blocks.filterIsInstance<WikiBlock.ListBlock>().single()
+        assertTrue(refList.ordered)
+        assertEquals(2, refList.items.size)
+        val firstItemText = refList.items[0].spans.filterIsInstance<WikiInlineSpan.Text>().joinToString("") { it.text }
+        assertTrue(firstItemText.contains("导语出处说明") && !firstItemText.contains("↑"))
     }
 
     @Test
@@ -190,7 +216,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "1")
+        val result = WikiHtmlParser.parseSync(html)
         val table = result.blocks.filterIsInstance<WikiBlock.DataTable>().firstOrNull()
         assertNotNull("Expected DataTable block", table)
         assertEquals("东方红魔乡符卡列表", table!!.caption)
@@ -256,7 +282,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "1")
+        val result = WikiHtmlParser.parseSync(html)
         val table = result.blocks.filterIsInstance<WikiBlock.DataTable>().firstOrNull()
         assertNotNull("Expected DataTable block", table)
         // Spacer rowspan-only tr[2] should collapse cleanly so 出现作品 aligns with 游戏作品
@@ -298,7 +324,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "6")
+        val result = WikiHtmlParser.parseSync(html)
         val galleries = result.blocks.filterIsInstance<WikiBlock.Gallery>()
         assertEquals(2, galleries.size)
         assertEquals("并非ZUN绘制的", galleries[0].captionSpans.filterIsInstance<WikiInlineSpan.Text>().joinToString("") { it.text })
@@ -314,18 +340,18 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "3")
+        val result = WikiHtmlParser.parseSync(html)
         val para = result.blocks.filterIsInstance<WikiBlock.Paragraph>().first()
         val badge = para.spans.filterIsInstance<WikiInlineSpan.SourceBadge>().firstOrNull()
         assertNotNull("Expected SourceBadge", badge)
         assertEquals("铃奈庵、口授、茨歌仙", badge!!.label)
         assertEquals(3, badge.resolvedItems.size)
         assertEquals("铃奈庵", badge.resolvedItems[0].label)
-        assertEquals("东方铃奈庵/第四十八话", badge.resolvedItems[0].targetPage)
+        assertEquals("东方铃奈庵/第四十八话#P5-4", badge.resolvedItems[0].targetPage)
         assertEquals("口授", badge.resolvedItems[1].label)
-        assertEquals("东方求闻口授/第二部分/中日对照", badge.resolvedItems[1].targetPage)
+        assertEquals("东方求闻口授/第二部分/中日对照#=-108", badge.resolvedItems[1].targetPage)
         assertEquals("茨歌仙", badge.resolvedItems[2].label)
-        assertEquals("东方茨歌仙/第九话", badge.resolvedItems[2].targetPage)
+        assertEquals("东方茨歌仙/第九话#P11-3", badge.resolvedItems[2].targetPage)
     }
 
     @Test
@@ -337,7 +363,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "6")
+        val result = WikiHtmlParser.parseSync(html)
         val para = result.blocks.filterIsInstance<WikiBlock.Paragraph>().first()
         val texts = para.spans.filterIsInstance<WikiInlineSpan.Text>()
         assertEquals("#8C8C8C", texts.first { it.text.contains("容易混淆") }.colorHex)
@@ -359,7 +385,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "6")
+        val result = WikiHtmlParser.parseSync(html)
         val infobox = result.blocks.filterIsInstance<WikiBlock.Infobox>().firstOrNull()
         assertNotNull("Expected Infobox", infobox)
         assertEquals("", infobox!!.title)
@@ -380,7 +406,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "26")
+        val result = WikiHtmlParser.parseSync(html)
         val poem = result.blocks.filterIsInstance<WikiBlock.Poem>().firstOrNull()
         assertNotNull("Expected Poem block", poem)
         val joined = poem!!.spans.filterIsInstance<WikiInlineSpan.Text>().joinToString("") { it.text }
@@ -415,7 +441,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "41")
+        val result = WikiHtmlParser.parseSync(html)
         val table = result.blocks.filterIsInstance<WikiBlock.DataTable>().firstOrNull()
         assertNotNull("Expected DataTable", table)
         // Row 0: full-row banner "必杀技"
@@ -481,7 +507,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "61")
+        val result = WikiHtmlParser.parseSync(html)
         val omikuji = result.blocks.filterIsInstance<WikiBlock.Omikuji>().firstOrNull()
         assertNotNull("Expected Omikuji block", omikuji)
         assertNotNull(omikuji!!.image)
@@ -534,7 +560,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "nav")
+        val result = WikiHtmlParser.parseSync(html)
         val card = result.blocks.filterIsInstance<WikiBlock.NavboxCard>().firstOrNull()
         assertNotNull("Expected NavboxCard", card)
         val group = card!!.group
@@ -585,7 +611,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "2")
+        val result = WikiHtmlParser.parseSync(html)
         val banner = result.blocks.filterIsInstance<WikiBlock.BilingualBanner>().firstOrNull()
         assertNotNull("Expected BilingualBanner", banner)
         assertTrue(banner!!.jaSpans.isNotEmpty())
@@ -613,7 +639,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "59")
+        val result = WikiHtmlParser.parseSync(html)
         val poems = result.blocks.filterIsInstance<WikiBlock.Poem>()
         assertEquals(2, poems.size)
         assertTrue(poems[0].isHeading)
@@ -654,7 +680,7 @@ class TemplateRegistryTest {
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "full")
+        val result = WikiHtmlParser.parseSync(html)
         val tables = result.blocks.filterIsInstance<WikiBlock.TranslationTable>()
         assertEquals(2, tables.size)
 
@@ -705,7 +731,7 @@ xx</p>
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "1")
+        val result = WikiHtmlParser.parseSync(html)
         val tables = result.blocks.filterIsInstance<WikiBlock.TranslationTable>()
         assertEquals(2, tables.size)
 
@@ -745,7 +771,7 @@ xx</p>
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "misc")
+        val result = WikiHtmlParser.parseSync(html)
         val callout = result.blocks.filterIsInstance<WikiBlock.Callout>().firstOrNull()
         assertNotNull("Expected Callout", callout)
         assertEquals("construction", callout!!.tone)
@@ -804,7 +830,7 @@ xx</p>
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "1")
+        val result = WikiHtmlParser.parseSync(html)
         val turn = result.blocks.filterIsInstance<WikiBlock.DialogueTurn>().firstOrNull()
         assertNotNull("Expected DialogueTurn", turn)
         assertEquals("博丽灵梦", turn!!.speaker)
@@ -884,7 +910,7 @@ xx</p>
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "1")
+        val result = WikiHtmlParser.parseSync(html)
 
         val hideBox = result.blocks.filterIsInstance<WikiBlock.Collapsible>().firstOrNull()
         assertNotNull("Expected Collapsible for 模板:Hide", hideBox)
@@ -963,7 +989,7 @@ xx</p>
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "1")
+        val result = WikiHtmlParser.parseSync(html)
 
         val p = result.blocks.filterIsInstance<WikiBlock.Paragraph>().firstOrNull()
         assertNotNull("Expected Paragraph with KeyCap & MathFormula", p)
@@ -1021,7 +1047,7 @@ xx</p>
             </div>
         """.trimIndent()
 
-        val result = WikiHtmlParser.parseSync(html, sectionKey = "1")
+        val result = WikiHtmlParser.parseSync(html)
 
         val paragraphs = result.blocks.filterIsInstance<WikiBlock.Paragraph>()
         assertTrue(paragraphs.any { it.alignCenter })
@@ -1042,5 +1068,191 @@ xx</p>
         assertEquals(2, scrollImgs.size)
         assertTrue(scrollImgs[0].isPanoramic)
         assertTrue(!scrollImgs[1].isPanoramic)
+    }
+
+    @Test
+    fun fullPageParseSplitsLeadSectionsSubheadingsDuplicateTitlesAndExcludesDtFromToc() {
+        val html = """
+            <div class="mw-parser-output">
+              <table class="infobox">
+                <tbody>
+                  <tr><th colspan="2">博丽灵梦</th></tr>
+                  <tr><th>种族</th><td>人类</td></tr>
+                </tbody>
+              </table>
+              <p>导语介绍段落，含行内图标<img src="https://upload.thbwiki.cc/p.gif" width="24" height="24" alt="P点" />与<a href="/博丽神社">博丽神社</a>。</p>
+              <dl><dt>术语提示</dt><dd>定义列表中的 dt 不应被切分为顶层章节。</dd></dl>
+              <h2><span class="mw-headline" id="基本信息">基本信息</span></h2>
+              <p>第一处基本信息正文。</p>
+              <h3><span class="mw-headline" id="姓名">姓名</span></h3>
+              <p>关于姓名的考据。</p>
+              <div class="mw-heading mw-heading2"><h2 id="基本信息_2">基本信息</h2></div>
+              <p>第二处同名章节（如不同作品）。</p>
+              <h2><span class="mw-headline" id="注释">注释</span></h2>
+              <ol class="references">
+                <li id="cite_note-1"><span class="reference-text">参考文献一条。</span></li>
+              </ol>
+            </div>
+        """.trimIndent()
+
+        val apiSections = listOf(
+            WikiSection(index = "1", level = 1, title = "基本信息", number = "1", anchor = "基本信息", htmlLevel = 2),
+            WikiSection(index = "2", level = 2, title = "姓名", number = "1.1", anchor = "姓名", htmlLevel = 3),
+            WikiSection(index = "3", level = 1, title = "基本信息", number = "2", anchor = "基本信息_2", htmlLevel = 2),
+            WikiSection(index = "4", level = 1, title = "注释", number = "3", anchor = "注释", htmlLevel = 2)
+        )
+
+        val parsed = WikiHtmlParser.parseSync(html, apiSections = apiSections)
+
+        // Lead preserves Infobox, inline-sprite Paragraph, and <dl><dt>/<dd> as DefinitionList (never Quote or section)
+        assertTrue(parsed.leadBlocks.any { it is WikiBlock.Infobox })
+        val leadPara = parsed.leadBlocks.filterIsInstance<WikiBlock.Paragraph>().first()
+        assertTrue(leadPara.spans.any { it is WikiInlineSpan.InlineImage && it.widthPx == 24 })
+        assertTrue(leadPara.spans.any { it is WikiInlineSpan.Link && it.targetPage == "博丽神社" })
+        val defList = parsed.leadBlocks.filterIsInstance<WikiBlock.DefinitionList>().single()
+        assertEquals(1, defList.items.size)
+        assertTrue(defList.items.first().termSpans.any { it is WikiInlineSpan.Text && it.text.contains("术语提示") })
+        assertTrue(defList.items.first().descriptionSpans.any { it is WikiInlineSpan.Text && it.text.contains("定义列表") })
+        assertTrue(parsed.leadBlocks.none { it is WikiBlock.Quote })
+
+        // Exactly 3 top-level sections in document order, with duplicate titles mapped to distinct indices
+        assertEquals(listOf("1", "3", "4"), parsed.sections.map { it.section.index })
+        assertEquals(listOf("基本信息", "基本信息_2", "注释"), parsed.sections.map { it.section.anchor })
+
+        // First section must not duplicate its own h2, and must keep h3 "姓名" inside its blocks
+        val sec1 = parsed.sections[0]
+        assertTrue(sec1.blocks.none { it is WikiBlock.Heading && it.level == 2 })
+        val subH3Idx = sec1.blocks.indexOfFirst { it is WikiBlock.Heading && it.level == 3 && it.text == "姓名" }
+        assertTrue("Expected h3 姓名 inside section 1", subH3Idx >= 0)
+
+        // Anchor map resolves both duplicate top-level anchors and nested subheading accurately
+        assertEquals(WikiAnchorTarget.SectionHeader("1"), parsed.anchorTargets["基本信息"])
+        assertEquals(WikiAnchorTarget.SectionHeader("3"), parsed.anchorTargets["基本信息 2"])
+        assertEquals(WikiAnchorTarget.SectionBlock("1", subH3Idx), parsed.anchorTargets["姓名"])
+
+        // Without apiSections, parser synthesizes hierarchical TOC numbers automatically
+        val synthesized = WikiHtmlParser.parseSync(html)
+        assertEquals(4, synthesized.tocSections.size)
+        assertEquals(listOf("1", "1.1", "2", "3"), synthesized.tocSections.map { it.number })
+        assertEquals(3, synthesized.sections.size)
+    }
+
+    @Test
+    fun fullPageMixedDslAndNormalSectionsKeepDslParsersScopedPerSection() {
+        val html = """
+            <div class="mw-parser-output">
+              <p>导语正常段落，包含<a href="/博丽灵梦">博丽灵梦</a>和行内图<img src="https://upload.thbwiki.cc/dot.png" width="20" height="20" />。</p>
+              <h2><span class="mw-headline" id="MusicRoom">MusicRoom</span></h2>
+              <p>category
+1面主题曲
+titleJA=妖魔夜行
+titleZH=<a href="/妖魔夜行">妖魔夜行</a>
+composer=ZUN
+ja
+夜の妖怪のテーマです。
+zh
+夜晚妖怪的主题曲。</p>
+              <h2><span class="mw-headline" id="故事正文">故事正文</span></h2>
+              <p>jah
+第一章
+zhh
+第一章
+ja
+幻想郷の朝。
+zh
+幻想乡的清晨。</p>
+              <h2><span class="mw-headline" id="说明">说明</span></h2>
+              <p>结尾普通段落，提及 category 字样也不应被吞掉，且保留<a href="/东方红魔乡">东方红魔乡</a>链接。</p>
+            </div>
+        """.trimIndent()
+
+        val parsed = WikiHtmlParser.parseSync(html)
+
+        // Lead paragraph must NOT be mangled by MusicRoomDslParser or BilingualDslParser
+        val leadPara = parsed.leadBlocks.filterIsInstance<WikiBlock.Paragraph>().single()
+        assertTrue(leadPara.spans.any { it is WikiInlineSpan.Link && it.targetPage == "博丽灵梦" })
+        assertTrue(leadPara.spans.any { it is WikiInlineSpan.InlineImage && it.widthPx == 20 })
+
+        assertEquals(3, parsed.sections.size)
+
+        // Section 1 -> MusicRoomSection
+        val mrSection = parsed.sections[0]
+        assertEquals("MusicRoom", mrSection.section.title)
+        val mrBlock = mrSection.blocks.filterIsInstance<WikiBlock.MusicRoomSection>().single()
+        assertEquals("妖魔夜行", mrBlock.tracks.single().titleZh)
+
+        // Section 2 -> BilingualSection
+        val biSection = parsed.sections[1]
+        assertEquals("故事正文", biSection.section.title)
+        assertTrue(biSection.blocks.any { it is WikiBlock.BilingualSection })
+
+        // Section 3 -> Normal Paragraph preserving links
+        val tailSection = parsed.sections[2]
+        assertEquals("说明", tailSection.section.title)
+        val tailPara = tailSection.blocks.filterIsInstance<WikiBlock.Paragraph>().single()
+        assertTrue(tailPara.spans.any { it is WikiInlineSpan.Link && it.targetPage == "东方红魔乡" })
+    }
+
+    @Test
+    fun fullPageResolvesCustomDomAnchorsAndPlacesJqPlotChartsInline() {
+        val html = """
+            <div class="mw-parser-output">
+              <p><span id="顶部别名"></span></p>
+              <p>导语段落。</p>
+              <h2><span class="mw-headline" id="统计图表">统计图表</span></h2>
+              <div class="srf-jqplot-bar" id="jqplot-bar-1"></div>
+              <table class="wikitable" id="数据总表">
+                <tbody>
+                  <tr><th>项目</th><th>数值</th></tr>
+                  <tr id="关键行-1"><td>得票</td><td>1024</td></tr>
+                </tbody>
+              </table>
+              <div class="mw-collapsible mw-collapsed">
+                <div>折叠详情</div>
+                <div class="mw-collapsible-content">
+                  <h3><span class="mw-headline" id="折叠内锚点">折叠内锚点</span></h3>
+                  <p>内部内容</p>
+                </div>
+              </div>
+            </div>
+        """.trimIndent()
+
+        val inlineChart = WikiBlock.StatChart(
+            chartId = "jqplot-bar-1",
+            title = "角色票数统计",
+            chartType = "bar",
+            points = listOf(ChartDataPoint("博丽灵梦", 1024.0))
+        )
+        val fallbackChart = WikiBlock.StatChart(
+            chartId = "jqplot-extra-2",
+            title = "趋势补充",
+            chartType = "line",
+            points = listOf(ChartDataPoint("2025", 500.0))
+        )
+
+        val parsed = WikiHtmlParser.parseSync(
+            html = html,
+            chartsById = linkedMapOf(
+                inlineChart.chartId to inlineChart,
+                fallbackChart.chartId to fallbackChart
+            )
+        )
+
+        // Empty <span id="顶部别名"> attaches cleanly to the next lead paragraph
+        assertEquals(WikiAnchorTarget.LeadBlock(0), parsed.anchorTargets["顶部别名"])
+
+        val chartSec = parsed.sections.single()
+        // Inline chart placed at index 0 inside 统计图表 section, DataTable at index 1, Collapsible at index 2, fallback chart at index 3
+        assertTrue(chartSec.blocks[0] is WikiBlock.StatChart)
+        assertEquals("jqplot-bar-1", (chartSec.blocks[0] as WikiBlock.StatChart).chartId)
+        assertTrue(chartSec.blocks[1] is WikiBlock.DataTable)
+        assertTrue(chartSec.blocks[2] is WikiBlock.Collapsible)
+        assertTrue(chartSec.blocks[3] is WikiBlock.StatChart)
+        assertEquals("jqplot-extra-2", (chartSec.blocks[3] as WikiBlock.StatChart).chartId)
+
+        // Custom table/tr/collapsible DOM IDs map directly to their exact section blocks
+        assertEquals(WikiAnchorTarget.SectionBlock(chartSec.section.index, 1), parsed.anchorTargets["数据总表"])
+        assertEquals(WikiAnchorTarget.SectionBlock(chartSec.section.index, 1), parsed.anchorTargets["关键行-1"])
+        assertEquals(WikiAnchorTarget.SectionBlock(chartSec.section.index, 2), parsed.anchorTargets["折叠内锚点"])
     }
 }

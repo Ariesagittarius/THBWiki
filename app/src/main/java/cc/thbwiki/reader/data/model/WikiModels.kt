@@ -87,7 +87,8 @@ data class WikiSection(
     val level: Int,
     val title: String,
     val number: String,
-    val anchor: String
+    val anchor: String,
+    val htmlLevel: Int = level + 1
 )
 
 @Immutable
@@ -314,14 +315,22 @@ sealed interface WikiInlineSpan {
         val annotation: String
     ) : WikiInlineSpan
 
+    @Immutable
+    enum class SourceCitationKind {
+        VERIFIED,
+        DUBIOUS,
+        FANWORK
+    }
+
     /**
      * Dedicated structure for THBWiki source-annotated text ranges
-     * (<span class="noprint bg-color-info-10 ...">...</span>).
+     * (`模板:Fact` / `模板:NoFact` / `模板:二设代表作品`).
      */
     @Immutable
     data class SourceScope(
         val children: List<WikiInlineSpan>,
-        val sourceHint: String = ""
+        val sourceHint: String = "",
+        val kind: SourceCitationKind = SourceCitationKind.VERIFIED
     ) : WikiInlineSpan
 
     /**
@@ -338,7 +347,7 @@ sealed interface WikiInlineSpan {
 
     /**
      * Dedicated structure for THBWiki inline source citation badges
-     * (<sup class="noprint Template-Fact">[<a ...>铃奈庵</a>、<a ...>口授</a>、<a ...>茨歌仙</a>]</sup>).
+     * (`模板:Fact` / `模板:NoFact` / `模板:二设代表作品`).
      */
     @Immutable
     data class SourceBadge(
@@ -346,7 +355,8 @@ sealed interface WikiInlineSpan {
         val targetPage: String? = null,
         val externalUrl: String? = null,
         val isRedLink: Boolean = false,
-        val items: List<SourceCitationItem> = emptyList()
+        val items: List<SourceCitationItem> = emptyList(),
+        val kind: SourceCitationKind = SourceCitationKind.VERIFIED
     ) : WikiInlineSpan {
         val resolvedItems: List<SourceCitationItem>
             get() = if (items.isNotEmpty()) items else listOf(
@@ -379,7 +389,33 @@ sealed interface WikiInlineSpan {
         val text: String,
         val hint: String
     ) : WikiInlineSpan
+
+    /**
+     * Native inline image span (small icons, pixel sprites, or images flowing inline with text).
+     */
+    @Immutable
+    data class InlineImage(
+        val url: String,
+        val fullUrl: String,
+        val alt: String = "",
+        val widthPx: Int? = null,
+        val heightPx: Int? = null,
+        val linkTarget: String? = null
+    ) : WikiInlineSpan
 }
+
+@Immutable
+data class PagerLink(
+    val title: String,
+    val targetPage: String
+)
+
+@Immutable
+data class DefinitionListItem(
+    val termSpans: List<WikiInlineSpan> = emptyList(),
+    val descriptionSpans: List<WikiInlineSpan> = emptyList(),
+    val descriptionBlocks: List<WikiBlock> = emptyList()
+)
 
 @Immutable
 data class ListItemNode(
@@ -392,7 +428,9 @@ data class ListItemNode(
 data class GalleryImage(
     val thumbnailUrl: String,
     val fullUrl: String,
-    val caption: String = ""
+    val caption: String = "",
+    val widthPx: Int? = null,
+    val heightPx: Int? = null
 )
 
 @Immutable
@@ -439,8 +477,42 @@ data class TableCell(
     val rowSpan: Int = 1,
     val alignCenter: Boolean = false,
     val isRowSpanContinuation: Boolean = false,
-    val isColSpanContinuation: Boolean = false
+    val isColSpanContinuation: Boolean = false,
+    val semanticTone: String? = null
 )
+
+@Immutable
+data class TableRowMeta(
+    val toggleTargetId: String? = null,
+    val collapsibleGroupId: String? = null,
+    val initiallyCollapsed: Boolean = false
+)
+
+@Immutable
+data class AlbumTrackField(
+    val label: String,
+    val spans: List<WikiInlineSpan> = emptyList(),
+    val ogTracks: List<List<WikiInlineSpan>> = emptyList(),
+    val sources: List<List<WikiInlineSpan>> = emptyList()
+)
+
+@Immutable
+data class AlbumTrackItem(
+    val trackNumber: String = "",
+    val trackKind: String = "",
+    val titleSpans: List<WikiInlineSpan> = emptyList(),
+    val titlePlain: String = "",
+    val duration: String = "",
+    val fields: List<AlbumTrackField> = emptyList()
+)
+
+@Immutable
+enum class DialogueBubbleStyle {
+    NORMAL,
+    SHARP,
+    CLOUD,
+    CLOUD_GRAY
+}
 
 @Immutable
 data class TabItem(
@@ -511,7 +583,8 @@ sealed interface WikiBlock {
     data class Heading(
         val level: Int,
         val text: String,
-        val anchor: String = ""
+        val anchor: String = "",
+        val isHtmlHeading: Boolean = true
     ) : WikiBlock
 
     @Immutable
@@ -538,7 +611,19 @@ sealed interface WikiBlock {
         val caption: String = "",
         val headers: List<TableCell>,
         val rows: List<List<TableCell>>,
-        val sortable: Boolean = false
+        val sortable: Boolean = false,
+        val rowMetas: List<TableRowMeta> = emptyList()
+    ) : WikiBlock
+
+    /**
+     * Native album / video-program tracklist card (`table.musicTable` / `.template-tracklist` /
+     * `.template-video-program-list`), preserving track number, kind, duration, credits, and
+     * `.ogmusic` / `.source` original track metadata.
+     */
+    @Immutable
+    data class AlbumTracklist(
+        val title: String = "",
+        val tracks: List<AlbumTrackItem>
     ) : WikiBlock
 
     @Immutable
@@ -569,6 +654,15 @@ sealed interface WikiBlock {
     data class ListBlock(
         val ordered: Boolean,
         val items: List<ListItemNode>
+    ) : WikiBlock
+
+    /**
+     * Native HTML `<dl><dt><dd>` definition / indented entry list (decoupled from [Quote] so
+     * event histories, document links, and `:`-indented items never masquerade as quote boxes).
+     */
+    @Immutable
+    data class DefinitionList(
+        val items: List<DefinitionListItem>
     ) : WikiBlock
 
     @Immutable
@@ -694,7 +788,10 @@ sealed interface WikiBlock {
         val avatarUrl: String? = null,
         val avatarFallback: String = "",
         val spans: List<WikiInlineSpan> = emptyList(),
-        val sceneImage: GalleryImage? = null
+        val sceneImage: GalleryImage? = null,
+        val tag: String = "",
+        val avatarReversed: Boolean = false,
+        val bubbleStyle: DialogueBubbleStyle = DialogueBubbleStyle.NORMAL
     ) : WikiBlock
 
     @Immutable
@@ -710,8 +807,26 @@ sealed interface WikiBlock {
         val centerTitle: String? = null,
         val centerTarget: String? = null,
         val nextTitle: String? = null,
-        val nextTarget: String? = null
-    ) : WikiBlock
+        val nextTarget: String? = null,
+        val prevLinks: List<PagerLink> = emptyList(),
+        val nextLinks: List<PagerLink> = emptyList()
+    ) : WikiBlock {
+        val resolvedPrevLinks: List<PagerLink>
+            get() = when {
+                prevLinks.isNotEmpty() -> prevLinks
+                !prevTitle.isNullOrBlank() && !prevTarget.isNullOrBlank() ->
+                    listOf(PagerLink(prevTitle, prevTarget))
+                else -> emptyList()
+            }
+
+        val resolvedNextLinks: List<PagerLink>
+            get() = when {
+                nextLinks.isNotEmpty() -> nextLinks
+                !nextTitle.isNullOrBlank() && !nextTarget.isNullOrBlank() ->
+                    listOf(PagerLink(nextTitle, nextTarget))
+                else -> emptyList()
+            }
+    }
 
     @Immutable
     data class TranslationTable(
@@ -804,12 +919,14 @@ sealed interface WikiBlock {
     data object Divider : WikiBlock
 
     /**
-     * Top-of-article disambiguation hatnote (`模板:消歧义` / `<div class="disambig-box">`).
+     * Top-of-article disambiguation or editorial hatnote (`模板:消歧义`, `.rellink`,
+     * `.template-hatnote`, `.template-catmain`).
      */
     @Immutable
     data class DisambigHatnote(
         val leadSpans: List<WikiInlineSpan>,
-        val detailBlocks: List<WikiBlock> = emptyList()
+        val detailBlocks: List<WikiBlock> = emptyList(),
+        val badgeLabel: String = "消歧义导向"
     ) : WikiBlock
 
     /**
@@ -929,7 +1046,18 @@ data class HomeOfficialUpdate(
 )
 
 @Immutable
+data class HomeBannerSlide(
+    val imageUrl: String,
+    val targetPage: String? = null,
+    val externalUrl: String? = null,
+    val title: String = "",
+    val startDate: String = "",
+    val endDate: String = ""
+)
+
+@Immutable
 data class HomePortalData(
+    val banners: List<HomeBannerSlide> = emptyList(),
     val officialWorks: List<HomeOfficialWork> = emptyList(),
     val doujinReleases: List<HomeDoujinItem> = emptyList(),
     val hotNews: List<HomeNewsItem> = emptyList(),
@@ -937,19 +1065,33 @@ data class HomePortalData(
 )
 
 @Immutable
-data class ParsedHtmlResult(
-    val blocks: List<WikiBlock>,
-    val navboxes: List<NavboxGroup>,
-    val footnotes: Map<String, WikiFootnote>
+sealed interface WikiAnchorTarget {
+    @Immutable
+    data class LeadBlock(val blockIndex: Int) : WikiAnchorTarget
+
+    @Immutable
+    data class SectionHeader(val sectionIndex: String) : WikiAnchorTarget
+
+    @Immutable
+    data class SectionBlock(val sectionIndex: String, val blockIndex: Int) : WikiAnchorTarget
+}
+
+@Immutable
+data class WikiParsedSection(
+    val section: WikiSection,
+    val blocks: List<WikiBlock> = emptyList()
 )
 
 @Immutable
-data class ArticleSectionState(
-    val section: WikiSection,
-    val isLoading: Boolean = false,
-    val isLoaded: Boolean = false,
-    val blocks: List<WikiBlock> = emptyList(),
-    val error: String? = null
+data class ParsedHtmlResult(
+    val blocks: List<WikiBlock>,
+    val navboxes: List<NavboxGroup>,
+    val footnotes: Map<String, WikiFootnote>,
+    val leadBlocks: List<WikiBlock> = blocks,
+    val sections: List<WikiParsedSection> = emptyList(),
+    val tocSections: List<WikiSection> = emptyList(),
+    val anchorTargets: Map<String, WikiAnchorTarget> = emptyMap(),
+    val tocMaxLevel: Int? = null
 )
 
 @Immutable

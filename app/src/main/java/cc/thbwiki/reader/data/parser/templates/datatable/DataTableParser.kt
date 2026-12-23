@@ -1,8 +1,11 @@
 package cc.thbwiki.reader.data.parser.templates.datatable
 
 import cc.thbwiki.reader.data.model.TableCell
+import cc.thbwiki.reader.data.model.TableRowMeta
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
+import cc.thbwiki.reader.data.network.ThbWikiSiteConfig
+import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
 import cc.thbwiki.reader.data.parser.templates.media.MediaEmbedParser
 import org.jsoup.nodes.Element
@@ -21,6 +24,9 @@ import java.security.MessageDigest
  */
 object DataTableParser {
 
+    private val customToggleRegex = Regex("\\bmw-customtoggle-([^\\s]+)")
+    private val customCollapsibleRegex = Regex("^mw-customcollapsible-(.+)$")
+
     private data class ActiveRowSpan(
         val cell: TableCell,
         var remainingRows: Int,
@@ -30,16 +36,27 @@ object DataTableParser {
     fun parse(table: Element, trs: List<Element>, ctx: TemplateParseContext): WikiBlock? {
         if (trs.isEmpty()) return null
 
-        val firstRowThs = trs.first().select("> th")
-        val firstRowTds = trs.first().select("> td")
-        val hasBannerTitle = firstRowThs.size == 1 && firstRowTds.isEmpty() &&
-            (firstRowThs.first()!!.attr("colspan").toIntOrNull() ?: 1) >= 2
+        val firstRow = trs.first()
+        val firstRowThs = firstRow.select("> th")
+        val firstRowTds = firstRow.select("> td")
+        val firstRowHasCustomMeta = extractRowToggleTarget(firstRow) != null ||
+            extractRowCollapsibleGroup(firstRow).first != null
+        val hasBannerTitle = !firstRowHasCustomMeta && firstRowThs.size == 1 && firstRowTds.isEmpty() &&
+            (firstRowThs.firstOrNull()?.attr("colspan")?.toIntOrNull() ?: 1) >= 2
 
-        val isCollapsible = table.hasClass("mw-collapsible")
+        val isCollapsible = table.hasClass("mw-collapsible") && !firstRowHasCustomMeta
         var caption = table.selectFirst("caption")?.text()?.trim().orEmpty()
 
         val headers = mutableListOf<TableCell>()
         val rows = mutableListOf<List<TableCell>>()
+        val rowMetas = mutableListOf<TableRowMeta>()
+
+        // Detect responsive desktop artwork cells (e.g. `模板:店铺特典` `.bonus-image` or `.cover-artwork`)
+        // so companion mobile-duplicate rows/cells (`.bonus-image-mobile`, `.cover-artwork-mobile`,
+        // `.template-mobile-duplicate`) are dropped without duplicating images or corrupting rowspans.
+        val hasDesktopArtwork = trs.any {
+            it.selectFirst("td.bonus-image img, td.cover-artwork img, td.bonus-image, td.cover-artwork") != null
+        }
 
         // Detect multi-row header tables where row 0 is a colspan banner (e.g. "东方红魔乡符卡列表" or "标记说明")
         // followed by the real multi-column <th> header row.
@@ -47,7 +64,7 @@ object DataTableParser {
             trs.indexOfFirst { tr ->
                 val ths = tr.select("> th")
                 val tds = tr.select("> td")
-                ths.size >= 2 && tds.isEmpty()
+                ths.size >= 2 && tds.isEmpty() && extractRowToggleTarget(tr) == null
             }
         } else -1
 
@@ -55,7 +72,8 @@ object DataTableParser {
         // (e.g. `<td colspan="3">必杀技</td>` at row 0, or `<td colspan="4">必杀技</td>` over 3-col rows)
         // are recognized accurately without inflating phantom columns.
         val estimatedBodyCols = trs.maxOfOrNull { tr ->
-            val cells = tr.select("> th, > td")
+            if (isMobileDuplicateRow(tr, hasDesktopArtwork)) return@maxOfOrNull 0
+            val cells = tr.select("> th, > td").filterNot { shouldSkipMobileDuplicateCell(it, hasDesktopArtwork) }
             if (cells.size >= 2) {
                 cells.sumOf { parseSpan(it.attr("colspan"), default = 1, max = 64) }
             } else 0
@@ -66,38 +84,53 @@ object DataTableParser {
         var expectedCols = estimatedBodyCols
 
         trs.forEachIndexed { idx, tr ->
-            val ths = tr.select("> th")
-            val tds = tr.select("> td")
+            if (isMobileDuplicateRow(tr, hasDesktopArtwork)) {
+                consumeSkippedRowSpanStep(activeRowSpans)
+                return@forEachIndexed
+            }
+
+            val toggleTargetId = extractRowToggleTarget(tr)
+            val (collapsibleGroupId, rowInitiallyCollapsed) = extractRowCollapsibleGroup(tr)
+            val rowHasCustomMeta = toggleTargetId != null || collapsibleGroupId != null
+            val rowMeta = TableRowMeta(
+                toggleTargetId = toggleTargetId,
+                collapsibleGroupId = collapsibleGroupId,
+                initiallyCollapsed = rowInitiallyCollapsed
+            )
+
+            val ths = tr.select("> th").filterNot { shouldSkipMobileDuplicateCell(it, hasDesktopArtwork) }
+            val tds = tr.select("> td").filterNot { shouldSkipMobileDuplicateCell(it, hasDesktopArtwork) }
             when {
-                multiColHeaderIdx > 0 && idx < multiColHeaderIdx -> {
+                !rowHasCustomMeta && multiColHeaderIdx > 0 && idx < multiColHeaderIdx -> {
                     val line = tr.text().trim()
                     if (line.isNotBlank()) {
                         caption = if (caption.isBlank()) line else "$caption · $line"
                     }
                 }
-                multiColHeaderIdx > 0 && idx == multiColHeaderIdx -> {
+                !rowHasCustomMeta && multiColHeaderIdx > 0 && idx == multiColHeaderIdx -> {
                     headers += expandHeaderRow(ths, ctx)
                     expectedCols = maxOf(expectedCols, headers.size)
                 }
-                multiColHeaderIdx <= 0 && idx == 0 && ths.isNotEmpty() && tds.isEmpty() && !hasBannerTitle -> {
+                !rowHasCustomMeta && multiColHeaderIdx <= 0 && idx == 0 && ths.isNotEmpty() && tds.isEmpty() && !hasBannerTitle -> {
                     headers += expandHeaderRow(ths, ctx)
                     expectedCols = maxOf(expectedCols, headers.size)
                 }
-                multiColHeaderIdx <= 0 && idx == 0 && hasBannerTitle -> {
+                !rowHasCustomMeta && multiColHeaderIdx <= 0 && idx == 0 && hasBannerTitle -> {
                     val line = tr.text().trim()
                     if (line.isNotBlank()) {
                         caption = if (caption.isBlank()) line else "$caption · $line"
                     }
                 }
                 else -> {
-                    val rawCells = tr.select("> th, > td")
+                    val rawCells = tr.select("> th, > td").filterNot { shouldSkipMobileDuplicateCell(it, hasDesktopArtwork) }
                     if (rawCells.isEmpty() && activeRowSpans.isEmpty()) return@forEachIndexed
 
-                    // Genuine full-row banner inside tbody (e.g. `<th colspan="6">Extra Stage</th>`
-                    // or `<tr style="text-align:center"><td colspan="3">怪LastWord</td></tr>`)
+                    // Genuine full-row banner inside tbody (e.g. `<th colspan="6">Extra Stage</th>`,
+                    // `<tr style="text-align:center"><td colspan="3">怪LastWord</td></tr>`,
+                    // or `<th colspan="2" class="mw-customtoggle-othervers-1">其他版本</th>`)
                     // ONLY when no active vertical rowspans from above occupy columns in this row!
                     if (rawCells.size == 1 && activeRowSpans.isEmpty()) {
-                        val singleEl = rawCells.first()!!
+                        val singleEl = rawCells.first()
                         val singleColSpan = parseSpan(singleEl.attr("colspan"), default = 1, max = 64)
                         val gridCols = maxOf(expectedCols, estimatedBodyCols)
                         val isRealBanner = gridCols >= 2 &&
@@ -112,6 +145,7 @@ object DataTableParser {
                             ).copy(colSpan = gridCols, alignCenter = centered)
                             if (hasCellContent(bannerCell)) {
                                 rows += listOf(bannerCell)
+                                rowMetas += rowMeta
                             }
                             return@forEachIndexed
                         }
@@ -189,6 +223,7 @@ object DataTableParser {
                     // A row that contains ONLY rowspan>=2 header/label cells and leaves remaining columns empty
                     // collapses visually in HTML browsers so the label starts alongside the next row's content.
                     if (!hadActiveRowSpansBeforeRow &&
+                        !rowHasCustomMeta &&
                         allExplicitAreMultiRowSpan &&
                         expectedCols >= 2 &&
                         colIdx < expectedCols
@@ -207,6 +242,7 @@ object DataTableParser {
                         val denseRow = List(finalWidth) { c -> rowCells[c] ?: TableCell() }
                         if (denseRow.any { hasCellContent(it) }) {
                             rows += denseRow
+                            rowMetas += rowMeta
                         }
                     }
                 }
@@ -214,11 +250,13 @@ object DataTableParser {
         }
 
         if (rows.isEmpty()) return null
+        val hasCustomRowMeta = rowMetas.any { it.toggleTargetId != null || it.collapsibleGroupId != null }
         val dataTable = WikiBlock.DataTable(
             caption = caption,
             headers = headers,
             rows = rows,
-            sortable = table.hasClass("sortable")
+            sortable = table.hasClass("sortable"),
+            rowMetas = if (hasCustomRowMeta) rowMetas else emptyList()
         )
         return if (isCollapsible) {
             val fallbackTitle = headers.firstOrNull()?.spans
@@ -258,6 +296,9 @@ object DataTableParser {
     }
 
     private fun parseTableCell(cellEl: Element, isHeader: Boolean, ctx: TemplateParseContext): TableCell {
+        val tone = extractCellSemanticTone(cellEl)
+            ?: cellEl.parent()?.takeIf { it.tagName().equals("tr", ignoreCase = true) }?.let { extractCellSemanticTone(it) }
+
         // Preserve nested MediaWiki collapsible trees (e.g. `人类村落` -> `出现作品` -> `游戏作品`)
         // as structured WikiBlocks instead of flattening them into a single text paragraph.
         if (cellEl.selectFirst(".mw-collapsible") != null) {
@@ -265,7 +306,8 @@ object DataTableParser {
             if (blocks.isNotEmpty()) {
                 return TableCell(
                     blocks = blocks,
-                    isHeader = isHeader
+                    isHeader = isHeader,
+                    semanticTone = tone
                 )
             }
         }
@@ -278,18 +320,93 @@ object DataTableParser {
             return TableCell(
                 images = images,
                 listItems = items,
-                isHeader = isHeader
+                isHeader = isHeader,
+                semanticTone = tone
             )
         }
 
         val spans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(cellEl.childNodes()))
+        val inlineImageUrls = spans.filterIsInstance<WikiInlineSpan.InlineImage>().map { it.url }.toSet()
+        val dedupedImages = if (inlineImageUrls.isEmpty()) images else images.filterNot { it.thumbnailUrl in inlineImageUrls }
         val inlineAudioBlocks = extractCellAudioTracks(cellEl)
         return TableCell(
-            images = images,
+            images = dedupedImages,
             spans = spans,
             blocks = inlineAudioBlocks,
-            isHeader = isHeader
+            isHeader = isHeader,
+            semanticTone = tone
         )
+    }
+
+    private fun extractRowToggleTarget(tr: Element): String? {
+        customToggleRegex.find(tr.className())?.groupValues?.getOrNull(1)?.let { return it }
+        tr.selectFirst("[class*=mw-customtoggle-]")?.let { el ->
+            customToggleRegex.find(el.className())?.groupValues?.getOrNull(1)?.let { return it }
+        }
+        return null
+    }
+
+    private fun extractRowCollapsibleGroup(tr: Element): Pair<String?, Boolean> {
+        val rawId = tr.id().trim()
+        val groupId = customCollapsibleRegex.find(rawId)?.groupValues?.getOrNull(1)
+            ?: return null to false
+        val initiallyCollapsed = tr.hasClass("mw-collapsed") ||
+            tr.attr("style").replace(" ", "").lowercase().contains("display:none")
+        return groupId to initiallyCollapsed
+    }
+
+    private fun extractCellSemanticTone(el: Element): String? {
+        // Pass 1: Explicit semantic contracts (`data-thb-media`, `.template-cell-yes/-no`, `.template-group-cell`)
+        when (el.attr(TemplateContract.ATTR_MEDIA).trim().lowercase()) {
+            "game", "doc", "document" -> return "danger"
+            "book", "manga", "novel" -> return "success"
+            "music", "cd", "audio" -> return "info"
+            "other" -> return "neutral"
+        }
+        if (el.hasClass(TemplateContract.CLASS_CELL_YES)) return "success"
+        if (el.hasClass(TemplateContract.CLASS_CELL_NO)) return "danger"
+        if (el.hasClass(TemplateContract.CLASS_GROUP_CELL)) return "info"
+
+        // Pass 2: Live THBWiki semantic cell classes (`bg-color-*-30/-10`, `table-yes`/`table-no`)
+        val classes = el.classNames()
+        if ("table-yes" in classes || "table-yes2" in classes || "yes" in classes) return "success"
+        if ("table-no" in classes || "no" in classes) return "danger"
+        for (cls in classes) {
+            val lower = cls.lowercase()
+            when {
+                lower.startsWith("bg-color-danger") -> return "danger"
+                lower.startsWith("bg-color-success") -> return "success"
+                lower.startsWith("bg-color-info") -> return "info"
+                lower.startsWith("bg-color-warning") -> return "warning"
+                lower.startsWith("bg-color-neutral") -> return "neutral"
+            }
+        }
+        return null
+    }
+
+    private fun shouldSkipMobileDuplicateCell(cellEl: Element, hasDesktopArtwork: Boolean): Boolean =
+        cellEl.hasClass(TemplateContract.CLASS_MOBILE_DUPLICATE) ||
+            (hasDesktopArtwork && TemplateContract.isMobileDuplicate(cellEl))
+
+    private fun isMobileDuplicateRow(tr: Element, hasDesktopArtwork: Boolean): Boolean {
+        if (tr.hasClass(TemplateContract.CLASS_MOBILE_DUPLICATE)) return true
+        if (hasDesktopArtwork && TemplateContract.isMobileDuplicate(tr)) return true
+        val directCells = tr.select("> th, > td")
+        return directCells.isNotEmpty() && directCells.all { shouldSkipMobileDuplicateCell(it, hasDesktopArtwork) }
+    }
+
+    private fun consumeSkippedRowSpanStep(activeRowSpans: HashMap<Int, ActiveRowSpan>) {
+        if (activeRowSpans.isEmpty()) return
+        val finishedCols = mutableListOf<Int>()
+        for ((col, active) in activeRowSpans) {
+            if (active.remainingRows != Int.MAX_VALUE) {
+                active.remainingRows -= 1
+                if (active.remainingRows <= 0) {
+                    finishedCols += col
+                }
+            }
+        }
+        finishedCols.forEach { activeRowSpans.remove(it) }
     }
 
     /**
@@ -344,7 +461,7 @@ object DataTableParser {
             .digest(normalized.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         val encoded = URLEncoder.encode(normalized, "UTF-8").replace("+", "%20")
-        return "https://upload.thbwiki.cc/${md5[0]}/${md5.substring(0, 2)}/$encoded"
+        return ThbWikiSiteConfig.uploadFileUrl(md5, encoded)
     }
 
     private fun hasCellContent(cell: TableCell): Boolean =

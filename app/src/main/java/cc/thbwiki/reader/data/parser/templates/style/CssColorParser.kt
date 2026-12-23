@@ -15,7 +15,7 @@ object CssColorParser {
 
     private val styleColorRegex = Regex("""(?:^|;)\s*color\s*:\s*([^;]+)""", RegexOption.IGNORE_CASE)
     private val rgbRegex = Regex(
-        """rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+)?\s*\)""",
+        """rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([\d.]+))?\s*\)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -39,7 +39,14 @@ object CssColorParser {
             .replace("!important", "", ignoreCase = true)
             .trim()
             .lowercase()
-        if (raw.isBlank() || raw == "inherit" || raw == "initial" || raw == "unset" || raw == "currentcolor") {
+        if (
+            raw.isBlank() ||
+            raw == "inherit" ||
+            raw == "initial" ||
+            raw == "unset" ||
+            raw == "currentcolor" ||
+            raw == "transparent"
+        ) {
             return null
         }
 
@@ -51,7 +58,10 @@ object CssColorParser {
                     "#${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}".uppercase()
                 } else null
                 6 -> if (hex.all { it.isHexDigit() }) "#${hex.uppercase()}" else null
-                8 -> if (hex.all { it.isHexDigit() }) "#${hex.substring(0, 6).uppercase()}" else null
+                8 -> if (hex.all { it.isHexDigit() }) {
+                    // Ignore fully transparent hex colors (`#RRGGBB00`) such as CSS gradient-clipped text
+                    if (hex.substring(6, 8) == "00") null else "#${hex.substring(0, 6).uppercase()}"
+                } else null
                 else -> null
             }
         }
@@ -59,6 +69,8 @@ object CssColorParser {
         // 2. rgb() / rgba()
         val rgbMatch = rgbRegex.matchEntire(raw)
         if (rgbMatch != null) {
+            val alpha = rgbMatch.groupValues.getOrNull(4)?.takeIf { it.isNotBlank() }?.toFloatOrNull()
+            if (alpha != null && alpha <= 0.01f) return null
             val r = rgbMatch.groupValues[1].toIntOrNull()?.coerceIn(0, 255) ?: return null
             val g = rgbMatch.groupValues[2].toIntOrNull()?.coerceIn(0, 255) ?: return null
             val b = rgbMatch.groupValues[3].toIntOrNull()?.coerceIn(0, 255) ?: return null

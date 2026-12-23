@@ -180,17 +180,24 @@ object BilingualDslParser {
         for (child in root.children()) {
             val tag = child.tagName().lowercase()
             when {
-                tag in setOf("h2", "h3", "h4") -> {
+                tag in setOf("h1", "h2", "h3", "h4", "h5", "h6") ||
+                    (tag == "div" && child.hasClass("mw-heading") && child.selectFirst("> h1, > h2, > h3, > h4, > h5, > h6") != null) -> {
                     flushPending()
                     if (entries.isNotEmpty()) {
                         out += WikiBlock.BilingualSection(entries.toList())
                         entries.clear()
                     }
-                    val level = tag.substring(1).toIntOrNull() ?: 2
-                    val headline = child.selectFirst(".mw-headline")
-                    val text = (headline ?: child).text().trim()
+                    val headingEl = if (tag == "div") {
+                        child.selectFirst("> h1, > h2, > h3, > h4, > h5, > h6")!!
+                    } else {
+                        child
+                    }
+                    val level = headingEl.tagName().substring(1).toIntOrNull() ?: 2
+                    val headline = headingEl.selectFirst(".mw-headline")
+                    val text = (headline ?: headingEl).text().trim()
+                    val anchor = headline?.id()?.takeIf { it.isNotBlank() } ?: headingEl.id().orEmpty()
                     if (text.isNotBlank()) {
-                        out += WikiBlock.Heading(level = level, text = text, anchor = headline?.id().orEmpty())
+                        out += WikiBlock.Heading(level = level, text = text, anchor = anchor)
                     }
                 }
                 child.hasClass("navbox") -> {

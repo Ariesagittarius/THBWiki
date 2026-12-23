@@ -47,7 +47,7 @@ fun ExpressiveVideoCard(
 ) {
     val primaryLink = video.links.firstOrNull() ?: return
     val isAudioOnlyEmbed = video.thumbnailUrl.isNullOrBlank() &&
-        video.links.all { it.platform == "SoundCloud" || it.platform == "网易云音乐" }
+        video.links.all { it.platform == "SoundCloud" || it.platform == "网易云音乐" || it.platform == "BandLab" }
 
     if (isAudioOnlyEmbed) {
         Surface(

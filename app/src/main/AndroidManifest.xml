@@ -32,8 +32,8 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="thwiki.cc" />
-                <data android:scheme="http" android:host="thwiki.cc" />
+                <data android:scheme="https" android:host="${wikiPrimaryHost}" />
+                <data android:scheme="http" android:host="${wikiPrimaryHost}" />
                 <data android:scheme="https" android:host="www.thwiki.cc" />
                 <data android:scheme="http" android:host="www.thwiki.cc" />
             </intent-filter>

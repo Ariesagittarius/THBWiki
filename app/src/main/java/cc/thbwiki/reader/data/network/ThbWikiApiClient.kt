@@ -11,12 +11,17 @@ import cc.thbwiki.reader.data.model.WikiPageSummary
 import cc.thbwiki.reader.data.model.WikiSection
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -30,22 +35,28 @@ import okhttp3.Request
 import org.jsoup.parser.Parser
 import java.io.IOException
 
+class MediaWikiApiException(
+    val code: String,
+    val info: String
+) : IOException("MediaWiki API [$code]: $info")
+
 class ThbWikiApiClient(
     private val okHttpClient: OkHttpClient,
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true }
 ) {
     companion object {
-        const val API_BASE = "https://thwiki.cc/api.php"
-        const val SITE_BASE = "https://thwiki.cc"
-        const val USER_AGENT = "THBWikiNativeAndroid/1.2.0 (Personal Pure-Native Reader)"
+        val API_BASE: String get() = ThbWikiSiteConfig.API_BASE
+        val SITE_BASE: String get() = ThbWikiSiteConfig.SITE_BASE
+        val USER_AGENT: String get() = ThbWikiSiteConfig.USER_AGENT
     }
 
-    data class ParseBootstrapResponse(
+    data class FullPageParseResponse(
         val pageId: Int,
+        val revId: Long,
         val title: String,
         val displayTitle: String,
         val sections: List<WikiSection>,
-        val leadHtml: String,
+        val html: String,
         val categories: List<String>,
         val redirectFragment: String? = null
     )
@@ -59,6 +70,7 @@ class ThbWikiApiClient(
         val request = Request.Builder()
             .url(urlBuilder.build())
             .header("User-Agent", USER_AGENT)
+            .header("Referer", ThbWikiSiteConfig.REFERER)
             .header("Accept", "application/json")
             .build()
 
@@ -77,12 +89,13 @@ class ThbWikiApiClient(
      * Disambiguation pages where the entry list is injected outside `.mw-parser-output`).
      */
     suspend fun fetchRenderedPageHtml(title: String): String = withContext(Dispatchers.IO) {
-        val url = "$SITE_BASE/index.php".toHttpUrl().newBuilder()
+        val url = ThbWikiSiteConfig.INDEX_URL.toHttpUrl().newBuilder()
             .addQueryParameter("title", title)
             .build()
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", USER_AGENT)
+            .header("Referer", ThbWikiSiteConfig.REFERER)
             .header("Accept", "text/html,application/xhtml+xml")
             .build()
         okHttpClient.newCall(request).execute().use { response ->
@@ -130,12 +143,13 @@ class ThbWikiApiClient(
             val rawDesc = obj["pagedesc"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val desc = cleanPageDescription(unescapeHtml(rawDesc))
             val thumb = obj["thumbnail"]?.jsonObject?.get("source")?.jsonPrimitive?.contentOrNull
+                ?.let { ThbWikiSiteConfig.resolveSiteUrl(it) ?: it }
             val orig = obj["original"]?.jsonObject?.get("source")?.jsonPrimitive?.contentOrNull
+                ?.let { ThbWikiSiteConfig.resolveSiteUrl(it) ?: it }
             val iiUrl = obj["imageinfo"]?.jsonArray?.firstOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
+                ?.let { ThbWikiSiteConfig.resolveSiteUrl(it) ?: it }
             val shortPath = obj["shorturl"]?.jsonPrimitive?.contentOrNull
-            val fullShortUrl = shortPath?.let {
-                if (it.startsWith("http")) it else "$SITE_BASE$it"
-            }
+            val fullShortUrl = shortPath?.let { ThbWikiSiteConfig.resolveSiteUrl(it) }
             val cats = obj["categories"]?.jsonArray?.mapNotNull {
                 it.jsonObject["title"]?.jsonPrimitive?.contentOrNull
                     ?.removePrefix("分类:")
@@ -159,70 +173,72 @@ class ThbWikiApiClient(
     }
 
     /**
-     * MediaWiki action=parse quirk: passing `section=0` alongside `prop=sections` returns
-     * an EMPTY sections list because it only lists subsections inside section 0.
-     * Therefore we concurrently fetch:
-     *   1) Full page metadata & section tree (`prop=sections|displaytitle|categories`, NO `section`)
-     *   2) Section 0 lead HTML (`section=0&prop=text`)
+     * Fetches the complete parsed page in a single `action=parse` request (without `section`),
+     * returning full rendered `.mw-parser-output` HTML alongside the section tree, displaytitle,
+     * visible categories, revision ID, and any redirect fragment.
      */
-    suspend fun fetchParseBootstrap(title: String): ParseBootstrapResponse = coroutineScope {
-        val metaDef = async {
-            getJson(
-                mapOf(
-                    "action" to "parse",
-                    "page" to title,
-                    "prop" to "sections|displaytitle|categories",
-                    "redirects" to "1"
-                )
+    suspend fun fetchFullPageParse(title: String): FullPageParseResponse {
+        val root = getJson(
+            mapOf(
+                "action" to "parse",
+                "page" to title,
+                "prop" to "text|sections|displaytitle|categories|revid",
+                "disablelimitreport" to "1",
+                "disableeditsection" to "1",
+                "disabletoc" to "1",
+                "redirects" to "1"
             )
-        }
-        val leadDef = async {
-            runCatching {
-                getJson(
-                    mapOf(
-                        "action" to "parse",
-                        "page" to title,
-                        "section" to "0",
-                        "prop" to "text",
-                        "disablelimitreport" to "1",
-                        "disableeditsection" to "1",
-                        "disabletoc" to "1",
-                        "redirects" to "1"
-                    )
-                )
-            }.getOrNull()
-        }
-
-        val metaRoot = metaDef.await()
-        val error = metaRoot["error"]?.jsonObject
+        )
+        val error = root["error"]?.jsonObject
         if (error != null) {
-            throw IOException(error["info"]?.jsonPrimitive?.contentOrNull ?: "无法加载该词条")
+            val code = error["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val info = error["info"]?.jsonPrimitive?.contentOrNull ?: "无法加载该词条"
+            if (code.startsWith("internal_api_error", ignoreCase = true)) {
+                val recovered = runCatching {
+                    fetchFullPageParseSectionFallback(title = title, apiErrorCode = code, apiErrorInfo = info)
+                }.getOrNull()
+                if (recovered != null) return recovered
+            }
+            throw MediaWikiApiException(code = code.ifBlank { "api_error" }, info = info)
         }
-        val parse = metaRoot["parse"]?.jsonObject ?: throw IOException("解析数据为空")
+        val parse = root["parse"]?.jsonObject ?: throw IOException("解析数据为空")
         val pageId = parse["pageid"]?.jsonPrimitive?.intOrNull ?: 0
+        val revId = parse["revid"]?.jsonPrimitive?.longOrNull ?: 0L
         val resolvedTitle = parse["title"]?.jsonPrimitive?.contentOrNull ?: title
         val rawDisplay = parse["displaytitle"]?.jsonPrimitive?.contentOrNull ?: resolvedTitle
         val cleanDisplay = unescapeHtml(rawDisplay.replace(Regex("<[^>]+>"), "")).ifBlank { resolvedTitle }
 
-        val sections = parse["sections"]?.jsonArray?.mapNotNull { secElem ->
+        val usedIndices = HashSet<String>()
+        val sections = parse["sections"]?.jsonArray?.mapIndexedNotNull { secPos, secElem ->
             val s = secElem.jsonObject
-            val idx = s["index"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            val rawIdx = s["index"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val idx = if (rawIdx.isNotBlank() && usedIndices.add(rawIdx)) {
+                rawIdx
+            } else {
+                var fallback = "sec_${secPos + 1}"
+                while (!usedIndices.add(fallback)) {
+                    fallback += "_dup"
+                }
+                fallback
+            }
             val line = s["line"]?.jsonPrimitive?.contentOrNull
                 ?.replace(Regex("<[^>]+>"), "")
                 ?.let { unescapeHtml(it) }
                 ?.trim()
-                ?: return@mapNotNull null
-            val level = s["toclevel"]?.jsonPrimitive?.intOrNull
-                ?: s["level"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+                ?: return@mapIndexedNotNull null
+            val htmlLevel = s["level"]?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+            val tocLevel = s["toclevel"]?.jsonPrimitive?.intOrNull
+                ?: htmlLevel
                 ?: 1
             val number = s["number"]?.jsonPrimitive?.contentOrNull.orEmpty()
             val anchor = s["anchor"]?.jsonPrimitive?.contentOrNull.orEmpty()
             WikiSection(
                 index = idx,
-                level = level,
+                level = tocLevel,
                 title = line,
                 number = number,
-                anchor = anchor
+                anchor = anchor,
+                htmlLevel = htmlLevel ?: (tocLevel + 1)
             )
         }.orEmpty()
 
@@ -237,50 +253,269 @@ class ThbWikiApiClient(
             ?.get("tofragment")?.jsonPrimitive?.contentOrNull
             ?.takeIf { it.isNotBlank() }
 
-        val leadHtml = leadDef.await()?.get("parse")?.jsonObject
-            ?.get("text")?.jsonPrimitive?.contentOrNull
-            .orEmpty()
+        val html = parse["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
 
-        ParseBootstrapResponse(
+        return FullPageParseResponse(
             pageId = pageId,
+            revId = revId,
             title = resolvedTitle,
             displayTitle = cleanDisplay,
             sections = sections,
-            leadHtml = leadHtml,
+            html = html,
             categories = categories,
             redirectFragment = redirectFragment
         )
     }
 
-    suspend fun fetchSectionHtml(title: String, sectionIndex: String): String {
-        val params = mutableMapOf(
-            "action" to "parse",
-            "page" to title,
-            "prop" to "text",
-            "disablelimitreport" to "1",
-            "disableeditsection" to "1",
-            "disabletoc" to "1",
-            "redirects" to "1"
+    private data class WikitextHeadingEntry(
+        val sectionIndex: Int,
+        val htmlLevel: Int,
+        val title: String
+    )
+
+    /**
+     * Graceful degradation when MediaWiki full-page `action=parse` fails with `internal_api_error_*`
+     * (e.g. MediaWiki 1.47.0 + SemanticResultFormats 6.0.2 crashing on `srf-jqplot` pages).
+     *
+     * Fetches raw wikitext + metadata once, maps MediaWiki 1-based section numbers, parses each
+     * top-level section (drilling down to direct subsections if a top-level section crashes)
+     * with bounded concurrency, and substitutes only the failing subsection with a clean notice.
+     */
+    private suspend fun fetchFullPageParseSectionFallback(
+        title: String,
+        apiErrorCode: String,
+        apiErrorInfo: String
+    ): FullPageParseResponse? = coroutineScope {
+        val metaRoot = getJson(
+            mapOf(
+                "action" to "query",
+                "titles" to title,
+                "prop" to "revisions|info|categories",
+                "rvprop" to "content",
+                "rvslots" to "main",
+                "cllimit" to "20",
+                "clshow" to "!hidden",
+                "redirects" to "1",
+                "converttitles" to "1"
+            )
         )
-        if (sectionIndex.isNotBlank()) {
-            params["section"] = sectionIndex
+        val queryObj = metaRoot["query"]?.jsonObject ?: return@coroutineScope null
+        val pageObj = queryObj["pages"]?.jsonArray?.firstOrNull()?.jsonObject ?: return@coroutineScope null
+        if (pageObj["missing"]?.jsonPrimitive?.contentOrNull == "true") return@coroutineScope null
+
+        val pageId = pageObj["pageid"]?.jsonPrimitive?.intOrNull ?: 0
+        val revId = pageObj["lastrevid"]?.jsonPrimitive?.longOrNull ?: 0L
+        val resolvedTitle = pageObj["title"]?.jsonPrimitive?.contentOrNull?.ifBlank { title } ?: title
+        val categories = pageObj["categories"]?.jsonArray?.mapNotNull {
+            it.jsonObject["title"]?.jsonPrimitive?.contentOrNull
+                ?.removePrefix("分类:")
+                ?.removePrefix("Category:")
+        }.orEmpty()
+        val redirectFragment = queryObj["redirects"]?.jsonArray
+            ?.lastOrNull()?.jsonObject
+            ?.get("tofragment")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+
+        val rawWikitext = pageObj["revisions"]?.jsonArray
+            ?.firstOrNull()?.jsonObject
+            ?.get("slots")?.jsonObject
+            ?.get("main")?.jsonObject
+            ?.get("content")?.jsonPrimitive?.contentOrNull
+            .orEmpty()
+
+        val headings = extractWikitextHeadings(rawWikitext)
+        val minLevel = headings.minOfOrNull { it.htmlLevel } ?: 2
+
+        val levelCounters = IntArray(7)
+        val wikiSections = headings.map { h ->
+            val depth = (h.htmlLevel - minLevel).coerceIn(0, 5)
+            levelCounters[depth]++
+            for (d in (depth + 1)..6) levelCounters[d] = 0
+            val number = (0..depth).joinToString(".") { d -> levelCounters[d].coerceAtLeast(1).toString() }
+            WikiSection(
+                index = h.sectionIndex.toString(),
+                level = depth + 1,
+                title = h.title,
+                number = number,
+                anchor = h.title,
+                htmlLevel = h.htmlLevel
+            )
         }
-        val root = getJson(params)
+
+        val semaphore = Semaphore(4)
+        suspend fun fetchSectionHtml(secIndex: Int): Result<String> = semaphore.withPermit {
+            runCatching {
+                val secRoot = getJson(
+                    mapOf(
+                        "action" to "parse",
+                        "page" to resolvedTitle,
+                        "section" to secIndex.toString(),
+                        "prop" to "text",
+                        "disablelimitreport" to "1",
+                        "disableeditsection" to "1",
+                        "disabletoc" to "1",
+                        "redirects" to "1"
+                    )
+                )
+                val secErr = secRoot["error"]?.jsonObject
+                if (secErr != null) {
+                    throw MediaWikiApiException(
+                        code = secErr["code"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                        info = secErr["info"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    )
+                }
+                val rawHtml = secRoot["parse"]?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+                unwrapParserOutputInnerHtml(rawHtml)
+            }
+        }
+
+        data class TopSectionRange(
+            val parent: WikitextHeadingEntry,
+            val directChildren: List<WikitextHeadingEntry>
+        )
+
+        val topIndices = headings.mapIndexedNotNull { idx, h -> if (h.htmlLevel <= minLevel) idx else null }
+        val topRanges = topIndices.mapIndexed { rangePos, startIdx ->
+            val endExclusive = if (rangePos + 1 < topIndices.size) topIndices[rangePos + 1] else headings.size
+            val parent = headings[startIdx]
+            val subEntries = headings.subList(startIdx + 1, endExclusive)
+            val childLevel = subEntries.minOfOrNull { it.htmlLevel }
+            val directChildren = if (childLevel != null) {
+                subEntries.filter { it.htmlLevel == childLevel }
+            } else emptyList()
+            TopSectionRange(parent = parent, directChildren = directChildren)
+        }
+
+        val leadDeferred = async { fetchSectionHtml(0) }
+        val sectionDeferreds = topRanges.map { range ->
+            async {
+                val fullSec = fetchSectionHtml(range.parent.sectionIndex)
+                if (fullSec.isSuccess) {
+                    fullSec.getOrThrow()
+                } else if (range.directChildren.isNotEmpty()) {
+                    val childResults = range.directChildren.map { child ->
+                        async { child to fetchSectionHtml(child.sectionIndex) }
+                    }.awaitAll()
+                    buildString {
+                        append(buildHeadingHtml(range.parent.htmlLevel, range.parent.title))
+                        for ((child, res) in childResults) {
+                            if (res.isSuccess) {
+                                append(res.getOrThrow())
+                            } else {
+                                append(buildHeadingHtml(child.htmlLevel, child.title))
+                                append(buildDegradedSectionNoticeHtml(child.title, apiErrorCode))
+                            }
+                        }
+                    }
+                } else {
+                    buildString {
+                        append(buildHeadingHtml(range.parent.htmlLevel, range.parent.title))
+                        append(buildDegradedSectionNoticeHtml(range.parent.title, apiErrorCode))
+                    }
+                }
+            }
+        }
+
+        val leadHtml = leadDeferred.await().getOrDefault("")
+        val sectionHtmls = sectionDeferreds.awaitAll()
+        val combinedBody = buildString {
+            append("<div class=\"mw-parser-output\">")
+            append(leadHtml)
+            sectionHtmls.forEach { append(it) }
+            append("</div>")
+        }
+
+        if (leadHtml.isBlank() && sectionHtmls.all { it.contains("thb-degraded-section") }) {
+            return@coroutineScope null
+        }
+
+        FullPageParseResponse(
+            pageId = pageId,
+            revId = revId,
+            title = resolvedTitle,
+            displayTitle = resolvedTitle,
+            sections = wikiSections,
+            html = combinedBody,
+            categories = categories,
+            redirectFragment = redirectFragment
+        )
+    }
+
+    private fun extractWikitextHeadings(wikitext: String): List<WikitextHeadingEntry> {
+        if (wikitext.isBlank()) return emptyList()
+        val stripped = wikitext
+            .replace(Regex("<!--([\\s\\S]*?)-->"), "")
+            .replace(Regex("<nowiki>[\\s\\S]*?</nowiki>", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("<pre\\b[^>]*>[\\s\\S]*?</pre>", RegexOption.IGNORE_CASE), "")
+        val headingRegex = Regex("""^(={2,6})\s*(.+?)\s*\1\s*$""", RegexOption.MULTILINE)
+        var secIdx = 0
+        return headingRegex.findAll(stripped).mapNotNull { match ->
+            val level = match.groupValues[1].length
+            val rawTitle = match.groupValues[2]
+                .replace(Regex("""\[\[(?:[^|\]]*\|)?([^\]]+)\]\]"""), "$1")
+                .replace(Regex("<[^>]+>"), "")
+                .trim()
+            if (rawTitle.isBlank()) return@mapNotNull null
+            secIdx++
+            WikitextHeadingEntry(sectionIndex = secIdx, htmlLevel = level, title = rawTitle)
+        }.toList()
+    }
+
+    private fun unwrapParserOutputInnerHtml(html: String): String {
+        if (html.isBlank()) return ""
+        val doc = org.jsoup.Jsoup.parseBodyFragment(html)
+        return doc.selectFirst(".mw-parser-output")?.html() ?: doc.body().html()
+    }
+
+    private fun escapeHtmlAttr(text: String): String = text
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+
+    private fun buildHeadingHtml(level: Int, title: String): String {
+        val clamped = level.coerceIn(2, 6)
+        val escaped = escapeHtmlAttr(title)
+        return "<div class=\"mw-heading mw-heading$clamped\"><h$clamped id=\"$escaped\"><span class=\"mw-headline\">$escaped</span></h$clamped></div>"
+    }
+
+    private fun buildDegradedSectionNoticeHtml(sectionTitle: String, errorCode: String): String {
+        val escapedTitle = escapeHtmlAttr(sectionTitle)
+        val escapedCode = escapeHtmlAttr(errorCode.ifBlank { "internal_api_error" })
+        return "<div class=\"mbox thb-degraded-section\"><b>部分内容降级提示</b>：章节「$escapedTitle」因服务端扩展在 ${escapeHtmlAttr(ThbWikiSiteConfig.PRIMARY_HOST)} 当前环境下抛出内部异常（$escapedCode）暂无法渲染，其余章节已正常加载。</div>"
+    }
+
+    /**
+     * Fetches full-page parsed HTML without section splitting (used e.g. for 首页 portal parsing).
+     */
+    suspend fun fetchPageHtml(title: String): String {
+        val root = getJson(
+            mapOf(
+                "action" to "parse",
+                "page" to title,
+                "prop" to "text",
+                "disablelimitreport" to "1",
+                "disableeditsection" to "1",
+                "disabletoc" to "1",
+                "redirects" to "1"
+            )
+        )
         val parse = root["parse"]?.jsonObject ?: return ""
         return parse["text"]?.jsonPrimitive?.contentOrNull.orEmpty()
     }
 
-    suspend fun fetchSectionHeadHtml(title: String, sectionIndex: String): String {
-        val params = mutableMapOf(
-            "action" to "parse",
-            "page" to title,
-            "prop" to "headhtml",
-            "redirects" to "1"
+    /**
+     * Fetches full-page `headhtml` (only invoked lazily when parsed page HTML contains `srf-jqplot`).
+     */
+    suspend fun fetchPageHeadHtml(title: String): String {
+        val root = getJson(
+            mapOf(
+                "action" to "parse",
+                "page" to title,
+                "prop" to "headhtml",
+                "redirects" to "1"
+            )
         )
-        if (sectionIndex.isNotBlank()) {
-            params["section"] = sectionIndex
-        }
-        val root = getJson(params)
         val parse = root["parse"]?.jsonObject ?: return ""
         return parse["headhtml"]?.jsonPrimitive?.contentOrNull.orEmpty()
     }
@@ -424,15 +659,68 @@ class ThbWikiApiClient(
         return resolvedTitle to content
     }
 
-    suspend fun fetchSmwProperties(title: String): List<SmwProperty> {
-        return runCatching {
-            val root = getJson(
+    /**
+     * Fetches SMW semantic properties for [title].
+     * Prefers `action=smwbrowse&browse=subject` (required on SMW 7.x / MW 1.47 where
+     * `action=browsebysubject` was removed, and also supported on SMW 4.x / `thwiki.cc`),
+     * falling back to `action=browsebysubject` if needed.
+     */
+    private suspend fun fetchSubjectSmwDataArray(title: String): JsonArray? {
+        val cleanTitle = title.trim().substringBefore("#")
+        if (cleanTitle.isBlank()) return null
+
+        val (subjectName, nsId) = splitSubjectNamespace(cleanTitle)
+        val smwBrowseRoot = runCatching {
+            val paramsJson = buildJsonObject {
+                put("subject", JsonPrimitive(subjectName))
+                put("ns", JsonPrimitive(nsId))
+            }.toString()
+            getJson(
                 mapOf(
-                    "action" to "browsebysubject",
-                    "subject" to title
+                    "action" to "smwbrowse",
+                    "browse" to "subject",
+                    "params" to paramsJson
                 )
             )
-            val dataArr = root["query"]?.jsonObject?.get("data")?.jsonArray ?: return@runCatching emptyList()
+        }.getOrNull()
+
+        val browseData = smwBrowseRoot?.get("query")?.jsonObject?.get("data")?.jsonArray
+        if (browseData != null) return browseData
+
+        val legacyRoot = runCatching {
+            getJson(
+                mapOf(
+                    "action" to "browsebysubject",
+                    "subject" to cleanTitle
+                )
+            )
+        }.getOrNull()
+        return legacyRoot?.get("query")?.jsonObject?.get("data")?.jsonArray
+    }
+
+    private fun splitSubjectNamespace(title: String): Pair<String, Int> {
+        val prefixMap = listOf(
+            "文件:" to 6,
+            "File:" to 6,
+            "分类:" to 14,
+            "Category:" to 14,
+            "属性:" to 102,
+            "Property:" to 102,
+            "附带文档:" to 506,
+            "游戏对话:" to 508,
+            "歌词:" to 512
+        )
+        for ((prefix, ns) in prefixMap) {
+            if (title.startsWith(prefix, ignoreCase = true)) {
+                return title.substring(prefix.length).trim() to ns
+            }
+        }
+        return title to 0
+    }
+
+    suspend fun fetchSmwProperties(title: String): List<SmwProperty> {
+        return runCatching {
+            val dataArr = fetchSubjectSmwDataArray(title) ?: return@runCatching emptyList()
             dataArr.mapNotNull { elem ->
                 val obj = elem.jsonObject
                 val propName = obj["property"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -767,13 +1055,7 @@ class ThbWikiApiClient(
     ): List<cc.thbwiki.reader.data.model.SubjectSemanticProperty> {
         val cleanSubject = subject.trim().substringBefore("#")
         if (cleanSubject.isBlank()) return emptyList()
-        val root = getJson(
-            mapOf(
-                "action" to "browsebysubject",
-                "subject" to cleanSubject
-            )
-        )
-        val dataArr = root["query"]?.jsonObject?.get("data")?.jsonArray ?: return emptyList()
+        val dataArr = fetchSubjectSmwDataArray(cleanSubject) ?: return emptyList()
         val ignoredProps = setOf(
             "搜索键", "有无子对象", "处理时间", "封面图片", "重定向标题",
             "属性分隔符", "属性定义", "序号"

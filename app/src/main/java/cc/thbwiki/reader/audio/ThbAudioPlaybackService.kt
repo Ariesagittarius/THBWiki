@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import cc.thbwiki.reader.BuildConfig
 import cc.thbwiki.reader.MainActivity
 import cc.thbwiki.reader.R
 import cc.thbwiki.reader.ui.components.InlineAudioController
@@ -199,11 +200,11 @@ class ThbAudioPlaybackService : Service() {
         private const val CHANNEL_ID = "thbwiki_audio_playback"
         private const val NOTIFICATION_ID = 1042
 
-        const val ACTION_SYNC = "cc.thbwiki.reader.audio.SYNC"
-        const val ACTION_PLAY_PAUSE = "cc.thbwiki.reader.audio.PLAY_PAUSE"
-        const val ACTION_PREV = "cc.thbwiki.reader.audio.PREV"
-        const val ACTION_NEXT = "cc.thbwiki.reader.audio.NEXT"
-        const val ACTION_STOP = "cc.thbwiki.reader.audio.STOP"
+        const val ACTION_SYNC = "${BuildConfig.APPLICATION_ID}.audio.SYNC"
+        const val ACTION_PLAY_PAUSE = "${BuildConfig.APPLICATION_ID}.audio.PLAY_PAUSE"
+        const val ACTION_PREV = "${BuildConfig.APPLICATION_ID}.audio.PREV"
+        const val ACTION_NEXT = "${BuildConfig.APPLICATION_ID}.audio.NEXT"
+        const val ACTION_STOP = "${BuildConfig.APPLICATION_ID}.audio.STOP"
 
         fun sync(context: Context, isPlayingOrBuffering: Boolean) {
             val intent = Intent(context, ThbAudioPlaybackService::class.java).setAction(ACTION_SYNC)

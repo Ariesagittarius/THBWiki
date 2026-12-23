@@ -2,6 +2,7 @@ package cc.thbwiki.reader.data.parser.templates.collapsible
 
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
+import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -20,9 +21,12 @@ object CollapsibleParser {
     fun parse(el: Element, ctx: TemplateParseContext): WikiBlock.Collapsible? {
         val collapsed = el.hasClass("mw-collapsed")
         val contentEl = el.selectFirst("> .mw-collapsible-content")
+        val explicitTitleEl = el.selectFirst("> .${TemplateContract.CLASS_COLLAPSIBLE_TITLE}, > [${TemplateContract.ATTR_SLOT}=\"title\"]")
 
         val headerNodes = mutableListOf<Node>()
-        if (contentEl != null) {
+        if (explicitTitleEl != null) {
+            headerNodes += explicitTitleEl.childNodes()
+        } else if (contentEl != null) {
             for (node in el.childNodes()) {
                 if (node === contentEl) break
                 if (node is Element && node.hasClass("mw-collapsible-toggle")) continue
@@ -93,8 +97,15 @@ object CollapsibleParser {
         val trs = table.select("> thead > tr, > tbody > tr, > tfoot > tr, > tr")
         if (trs.size < 2) return null
         val collapsed = table.hasClass("mw-collapsed")
-        val headerRow = trs.first()!!
-        val headerCells = headerRow.select("> th, > td")
+        val headerRow = trs.firstOrNull() ?: return null
+        // If row 0 itself is a MediaWiki custom row toggle (`mw-customtoggle-*`), let DataTableParser
+        // handle the table directly so row-level folding stays interactive without losing row 0.
+        val firstRowIsCustomToggle = headerRow.className().contains("mw-customtoggle-") ||
+            headerRow.selectFirst("[class*=mw-customtoggle-]") != null
+        if (firstRowIsCustomToggle && !collapsed) return null
+
+        val explicitTitleCell = table.selectFirst(".${TemplateContract.CLASS_HIDE_TITLE}, .${TemplateContract.CLASS_COLLAPSIBLE_TITLE}")
+        val headerCells = if (explicitTitleCell != null) listOf(explicitTitleCell) else headerRow.select("> th, > td")
         val titleNodes = headerCells.flatMap { it.childNodes() }
         val rawTitleSpans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(titleNodes))
         val plainTitle = buildString {
@@ -115,7 +126,11 @@ object CollapsibleParser {
         val hasRichTitle = rawTitleSpans.any { it is WikiInlineSpan.Link || it is WikiInlineSpan.Ruby }
 
         val bodyRows = trs.drop(1)
-        val isSingleColumnHideBox = bodyRows.all { it.select("> th, > td").size == 1 }
+        val hasCustomRowToggle = table.selectFirst("tr[id^=mw-customcollapsible-], [class*=mw-customtoggle-]") != null
+        val isExplicitHideBox = table.hasClass(TemplateContract.CLASS_HIDE) ||
+            table.selectFirst(".${TemplateContract.CLASS_HIDE_CONTENT}") != null
+        val isSingleColumnHideBox = !hasCustomRowToggle &&
+            (isExplicitHideBox || bodyRows.all { it.select("> th, > td").size == 1 })
         val blocks = if (isSingleColumnHideBox) {
             bodyRows.flatMap { tr ->
                 val cell = tr.selectFirst("> td, > th") ?: return@flatMap emptyList()

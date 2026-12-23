@@ -55,16 +55,19 @@ fun WikiNoticeBannerCard(
     modifier: Modifier = Modifier
 ) {
     val containerColor = when (callout.tone) {
+        "danger" -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
         "ai", "warning" -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.58f)
         "construction" -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
         else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.50f)
     }
     val accentColor = when (callout.tone) {
+        "danger" -> MaterialTheme.colorScheme.error
         "ai", "warning" -> MaterialTheme.colorScheme.tertiary
         "construction" -> MaterialTheme.colorScheme.primary
         else -> MaterialTheme.colorScheme.secondary
     }
     val iconVector = when (callout.tone) {
+        "danger" -> Icons.Rounded.WarningAmber
         "music" -> Icons.Rounded.MusicNote
         "game" -> Icons.Rounded.SportsEsports
         "book" -> Icons.Rounded.AutoStories

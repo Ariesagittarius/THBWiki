@@ -18,6 +18,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -39,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.TableCell
+import cc.thbwiki.reader.data.model.TableRowMeta
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.ui.components.NestedListView
@@ -156,16 +159,41 @@ fun DataTableEditorialBlock(
             columnWidths.fold(16.dp) { acc, w -> acc + w }
         }
 
-        val canSort = table.headers.isNotEmpty() && table.rows.size >= 2
+        val hasCustomRowFolding = remember(table) {
+            table.rowMetas.any { it.toggleTargetId != null || it.collapsibleGroupId != null }
+        }
+        val groupRowCounts = remember(table) {
+            table.rowMetas.mapNotNull { it.collapsibleGroupId }.groupingBy { it }.eachCount()
+        }
+        var expandedGroups by remember(table) {
+            mutableStateOf(
+                table.rowMetas
+                    .filter { it.collapsibleGroupId != null && !it.initiallyCollapsed }
+                    .mapNotNull { it.collapsibleGroupId }
+                    .toSet()
+            )
+        }
+
+        val canSort = table.headers.isNotEmpty() && table.rows.size >= 2 && !hasCustomRowFolding
         var sortCol by remember(table) { mutableIntStateOf(-1) }
         var sortAsc by remember(table) { mutableStateOf(true) }
         val isSorted = sortCol >= 0
 
-        val displayRows = remember(table, sortCol, sortAsc) {
-            val base = table.rows.take(400)
-            if (sortCol < 0) return@remember base
+        val displayRows = remember(table, sortCol, sortAsc, expandedGroups) {
+            val indexed = table.rows.take(400).mapIndexed { idx, row ->
+                row to table.rowMetas.getOrNull(idx)
+            }
+            val visible = if (hasCustomRowFolding) {
+                indexed.filter { (_, meta) ->
+                    val gid = meta?.collapsibleGroupId
+                    gid == null || gid in expandedGroups
+                }
+            } else {
+                indexed
+            }
+            if (sortCol < 0) return@remember visible
             val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
-            base.sortedWith { r1, r2 ->
+            visible.sortedWith { (r1, _), (r2, _) ->
                 val s1 = r1.getOrNull(sortCol)?.let { extractCellPlainText(it) }.orEmpty()
                 val s2 = r2.getOrNull(sortCol)?.let { extractCellPlainText(it) }.orEmpty()
                 if (s1.isBlank() && s2.isBlank()) return@sortedWith 0
@@ -266,8 +294,9 @@ fun DataTableEditorialBlock(
                     }
                 }
                 var logicalGroupIdx = -1
-                displayRows.forEachIndexed { rIdx, row ->
+                displayRows.forEachIndexed { rIdx, (row, rowMeta) ->
                     val isBannerRow = row.size == 1 && colCount >= 2
+                    val toggleGroupId = rowMeta?.toggleTargetId
                     val isRowSpanGroupContinuation = !isSorted && !isBannerRow &&
                         row.firstOrNull()?.isRowSpanContinuation == true
                     if (!isRowSpanGroupContinuation) {
@@ -281,17 +310,88 @@ fun DataTableEditorialBlock(
                             thickness = 0.5.dp
                         )
                     }
-                    if (isBannerRow) {
+                    if (toggleGroupId != null) {
+                        val isGroupExpanded = toggleGroupId in expandedGroups
+                        val childCount = groupRowCounts[toggleGroupId] ?: 0
+                        val toggleCell = row.firstOrNull { !it.isColSpanContinuation } ?: TableCell(isHeader = true)
+                        Row(
+                            modifier = Modifier
+                                .width(totalTableWidth)
+                                .background(
+                                    if (isGroupExpanded) {
+                                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.52f)
+                                    } else {
+                                        MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.34f)
+                                    }
+                                )
+                                .clickable {
+                                    expandedGroups = if (isGroupExpanded) {
+                                        expandedGroups - toggleGroupId
+                                    } else {
+                                        expandedGroups + toggleGroupId
+                                    }
+                                }
+                                .padding(vertical = 9.dp, horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                TableCellView(
+                                    cell = toggleCell,
+                                    isHeaderRow = true,
+                                    fontScale = fontScale,
+                                    revealedHeimuIds = revealedHeimuIds,
+                                    onToggleHeimu = onToggleHeimu,
+                                    onWikiLinkClick = onWikiLinkClick,
+                                    onRedLinkClick = onRedLinkClick,
+                                    onExternalLinkClick = onExternalLinkClick,
+                                    onFootnoteClick = onFootnoteClick,
+                                    onImageClick = onImageClick
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Text(
+                                        text = when {
+                                            isGroupExpanded -> "收起"
+                                            childCount > 0 -> "展开 ($childCount)"
+                                            else -> "展开"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Icon(
+                                        imageVector = if (isGroupExpanded) {
+                                            Icons.Rounded.KeyboardArrowUp
+                                        } else {
+                                            Icons.Rounded.KeyboardArrowDown
+                                        },
+                                        contentDescription = if (isGroupExpanded) "收起" else "展开",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else if (isBannerRow) {
                         val bannerCell = row.first()
+                        val bannerToneBg = resolveCellSemanticToneBackground(bannerCell.semanticTone)
                         Box(
                             modifier = Modifier
                                 .width(totalTableWidth)
-                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.36f))
+                                .background(bannerToneBg ?: MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.36f))
                                 .padding(vertical = 9.dp, horizontal = 14.dp),
                             contentAlignment = if (bannerCell.alignCenter) Alignment.Center else Alignment.CenterStart
                         ) {
                             TableCellView(
-                                cell = bannerCell,
+                                cell = bannerCell.copy(semanticTone = null),
                                 isHeaderRow = true,
                                 fontScale = fontScale,
                                 revealedHeimuIds = revealedHeimuIds,
@@ -375,8 +475,17 @@ private fun TableCellView(
     onImageClick: (GalleryImage) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val toneBackground = resolveCellSemanticToneBackground(cell.semanticTone)
+    val cellModifier = if (toneBackground != null) {
+        modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(toneBackground)
+            .padding(horizontal = 7.dp, vertical = 5.dp)
+    } else {
+        modifier
+    }
     Column(
-        modifier = modifier,
+        modifier = cellModifier,
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (cell.images.isNotEmpty()) {
@@ -479,6 +588,20 @@ private fun TableCellView(
     }
 }
 
+@Composable
+private fun resolveCellSemanticToneBackground(tone: String?): Color? {
+    if (tone.isNullOrBlank()) return null
+    val isDark = cc.thbwiki.reader.ui.theme.LocalThbDarkTheme.current
+    return when (tone.lowercase()) {
+        "danger" -> MaterialTheme.colorScheme.errorContainer.copy(alpha = if (isDark) 0.46f else 0.55f)
+        "success" -> if (isDark) Color(0xFF1E4A35).copy(alpha = 0.58f) else Color(0xFFD6F3E1)
+        "info" -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDark) 0.44f else 0.55f)
+        "warning" -> if (isDark) Color(0xFF564015).copy(alpha = 0.58f) else Color(0xFFFFECC2)
+        "neutral" -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.80f)
+        else -> null
+    }
+}
+
 private fun appendPlainSpans(sb: StringBuilder, spans: List<WikiInlineSpan>) {
     spans.forEach { span ->
         when (span) {
@@ -491,6 +614,7 @@ private fun appendPlainSpans(sb: StringBuilder, spans: List<WikiInlineSpan>) {
             is WikiInlineSpan.KeyCap -> sb.append("[${span.text}]")
             is WikiInlineSpan.MathFormula -> sb.append(span.displayText)
             is WikiInlineSpan.Tooltip -> sb.append(span.text)
+            is WikiInlineSpan.InlineImage -> Unit
             is WikiInlineSpan.FootnoteRef -> Unit
         }
     }

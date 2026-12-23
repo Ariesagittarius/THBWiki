@@ -4,6 +4,7 @@ import cc.thbwiki.reader.data.model.NavboxGroup
 import cc.thbwiki.reader.data.model.NavboxLink
 import cc.thbwiki.reader.data.model.NavboxSection
 import cc.thbwiki.reader.data.model.WikiInlineSpan
+import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
 import org.jsoup.nodes.Element
 
@@ -21,6 +22,7 @@ import org.jsoup.nodes.Element
 object NavboxParser {
 
     fun parse(navEl: Element, ctx: TemplateParseContext): NavboxGroup? {
+        if (TemplateContract.isExcludedFromNavbox(navEl)) return null
         // Unwrap outer wrapper table if it contains an inner navbox table
         val innerTable = navEl.selectFirst("> tbody > tr > td > table, > tr > td > table") ?: navEl
 

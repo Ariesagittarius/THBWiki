@@ -43,7 +43,7 @@ object NetworkErrorFormatter {
 
             root is UnknownHostException -> FriendlyRequestError(
                 title = "无法解析服务器地址",
-                reason = "找不到 thwiki.cc 的域名解析结果，设备可能处于离线状态或 DNS 异常。",
+                reason = "找不到 ${ThbWikiSiteConfig.PRIMARY_HOST} 的域名解析结果，设备可能处于离线状态或 DNS 异常。",
                 hint = "请检查 Wi-Fi / 移动网络或 DNS 设置后重试。"
             )
 
@@ -57,6 +57,36 @@ object NetworkErrorFormatter {
                 title = "安全连接握手失败",
                 reason = "与服务器进行 HTTPS / TLS 加密握手时出现异常。",
                 hint = "请检查系统时间是否准确，或网络代理的证书配置。"
+            )
+
+            root is MediaWikiApiException && root.code.equals("missingtitle", ignoreCase = true) -> FriendlyRequestError(
+                title = "未找到对应${targetLabel}",
+                reason = "服务器（${ThbWikiSiteConfig.PRIMARY_HOST}）返回页面不存在，可能已被移动或删除。",
+                hint = "可尝试刷新页面或通过搜索确认最新词条名。"
+            )
+
+            root is MediaWikiApiException && root.code.equals("ratelimited", ignoreCase = true) -> FriendlyRequestError(
+                title = "请求过于频繁",
+                reason = "短时间内请求过多，触发了服务器（${ThbWikiSiteConfig.PRIMARY_HOST}）的限流保护。",
+                hint = "请稍等 3～5 秒后再点击刷新。"
+            )
+
+            root is MediaWikiApiException && root.code.startsWith("internal_api_error", ignoreCase = true) -> FriendlyRequestError(
+                title = "服务端扩展渲染异常",
+                reason = "${ThbWikiSiteConfig.PRIMARY_HOST} 解析该词条时触发了服务端内部异常（${root.info.take(96)}）。",
+                hint = "这通常是服务端 MediaWiki 或扩展（如 SRF 图表）兼容问题所致，可稍后重试。"
+            )
+
+            root is MediaWikiApiException -> FriendlyRequestError(
+                title = "站点接口返回错误 (${root.code})",
+                reason = root.info.take(120).ifBlank { "服务器拒绝了本次${targetLabel}请求。" },
+                hint = "请稍后重试或通过搜索确认词条名称。"
+            )
+
+            httpCode == 403 -> FriendlyRequestError(
+                title = "访问受限 (HTTP 403)",
+                reason = "服务器或网关（${ThbWikiSiteConfig.PRIMARY_HOST}）拦截了本次${targetLabel}请求，可能触发了安全校验。",
+                hint = "请稍后重试，或切换网络节点后再试。"
             )
 
             httpCode == 429 || rawMsg.contains("ratelimited", ignoreCase = true) -> FriendlyRequestError(

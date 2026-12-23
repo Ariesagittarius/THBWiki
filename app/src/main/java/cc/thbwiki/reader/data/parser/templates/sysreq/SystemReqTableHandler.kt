@@ -4,12 +4,14 @@ import cc.thbwiki.reader.data.model.SystemReqSpec
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.data.parser.templates.TableTemplateHandler
+import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
 import org.jsoup.nodes.Element
 
 /**
- * Decoupled table handler for THBWiki `模板:软件配置需求` (944+ pages, e.g. `东方绯想天`, `东方萃梦想`):
- * `<table class="wikitable"><tr><th colspan="2">配置需求</th></tr><tr><td><b>CPU</b></td><td>...</td></tr>...`
+ * Decoupled dual-channel table handler for THBWiki `模板:软件配置需求` / `官方游戏配置需求` (944+ pages):
+ * - **Pass 1 (Contract-first)**: `.template-sysreq` or `[data-thb-block="kv-card"][data-thb-variant="sysreq"]`.
+ * - **Pass 2 (Legacy heuristic)**: Chinese header & hardware spec keywords.
  */
 object SystemReqTableHandler : TableTemplateHandler {
     override val id: String = "system_requirements"
@@ -20,9 +22,17 @@ object SystemReqTableHandler : TableTemplateHandler {
 
     override fun matches(table: Element, trs: List<Element>): Boolean {
         if (trs.size < 2) return false
+        // Pass 1: Explicit semantic contract
+        if (table.hasClass(TemplateContract.CLASS_SYSREQ) ||
+            (TemplateContract.blockType(table) == "kv-card" && TemplateContract.variant(table) == "sysreq")
+        ) {
+            return true
+        }
+        // Pass 2: Legacy Chinese keyword heuristic
         val firstCells = trs.first().select("> th, > td")
-        if (firstCells.size != 1 || !firstCells.first().tagName().equals("th", ignoreCase = true)) return false
-        val headerText = firstCells.first().text().trim()
+        val firstCell = firstCells.firstOrNull() ?: return false
+        if (firstCells.size != 1 || !firstCell.tagName().equals("th", ignoreCase = true)) return false
+        val headerText = firstCell.text().trim()
         if (HEADER_KEYWORDS.none { headerText.contains(it) }) return false
 
         val specRowCount = trs.drop(1).count { tr ->
@@ -35,16 +45,20 @@ object SystemReqTableHandler : TableTemplateHandler {
     }
 
     override fun parse(table: Element, trs: List<Element>, ctx: TemplateParseContext): WikiBlock? {
-        val title = trs.first().text().trim().ifBlank { "配置需求" }
+        val firstCells = trs.first().select("> th, > td")
+        val firstCell = firstCells.firstOrNull()
+        val hasTitleRow = firstCells.size == 1 && firstCell != null && firstCell.tagName().equals("th", ignoreCase = true)
+        val title = if (hasTitleRow) trs.first().text().trim().ifBlank { "配置需求" } else "配置需求"
         var subtitle = ""
         val specs = mutableListOf<SystemReqSpec>()
         val notes = mutableListOf<List<WikiInlineSpan>>()
 
-        for (tr in trs.drop(1)) {
+        val bodyRows = if (hasTitleRow) trs.drop(1) else trs
+        for (tr in bodyRows) {
             val cells = tr.select("> th, > td")
             when (cells.size) {
                 1 -> {
-                    val cell = cells.first()
+                    val cell = cells.firstOrNull() ?: continue
                     if (cell.tagName().equals("th", ignoreCase = true) && specs.isEmpty() && subtitle.isBlank()) {
                         subtitle = cell.text().trim()
                     } else {

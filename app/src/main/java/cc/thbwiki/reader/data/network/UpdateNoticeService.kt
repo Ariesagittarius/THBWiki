@@ -36,11 +36,12 @@ object UpdateNoticeService {
         .build()
 
     suspend fun fetchLatestNotice(): AppUpdateNotice? = withContext(Dispatchers.IO) {
+        if (!BuildConfig.SELF_UPDATE_ENABLED) return@withContext null
         runCatching {
             val req = Request.Builder()
                 .url(ENDPOINT)
                 .header("Cache-Control", "no-cache")
-                .header("User-Agent", "THBWikiNativeAndroid/${BuildConfig.VERSION_NAME}")
+                .header("User-Agent", ThbWikiSiteConfig.USER_AGENT)
                 .build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@use null

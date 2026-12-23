@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Casino
@@ -92,6 +93,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cc.thbwiki.reader.data.model.HomeBannerSlide
 import cc.thbwiki.reader.data.model.HomeDoujinItem
 import cc.thbwiki.reader.data.model.HomeNewsItem
 import cc.thbwiki.reader.data.model.HomeOfficialUpdate
@@ -648,10 +650,11 @@ fun HomeScreen(
     }
 
     fun sharePage(title: String) {
+        val shareUrl = cc.thbwiki.reader.data.network.ThbWikiSiteConfig.articleUrl(title)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, title)
-            putExtra(Intent.EXTRA_TEXT, "$title\nhttps://thwiki.cc/$title")
+            putExtra(Intent.EXTRA_TEXT, "$title\n$shareUrl")
         }
         context.startActivity(Intent.createChooser(intent, "分享词条"))
     }
@@ -717,6 +720,35 @@ fun HomeScreen(
             }
         } else {
             val data = portal ?: HomePortalData()
+
+            // 1.5 Event & Campaign Banner Carousel (模板:轮播 / .swiper-slide)
+            if (data.banners.isNotEmpty()) {
+                item(key = "home_event_banners") {
+                    HomeEntranceReveal(key = "banners_$feedGeneration", animate = animateFeedEntrance, delayMs = 0) {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(data.banners, key = { it.imageUrl }) { banner ->
+                                HomeEventBannerCard(
+                                    banner = banner,
+                                    isWide = adaptive.isMediumOrWider,
+                                    onClick = {
+                                        when {
+                                            !banner.targetPage.isNullOrBlank() -> onOpenArticle(banner.targetPage)
+                                            !banner.externalUrl.isNullOrBlank() -> runCatching {
+                                                context.startActivity(
+                                                    Intent(Intent.ACTION_VIEW, android.net.Uri.parse(banner.externalUrl))
+                                                )
+                                            }
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             // 2. Pure Flowing Official Works Exhibition Carousel (newest releases + diverse official games/books/CDs)
             val carouselItems = exhibitionWorks.ifEmpty {
@@ -1517,6 +1549,85 @@ private fun ExhibitionWorkCard(
                         lineHeight = 18.sp
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeEventBannerCard(
+    banner: HomeBannerSlide,
+    isWide: Boolean,
+    onClick: () -> Unit
+) {
+    val isExternal = banner.targetPage.isNullOrBlank() && !banner.externalUrl.isNullOrBlank()
+    ExpressiveSpringCard(
+        onClick = onClick,
+        shape = RoundedCornerShape(24.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        borderColor = Color.Transparent,
+        modifier = Modifier
+            .width(if (isWide) 356.dp else 308.dp)
+            .height(if (isWide) 148.dp else 132.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            AsyncImage(
+                model = banner.imageUrl,
+                contentDescription = banner.title.ifBlank { "站内活动横幅" },
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (banner.title.isNotBlank() || isExternal) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color.Transparent,
+                                0.55f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.72f)
+                            )
+                        )
+                )
+            }
+            if (isExternal) {
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Black.copy(alpha = 0.44f),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = "专题",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+            if (banner.title.isNotBlank()) {
+                Text(
+                    text = banner.title,
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                )
             }
         }
     }

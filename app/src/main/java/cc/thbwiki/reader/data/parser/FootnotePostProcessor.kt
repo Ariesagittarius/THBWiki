@@ -2,18 +2,21 @@ package cc.thbwiki.reader.data.parser
 
 import cc.thbwiki.reader.data.model.WikiFootnote
 import cc.thbwiki.reader.data.model.WikiInlineSpan
+import cc.thbwiki.reader.data.model.WikiTargetRef
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 
 /**
- * Document-level post-processor for MediaWiki Cite footnotes across per-section parses.
+ * Document-level post-processor for MediaWiki Cite footnotes on full-page HTML parses.
  *
- * When MediaWiki parses a single section (`action=parse&section=N`), `<ref>` tags in body
- * sections trigger an auto-appended `ol.references` at the end of that section (with local
- * `cite_note-1` IDs that collide across sections), while the dedicated `注释` section parses
- * empty. This processor namespaces footnote IDs per section, rewrites local
- * `<sup class="reference">` links to match, and removes auto-appended reference lists from
- * non-footnote sections so the UI can aggregate them cleanly inside the `注释` section.
+ * With full-page `action=parse` (no `section` parameter), MediaWiki resolves all `<ref>` tags
+ * across the entire article with globally consistent `cite_note-*` IDs and populates every
+ * `<ol class="references">` list in place. This processor:
+ *  1. Extracts all footnote definitions (across default and named ref groups) with rich inline spans.
+ *  2. Canonicalizes percent-encoded / MediaWiki dot-hex-encoded footnote IDs so `<sup class="reference">`
+ *     links and `ol.references li[id]` definitions always match reliably (including CJK `<ref name="...">`).
+ *  3. Strips `.mw-cite-backlink` arrows while preserving `ol.references` in the DOM so dedicated
+ *     `注释` / `参考资料` sections render natively alongside instant inline footnote preview sheets.
  */
 object FootnotePostProcessor {
 
@@ -26,50 +29,77 @@ object FootnotePostProcessor {
 
     fun extractAndNormalize(
         root: Element,
-        sectionKey: String,
         parseInline: ((List<Node>) -> List<WikiInlineSpan>)? = null
     ): Map<String, WikiFootnote> {
         val footnotes = LinkedHashMap<String, WikiFootnote>()
-        val rawToScopedId = HashMap<String, String>()
+        val idLookup = HashMap<String, String>()
+        val hrefToLabel = HashMap<String, String>()
 
-        root.select("ol.references li[id]").forEachIndexed { idx, li ->
-            val rawId = li.id().trim()
-            val refEl = li.selectFirst(".reference-text")
-            val refText = refEl?.text()?.trim()
-                ?: li.text().removePrefix("↑").trim()
-            val refSpans = if (parseInline != null && refEl != null) {
-                parseInline(refEl.childNodes())
-            } else {
-                emptyList()
-            }
-            if (rawId.isNotBlank() && (refText.isNotBlank() || refSpans.isNotEmpty())) {
-                val scopedId = if (sectionKey.isNotBlank()) "s${sectionKey}_$rawId" else rawId
-                rawToScopedId[rawId] = scopedId
-                footnotes[scopedId] = WikiFootnote(
-                    id = scopedId,
-                    label = "${idx + 1}",
-                    text = refText,
-                    spans = refSpans
-                )
+        // 1. Collect display labels from inline `<sup class="reference">` tags (preserving group labels like "注 1")
+        root.select("sup.reference a[href]").forEach { a ->
+            val rawHref = a.attr("href").removePrefix("#").trim()
+            if (rawHref.isBlank()) return@forEach
+            val decodedHref = WikiTargetRef.decodeFragment(rawHref).ifBlank { rawHref }
+            val rawLabel = a.text().ifBlank { a.parent()?.text().orEmpty() }
+                .trim()
+                .removePrefix("[")
+                .removeSuffix("]")
+                .trim()
+            if (rawLabel.isNotBlank()) {
+                hrefToLabel.putIfAbsent(decodedHref, rawLabel)
+                hrefToLabel.putIfAbsent(rawHref, rawLabel)
             }
         }
 
-        if (rawToScopedId.isNotEmpty()) {
-            root.select("sup.reference a[href]").forEach { a ->
-                val rawHref = a.attr("href").removePrefix("#")
-                val scoped = rawToScopedId[rawHref]
-                if (scoped != null) {
-                    a.attr("href", "#$scoped")
+        // 2. Extract all `ol.references` items across the full document (preserving per-group order)
+        root.select("ol.references").forEach { ol ->
+            val listItems = ol.select("> li[id]").ifEmpty { ol.select("li[id]") }
+            listItems.forEachIndexed { idx, li ->
+                val rawId = li.id().trim()
+                if (rawId.isBlank()) return@forEachIndexed
+                val canonicalId = WikiTargetRef.decodeFragment(rawId).ifBlank { rawId }
+                val refEl = li.selectFirst(".reference-text")
+                val refText = refEl?.text()?.trim()
+                    ?: li.clone().apply { select(".mw-cite-backlink").remove() }
+                        .text()
+                        .removePrefix("↑")
+                        .trim()
+                val refSpans = if (parseInline != null && refEl != null) {
+                    parseInline(refEl.childNodes())
+                } else {
+                    emptyList()
                 }
-            }
-            if (sectionKey.isNotBlank()) {
-                val headingText = root.selectFirst("h2 .mw-headline, h2, h3 .mw-headline, h3")
-                    ?.text()?.trim().orEmpty()
-                if (!isDedicatedFootnoteTitle(headingText)) {
-                    root.select("div.mw-references-wrap, ol.references").remove()
+                if (refText.isNotBlank() || refSpans.isNotEmpty()) {
+                    val label = hrefToLabel[canonicalId]
+                        ?: hrefToLabel[rawId]
+                        ?: "${idx + 1}"
+                    footnotes[canonicalId] = WikiFootnote(
+                        id = canonicalId,
+                        label = label,
+                        text = refText,
+                        spans = refSpans
+                    )
+                    idLookup[rawId] = canonicalId
+                    idLookup[canonicalId] = canonicalId
+                    idLookup[canonicalId.lowercase()] = canonicalId
                 }
             }
         }
+
+        // 3. Rewrite inline `<sup class="reference">` hrefs to canonical decoded IDs so lookup never misses
+        root.select("sup.reference a[href]").forEach { a ->
+            val rawHref = a.attr("href").removePrefix("#").trim()
+            if (rawHref.isBlank()) return@forEach
+            val decodedHref = WikiTargetRef.decodeFragment(rawHref).ifBlank { rawHref }
+            val canonical = idLookup[rawHref]
+                ?: idLookup[decodedHref]
+                ?: idLookup[decodedHref.lowercase()]
+                ?: decodedHref
+            a.attr("href", "#$canonical")
+        }
+
+        // 4. Strip backlink arrows while keeping `ol.references` intact inside the document body
+        root.select("ol.references .mw-cite-backlink").remove()
 
         return footnotes
     }

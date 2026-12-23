@@ -3,21 +3,32 @@ package cc.thbwiki.reader.data.parser.templates.mediacard
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.parser.templates.TableTemplateHandler
+import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
 import org.jsoup.nodes.Element
 
 /**
- * Decoupled handler for THBWiki Spell Card / Media Showcase templates:
- * 1. Bilingual Spell Card Header Bar (`<table class="wikitable">` single row with `.jah1` + `.zhh1`)
- * 2. Media + Side Description Showcase Table (`<table id="萃梦想1">` with `.thumb`/`.multi-image`
- *    in one cell and editorial commentary in the adjacent `<td>`), verified against
- *    `https://thwiki.cc/api.php?action=parse&page=东方萃梦想/雾雨魔理沙&section=2`.
+ * Decoupled dual-channel handler for THBWiki Spell Card / Media Showcase templates:
+ * - **Pass 1 (Contract-first)**: `.template-spellcard-showcase` / `[data-thb-block="media-showcase"]`
+ *   with slots `.template-spellcard-media` & `.template-spellcard-desc`.
+ * - **Pass 2 (Legacy heuristic)**:
+ *   1. Bilingual Spell Card Header Bar (`<table class="wikitable">` single row with `.jah1` + `.zhh1`)
+ *   2. Unclassed 1-row 2-cell media + side-commentary showcase table (supporting both legacy
+ *      `.thumb` and MW 1.47 `<figure>`/`<figcaption>`).
  */
 object MediaShowcaseTableHandler : TableTemplateHandler {
     override val id: String = "media_showcase"
     override val priority: Int = 60
 
     override fun matches(table: Element, trs: List<Element>): Boolean {
+        if (TemplateContract.isLayoutUnwrap(table) || table.hasClass(TemplateContract.CLASS_MANUAL_SPEC)) {
+            return false
+        }
+        if (table.hasClass(TemplateContract.CLASS_SPELLCARD_SHOWCASE) ||
+            TemplateContract.blockType(table) == "media-showcase"
+        ) {
+            return trs.isNotEmpty()
+        }
         if (trs.size != 1) return false
         val tr = trs.first()
 
@@ -34,8 +45,8 @@ object MediaShowcaseTableHandler : TableTemplateHandler {
         if (cls.isBlank()) {
             val tds = tr.select("> td")
             if (tds.size == 2) {
-                val leftHasMedia = tds[0].selectFirst(".thumb, .multi-image, img") != null
-                val rightHasMedia = tds[1].selectFirst(".thumb, .multi-image, img") != null
+                val leftHasMedia = tds[0].selectFirst(".thumb, figure, .multi-image, img") != null
+                val rightHasMedia = tds[1].selectFirst(".thumb, figure, .multi-image, img") != null
                 val descTd = when {
                     leftHasMedia && !rightHasMedia -> tds[1]
                     rightHasMedia && !leftHasMedia -> tds[0]
@@ -77,15 +88,24 @@ object MediaShowcaseTableHandler : TableTemplateHandler {
             return null
         }
 
-        // Pattern B: Media + side commentary card
-        val tds = tr.select("> td")
-        if (tds.size != 2) return null
-        val leftHasMedia = tds[0].selectFirst(".thumb, .multi-image, img") != null
-        val mediaTd = if (leftHasMedia) tds[0] else tds[1]
-        val descTd = if (leftHasMedia) tds[1] else tds[0]
+        // Pattern B: Contract slots first, then legacy 2-cell heuristic
+        val slotMedia = TemplateContract.findSlot(table, "media", TemplateContract.CLASS_SPELLCARD_MEDIA)
+        val slotDesc = TemplateContract.findSlot(table, "body", TemplateContract.CLASS_SPELLCARD_DESC)
+        val mediaTd: Element
+        val descTd: Element
+        if (slotMedia != null && slotDesc != null) {
+            mediaTd = slotMedia
+            descTd = slotDesc
+        } else {
+            val tds = tr.select("> td")
+            if (tds.size != 2) return null
+            val leftHasMedia = tds[0].selectFirst(".thumb, figure, .multi-image, img") != null
+            mediaTd = if (leftHasMedia) tds[0] else tds[1]
+            descTd = if (leftHasMedia) tds[1] else tds[0]
+        }
 
         val images = extractShowcaseImages(mediaTd, ctx)
-        val captionSpans = mediaTd.selectFirst(".multi-image-footer, .thumbcaption")?.let { cap ->
+        val captionSpans = mediaTd.selectFirst(".multi-image-footer, .thumbcaption, figcaption")?.let { cap ->
             ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(cap.childNodes()))
         }.orEmpty()
         val descriptionSpans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(descTd.childNodes()))
@@ -100,14 +120,14 @@ object MediaShowcaseTableHandler : TableTemplateHandler {
 
     private fun extractShowcaseImages(mediaTd: Element, ctx: TemplateParseContext): List<GalleryImage> {
         val out = mutableListOf<GalleryImage>()
-        val captionFallback = mediaTd.selectFirst(".multi-image-footer, .thumbcaption")?.text()?.trim().orEmpty()
+        val captionFallback = mediaTd.selectFirst(".multi-image-footer, .thumbcaption, figcaption")?.text()?.trim().orEmpty()
         mediaTd.select("img").forEach { img ->
             val src = ctx.extractBestImageUrl(img) ?: return@forEach
             val w = img.attr("width").toIntOrNull() ?: 999
             val h = img.attr("height").toIntOrNull() ?: 999
             if (w <= 20 && h <= 20) return@forEach
             val itemCap = img.parents().firstOrNull { it.hasClass("multi-image-item") }
-                ?.selectFirst(".thumbcaption")?.text()?.trim().orEmpty()
+                ?.selectFirst(".thumbcaption, figcaption")?.text()?.trim().orEmpty()
             val cap = itemCap.ifBlank { captionFallback }.ifBlank { img.attr("alt").trim() }
             out += GalleryImage(
                 thumbnailUrl = src,

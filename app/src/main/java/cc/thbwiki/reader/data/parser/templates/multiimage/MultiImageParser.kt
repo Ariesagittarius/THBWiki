@@ -17,7 +17,7 @@ object MultiImageParser {
         val items = el.select(".multi-image-item").mapNotNull { item ->
             val img = item.selectFirst("img") ?: return@mapNotNull null
             val thumbUrl = ctx.extractBestImageUrl(img) ?: return@mapNotNull null
-            val caption = item.selectFirst(".thumbcaption, .multi-image-caption")?.text()?.trim().orEmpty()
+            val caption = item.selectFirst(".thumbcaption, figcaption, .multi-image-caption")?.text()?.trim().orEmpty()
                 .ifBlank { img.attr("alt").trim() }
             GalleryImage(
                 thumbnailUrl = thumbUrl,

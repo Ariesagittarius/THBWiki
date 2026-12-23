@@ -58,12 +58,9 @@ object OmikujiParser {
             for (child in introEl.children()) {
                 val text = child.text().replace(Regex("\\s+"), " ").trim()
                 if (text.isBlank()) continue
-                val href = if (child.tagName().equals("a", true)) {
-                    child.attr("href").trim()
-                } else {
-                    child.selectFirst("a[href]")?.attr("href")?.trim().orEmpty()
-                }
-                val targetPage = extractWikiTargetPage(href)
+                val anchor = if (child.tagName().equals("a", true)) child else child.selectFirst("a[href]")
+                val targetPage = anchor?.let { ctx.extractWikiTarget(it) }
+                    ?: extractWikiTargetPage(anchor?.attr("href")?.trim().orEmpty())
                 introItems += text to targetPage
             }
             when (introItems.size) {

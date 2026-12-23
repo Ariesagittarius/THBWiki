@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -27,6 +28,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.layout.ContentScale
@@ -39,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.ListItemNode
 import cc.thbwiki.reader.data.model.WikiBlock
+import cc.thbwiki.reader.ui.components.templates.AlbumTracklistCard
 import cc.thbwiki.reader.ui.components.templates.BilingualBannerBar
 import cc.thbwiki.reader.ui.components.templates.BilingualSectionView
 import cc.thbwiki.reader.ui.components.templates.BoothDirectoryCard
@@ -47,6 +50,7 @@ import cc.thbwiki.reader.ui.components.templates.CharacterDirectoryBlock
 import cc.thbwiki.reader.ui.components.templates.CodeBlockCard
 import cc.thbwiki.reader.ui.components.templates.CollapsibleEditorialRow
 import cc.thbwiki.reader.ui.components.templates.DataTableEditorialBlock
+import cc.thbwiki.reader.ui.components.templates.DefinitionListView
 import cc.thbwiki.reader.ui.components.templates.DialogueTurnRow
 import cc.thbwiki.reader.ui.components.templates.DisambigHatnoteCard
 import cc.thbwiki.reader.ui.components.templates.DisambiguationPageBlock
@@ -183,6 +187,20 @@ fun WikiBlockView(
             )
         }
 
+        is WikiBlock.AlbumTracklist -> {
+            AlbumTracklistCard(
+                tracklist = block,
+                fontScale = fontScale,
+                revealedHeimuIds = revealedHeimuIds,
+                onToggleHeimu = onToggleHeimu,
+                onWikiLinkClick = onWikiLinkClick,
+                onRedLinkClick = onRedLinkClick,
+                onExternalLinkClick = onExternalLinkClick,
+                onFootnoteClick = onFootnoteClick,
+                modifier = modifier
+            )
+        }
+
         is WikiBlock.Collapsible -> {
             CollapsibleEditorialRow(
                 collapsible = block,
@@ -271,6 +289,19 @@ fun WikiBlockView(
         }
 
         is WikiBlock.ImageFigure -> {
+            val rawW = block.image.widthPx
+            val rawH = block.image.heightPx
+            val isCompactFigure = rawW != null && rawW in 1..200
+            val isPixelArt = (rawW ?: 999) <= 64 && (rawH ?: 999) <= 64
+            val sizeModifier = if (isCompactFigure) {
+                val maxW = (rawW * 1.5f).coerceIn(64f, 240f).dp
+                val maxH = if (rawH != null) (rawH * 1.5f).coerceIn(48f, 240f).dp else 240.dp
+                Modifier.widthIn(max = maxW).heightIn(max = maxH)
+            } else {
+                Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 240.dp)
+            }
+            val displayCaption = block.image.caption.takeUnless { isRawImageFilename(it) }.orEmpty()
+
             Column(
                 modifier = modifier
                     .fillMaxWidth()
@@ -281,17 +312,16 @@ fun WikiBlockView(
                     model = block.image.thumbnailUrl,
                     contentDescription = block.image.caption,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 96.dp, max = 240.dp)
+                    filterQuality = if (isPixelArt) FilterQuality.None else FilterQuality.Low,
+                    modifier = sizeModifier
                         .clip(RoundedCornerShape(16.dp))
                         .background(MaterialTheme.colorScheme.surfaceContainerLow)
                         .clickable { onImageClick(block.image) }
                         .padding(6.dp)
                 )
-                if (block.image.caption.isNotBlank()) {
+                if (displayCaption.isNotBlank()) {
                     Text(
-                        text = block.image.caption,
+                        text = displayCaption,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center,
@@ -313,6 +343,21 @@ fun WikiBlockView(
                 onRedLinkClick = onRedLinkClick,
                 onExternalLinkClick = onExternalLinkClick,
                 onFootnoteClick = onFootnoteClick,
+                modifier = modifier
+            )
+        }
+
+        is WikiBlock.DefinitionList -> {
+            DefinitionListView(
+                list = block,
+                fontScale = fontScale,
+                revealedHeimuIds = revealedHeimuIds,
+                onToggleHeimu = onToggleHeimu,
+                onWikiLinkClick = onWikiLinkClick,
+                onRedLinkClick = onRedLinkClick,
+                onExternalLinkClick = onExternalLinkClick,
+                onFootnoteClick = onFootnoteClick,
+                onImageClick = onImageClick,
                 modifier = modifier
             )
         }
@@ -853,5 +898,16 @@ fun rememberSmoothBottomSheetNestedScroll(): NestedScrollConnection = remember {
             return if (absorbTop || absorbBottom) Velocity(0f, available.y) else Velocity.Zero
         }
     }
+}
+
+private val RAW_IMAGE_FILENAME_REGEX = Regex(
+    """^[^\n]{1,120}\.(?:png|jpe?g|gif|webp|svg|bmp)$""",
+    RegexOption.IGNORE_CASE
+)
+
+private fun isRawImageFilename(caption: String): Boolean {
+    val trimmed = caption.trim()
+    if (trimmed.isEmpty()) return false
+    return RAW_IMAGE_FILENAME_REGEX.matches(trimmed)
 }
 

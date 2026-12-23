@@ -3,12 +3,15 @@ package cc.thbwiki.reader.data.parser.templates.booth
 import cc.thbwiki.reader.data.model.BoothEntry
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.parser.templates.TableTemplateHandler
+import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
 import org.jsoup.nodes.Element
 
 /**
- * Decoupled table handler for THBWiki `模板:摊位列表` (`上海THONLY/第9届摊位`, `东方华月宴` etc.):
- * `<table class="wikitable doujininfo"><tr><th>摊位编号</th><th>社团名称</th><th>官网页面</th><th>宣传页面</th><th>备注</th></tr>...`
+ * Decoupled dual-channel table handler for THBWiki `模板:摊位列表` (768+ pages):
+ * - **Pass 1 (Contract-first)**: `.template-booth-list` / `[data-thb-block="booth-list"]` with
+ *   optional cell slot classes `.template-booth-code/-circle/-official/-promo/-note`.
+ * - **Pass 2 (Legacy heuristic)**: header text matching `"摊位编号"` + `"社团"`.
  */
 object BoothListTableHandler : TableTemplateHandler {
     override val id: String = "booth_list"
@@ -16,6 +19,11 @@ object BoothListTableHandler : TableTemplateHandler {
 
     override fun matches(table: Element, trs: List<Element>): Boolean {
         if (trs.size < 2) return false
+        if (table.hasClass(TemplateContract.CLASS_BOOTH_LIST) ||
+            TemplateContract.blockType(table) == "booth-list"
+        ) {
+            return true
+        }
         val headers = trs.first().select("> th").map { it.text().trim() }
         if (headers.size < 2) return false
         return headers.any { it.contains("摊位编号") || it == "摊位号" || it == "摊位" } &&
@@ -31,25 +39,35 @@ object BoothListTableHandler : TableTemplateHandler {
         val promoIdx = headers.indexOfFirst { it.contains("宣传") || it.contains("情报") }
         val noteIdx = headers.indexOfFirst { it.contains("备注") || it.contains("说明") }
 
+        val dataRows = if (headers.isNotEmpty()) trs.drop(1) else trs
         val booths = mutableListOf<BoothEntry>()
-        for (tr in trs.drop(1)) {
+        for (tr in dataRows) {
             val cells = tr.select("> td, > th")
-            if (cells.size <= nameIdx) continue
-            val code = ctx.extractLinePreservingText(cells[codeIdx]).replace("\n", " / ").trim()
-            val nameCell = cells[nameIdx]
+            val codeCell = tr.selectFirst("> .${TemplateContract.CLASS_BOOTH_CODE}") ?: cells.getOrNull(codeIdx)
+            val nameCell = tr.selectFirst("> .${TemplateContract.CLASS_BOOTH_CIRCLE}") ?: cells.getOrNull(nameIdx)
+            if (codeCell == null || nameCell == null) continue
+
+            val code = ctx.extractLinePreservingText(codeCell).replace("\n", " / ").trim()
             val circleSpans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(nameCell.childNodes()))
             val circlePlain = nameCell.text().trim()
             if (code.isBlank() && circlePlain.isBlank()) continue
 
-            val officialLinks = if (officialIdx in cells.indices) {
-                ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(cells[officialIdx].childNodes()))
-            } else emptyList()
-            val promoLinks = if (promoIdx in cells.indices) {
-                ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(cells[promoIdx].childNodes()))
-            } else emptyList()
-            val noteSpans = if (noteIdx in cells.indices) {
-                ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(cells[noteIdx].childNodes()))
-            } else emptyList()
+            val officialCell = tr.selectFirst("> .${TemplateContract.CLASS_BOOTH_OFFICIAL}")
+                ?: officialIdx.takeIf { it in cells.indices }?.let { cells[it] }
+            val promoCell = tr.selectFirst("> .${TemplateContract.CLASS_BOOTH_PROMO}")
+                ?: promoIdx.takeIf { it in cells.indices }?.let { cells[it] }
+            val noteCell = tr.selectFirst("> .${TemplateContract.CLASS_BOOTH_NOTE}")
+                ?: noteIdx.takeIf { it in cells.indices }?.let { cells[it] }
+
+            val officialLinks = officialCell?.let {
+                ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(it.childNodes()))
+            }.orEmpty()
+            val promoLinks = promoCell?.let {
+                ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(it.childNodes()))
+            }.orEmpty()
+            val noteSpans = noteCell?.let {
+                ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(it.childNodes()))
+            }.orEmpty()
 
             booths += BoothEntry(
                 code = code,

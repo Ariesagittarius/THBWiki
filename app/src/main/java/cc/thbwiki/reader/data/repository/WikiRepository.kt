@@ -12,36 +12,43 @@ import cc.thbwiki.reader.data.model.HomePortalData
 import cc.thbwiki.reader.data.model.LyricsDocument
 import cc.thbwiki.reader.data.model.NavboxGroup
 import cc.thbwiki.reader.data.model.OmakeDocument
-import cc.thbwiki.reader.data.model.ParsedHtmlResult
 import cc.thbwiki.reader.data.model.RecentChangeItem
 import cc.thbwiki.reader.data.model.SearchResultItem
 import cc.thbwiki.reader.data.model.SmwProperty
+import cc.thbwiki.reader.data.model.WikiAnchorTarget
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiFootnote
 import cc.thbwiki.reader.data.model.WikiNamespace
 import cc.thbwiki.reader.data.model.WikiPageSummary
+import cc.thbwiki.reader.data.model.WikiParsedSection
 import cc.thbwiki.reader.data.model.WikiSection
 import cc.thbwiki.reader.data.network.ThbWikiApiClient
 import cc.thbwiki.reader.data.parser.WikiDslParsers
 import cc.thbwiki.reader.data.parser.WikiHtmlParser
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 
-data class LoadedArticleBootstrap(
+data class LoadedArticle(
     val summary: WikiPageSummary,
     val namespace: WikiNamespace,
     val sections: List<WikiSection> = emptyList(),
     val leadBlocks: List<WikiBlock> = emptyList(),
+    val parsedSections: List<WikiParsedSection> = emptyList(),
     val navboxes: List<NavboxGroup> = emptyList(),
     val footnotes: Map<String, WikiFootnote> = emptyMap(),
+    val anchorTargets: Map<String, WikiAnchorTarget> = emptyMap(),
     val smwProperties: List<SmwProperty> = emptyList(),
     val dialogueDoc: DialogueDocument? = null,
     val lyricsDoc: LyricsDocument? = null,
     val omakeDoc: OmakeDocument? = null,
     val categoryMembers: CategoryMembersPage? = null,
     val initialAnchor: String? = null,
-    val randomSourceCategory: String? = null
+    val randomSourceCategory: String? = null,
+    val tocMaxLevel: Int? = null
 )
 
 class WikiRepository(
@@ -49,9 +56,52 @@ class WikiRepository(
     private val dao: WikiLocalDao,
     val preferences: ReaderPreferences
 ) {
-    private val sectionCache = LinkedHashMap<String, ParsedHtmlResult>(32, 0.75f, true)
+    private data class CachedFullArticle(
+        val article: LoadedArticle,
+        val cachedAtMs: Long
+    )
+
+    private val articleCacheLock = Any()
+    private val articleCache = object : LinkedHashMap<String, CachedFullArticle>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedFullArticle>?): Boolean {
+            return size > MAX_CACHED_ARTICLES
+        }
+    }
     private val categoryPoolCache = mutableMapOf<String, List<String>>()
     private val recentRandomDraws = mutableMapOf<String, ArrayDeque<String>>()
+
+    companion object {
+        private const val MAX_CACHED_ARTICLES = 12
+        private const val ARTICLE_CACHE_TTL_MS = 15L * 60L * 1000L
+    }
+
+    private fun normalizeArticleCacheKey(title: String): String =
+        cc.thbwiki.reader.data.model.WikiTargetRef.parse(title).pageTitle.trim().replace(' ', '_')
+
+    private fun getCachedArticle(title: String): LoadedArticle? = synchronized(articleCacheLock) {
+        val key = normalizeArticleCacheKey(title)
+        if (key.isBlank()) return null
+        val entry = articleCache[key] ?: return null
+        if (System.currentTimeMillis() - entry.cachedAtMs > ARTICLE_CACHE_TTL_MS) {
+            articleCache.remove(key)
+            return null
+        }
+        entry.article
+    }
+
+    private fun putCachedArticle(title: String, article: LoadedArticle) = synchronized(articleCacheLock) {
+        val key = normalizeArticleCacheKey(title)
+        if (key.isNotBlank()) {
+            articleCache[key] = CachedFullArticle(article = article, cachedAtMs = System.currentTimeMillis())
+        }
+    }
+
+    fun evictArticleCache(title: String) = synchronized(articleCacheLock) {
+        val key = normalizeArticleCacheKey(title)
+        if (key.isNotBlank()) {
+            articleCache.remove(key)
+        }
+    }
 
     private val wideHeroSeedTitles = listOf(
         // Mainline & spin-off official games
@@ -149,8 +199,8 @@ class WikiRepository(
 
     suspend fun fetchHomePortal(): HomePortalData =
         runCatching {
-            val html = api.fetchSectionHtml("首页", "")
-            WikiHtmlParser.parseHomePortalSync(html)
+            val html = api.fetchPageHtml("首页")
+            WikiHtmlParser.parseHomePortal(html)
         }.getOrDefault(HomePortalData())
 
     suspend fun fetchFeaturedPages(titles: List<String>): List<WikiPageSummary> {
@@ -448,11 +498,14 @@ class WikiRepository(
     }
 
     /**
-     * Loads an article using namespace-aware routing:
-     * - NS 508 (游戏对话), NS 512 (歌词), NS 506 (附带文档): Raw wikitext DSL -> Native models
-     * - NS 0 & others: Concurrent summary + section=0 + sections tree + SMW properties -> Jsoup AST
+     * Loads a full article using namespace-aware routing and whole-page caching:
+     * - NS 508 (游戏对话), NS 512 (歌词), NS 506 (附带文档): Raw wikitext DSL -> Native models (on Dispatchers.Default)
+     * - NS 0 & others: Concurrent page summary + full-page `action=parse` (no `section`) + SMW properties -> Jsoup AST
      */
-    suspend fun loadArticleBootstrap(rawTitle: String): LoadedArticleBootstrap = coroutineScope {
+    suspend fun loadArticle(
+        rawTitle: String,
+        forceRefresh: Boolean = false
+    ): LoadedArticle = coroutineScope {
         val targetRef = cc.thbwiki.reader.data.model.WikiTargetRef.parse(rawTitle)
         val requestedTitle = targetRef.pageTitle.ifBlank { rawTitle.trim() }
         val explicitFragment = targetRef.fragment
@@ -460,6 +513,20 @@ class WikiRepository(
         // Generic interception for MediaWiki Special:RandomInCategory / 特殊:分类内随机/<Category>
         // and Special:Random / 特殊:随机页面 (THBWiki blocks direct Special: scrape with HTTP 468).
         val randomSpecial = parseRandomSpecialTarget(requestedTitle)
+
+        if (randomSpecial == null) {
+            if (forceRefresh) {
+                evictArticleCache(requestedTitle)
+            } else {
+                getCachedArticle(requestedTitle)?.let { cached ->
+                    recordHistory(cached.summary)
+                    return@coroutineScope cached.copy(
+                        initialAnchor = explicitFragment ?: cached.summary.redirectFragment
+                    )
+                }
+            }
+        }
+
         val (title, randomCategory) = if (randomSpecial != null) {
             val picked = pickRandomPageForSpecial(randomSpecial)
                 ?: throw IllegalStateException(
@@ -471,56 +538,148 @@ class WikiRepository(
             requestedTitle to null
         }
 
+        val guessedNsId = guessNamespaceFromTitle(title)
+        val isLikelyDslNs = guessedNsId in setOf(506, 508, 512)
+        val isLikelyCategory = guessedNsId == 14
+
+        // Overlap summary + full-page parse + SMW in a single RTT for standard pages
         val summaryDeferred = async {
             runCatching { api.fetchPageSummaries(listOf(title), thumbSize = 600).firstOrNull() }.getOrNull()
         }
+        val speculativeParseDeferred: Deferred<Result<ThbWikiApiClient.FullPageParseResponse>>? =
+            if (!isLikelyDslNs) {
+                async { runCatching { api.fetchFullPageParse(title) } }
+            } else null
+        val speculativeSmwDeferred: Deferred<List<SmwProperty>>? =
+            if (!isLikelyDslNs) {
+                async { api.fetchSmwProperties(title) }
+            } else null
+        val speculativeCatDeferred: Deferred<CategoryMembersPage?>? =
+            if (isLikelyCategory) {
+                async { runCatching { api.fetchCategoryMembersDetailed(title) }.getOrNull() }
+            } else null
+
         val initialSummary = summaryDeferred.await()
         val resolvedTitle = initialSummary?.title ?: title
         val ns = WikiNamespace.fromId(
-            initialSummary?.namespace ?: guessNamespaceFromTitle(resolvedTitle)
+            initialSummary?.namespace ?: guessedNsId
         )
 
         val result = when (ns) {
             WikiNamespace.DIALOGUE -> {
                 val rawPair = runCatching { api.fetchRawWikitext(resolvedTitle) }.getOrNull()
                 if (rawPair != null && WikiDslParsers.isDialogueDsl(rawPair.second)) {
+                    speculativeParseDeferred?.cancel()
+                    speculativeSmwDeferred?.cancel()
+                    speculativeCatDeferred?.cancel()
                     val (realTitle, raw) = rawPair
                     val summary = (initialSummary ?: WikiPageSummary(title = realTitle, namespace = 508))
                         .copy(title = realTitle, displayTitle = realTitle.removePrefix("游戏对话:"))
-                    val doc = WikiDslParsers.parseDialogue(summary.displayTitle, raw)
-                    LoadedArticleBootstrap(summary = summary, namespace = ns, dialogueDoc = doc, initialAnchor = explicitFragment ?: initialSummary?.redirectFragment)
+                    val doc = withContext(Dispatchers.Default) {
+                        WikiDslParsers.parseDialogue(summary.displayTitle, raw)
+                    }
+                    LoadedArticle(
+                        summary = summary,
+                        namespace = ns,
+                        dialogueDoc = doc,
+                        initialAnchor = explicitFragment ?: initialSummary?.redirectFragment
+                    )
                 } else {
-                    loadStandardArticle(resolvedTitle, title, explicitFragment, initialSummary, ns)
+                    loadStandardArticle(
+                        resolvedTitle = resolvedTitle,
+                        requestedTitle = title,
+                        explicitFragment = explicitFragment,
+                        initialSummary = initialSummary,
+                        ns = ns,
+                        speculativeParseDeferred = speculativeParseDeferred,
+                        speculativeSmwDeferred = speculativeSmwDeferred,
+                        speculativeCatDeferred = speculativeCatDeferred
+                    )
                 }
             }
             WikiNamespace.LYRICS -> {
                 val rawPair = runCatching { api.fetchRawWikitext(resolvedTitle) }.getOrNull()
                 if (rawPair != null && WikiDslParsers.isLyricsDsl(rawPair.second)) {
+                    speculativeParseDeferred?.cancel()
+                    speculativeSmwDeferred?.cancel()
+                    speculativeCatDeferred?.cancel()
                     val (realTitle, raw) = rawPair
                     val summary = (initialSummary ?: WikiPageSummary(title = realTitle, namespace = 512))
                         .copy(title = realTitle, displayTitle = realTitle.removePrefix("歌词:"))
-                    val doc = WikiDslParsers.parseLyrics(summary.displayTitle, raw)
-                    LoadedArticleBootstrap(summary = summary, namespace = ns, lyricsDoc = doc, initialAnchor = explicitFragment ?: initialSummary?.redirectFragment)
+                    val doc = withContext(Dispatchers.Default) {
+                        WikiDslParsers.parseLyrics(summary.displayTitle, raw)
+                    }
+                    LoadedArticle(
+                        summary = summary,
+                        namespace = ns,
+                        lyricsDoc = doc,
+                        initialAnchor = explicitFragment ?: initialSummary?.redirectFragment
+                    )
                 } else {
-                    loadStandardArticle(resolvedTitle, title, explicitFragment, initialSummary, ns)
+                    loadStandardArticle(
+                        resolvedTitle = resolvedTitle,
+                        requestedTitle = title,
+                        explicitFragment = explicitFragment,
+                        initialSummary = initialSummary,
+                        ns = ns,
+                        speculativeParseDeferred = speculativeParseDeferred,
+                        speculativeSmwDeferred = speculativeSmwDeferred,
+                        speculativeCatDeferred = speculativeCatDeferred
+                    )
                 }
             }
             WikiNamespace.OMAKETXT -> {
                 val rawPair = runCatching { api.fetchRawWikitext(resolvedTitle) }.getOrNull()
                 if (rawPair != null && WikiDslParsers.isOmakeDsl(rawPair.second)) {
+                    speculativeParseDeferred?.cancel()
+                    speculativeSmwDeferred?.cancel()
+                    speculativeCatDeferred?.cancel()
                     val (realTitle, raw) = rawPair
                     val summary = (initialSummary ?: WikiPageSummary(title = realTitle, namespace = 506))
                         .copy(title = realTitle, displayTitle = realTitle.removePrefix("附带文档:"))
-                    val doc = WikiDslParsers.parseOmake(summary.displayTitle, raw)
-                    LoadedArticleBootstrap(summary = summary, namespace = ns, omakeDoc = doc, initialAnchor = explicitFragment ?: initialSummary?.redirectFragment)
+                    val doc = withContext(Dispatchers.Default) {
+                        WikiDslParsers.parseOmake(summary.displayTitle, raw)
+                    }
+                    LoadedArticle(
+                        summary = summary,
+                        namespace = ns,
+                        omakeDoc = doc,
+                        initialAnchor = explicitFragment ?: initialSummary?.redirectFragment
+                    )
                 } else {
-                    loadStandardArticle(resolvedTitle, title, explicitFragment, initialSummary, ns)
+                    loadStandardArticle(
+                        resolvedTitle = resolvedTitle,
+                        requestedTitle = title,
+                        explicitFragment = explicitFragment,
+                        initialSummary = initialSummary,
+                        ns = ns,
+                        speculativeParseDeferred = speculativeParseDeferred,
+                        speculativeSmwDeferred = speculativeSmwDeferred,
+                        speculativeCatDeferred = speculativeCatDeferred
+                    )
                 }
             }
-            else -> loadStandardArticle(resolvedTitle, title, explicitFragment, initialSummary, ns)
+            else -> loadStandardArticle(
+                resolvedTitle = resolvedTitle,
+                requestedTitle = title,
+                explicitFragment = explicitFragment,
+                initialSummary = initialSummary,
+                ns = ns,
+                speculativeParseDeferred = speculativeParseDeferred,
+                speculativeSmwDeferred = speculativeSmwDeferred,
+                speculativeCatDeferred = speculativeCatDeferred
+            )
         }.let { loaded ->
             if (randomCategory != null) loaded.copy(randomSourceCategory = randomCategory) else loaded
         }
+
+        // Cache whole article under canonical title (and requested alias when not a random special draw)
+        val cacheEntry = result.copy(initialAnchor = null, randomSourceCategory = null)
+        putCachedArticle(result.summary.title, cacheEntry)
+        if (randomCategory == null && !requestedTitle.equals(result.summary.title, ignoreCase = true)) {
+            putCachedArticle(requestedTitle, cacheEntry)
+        }
+
         recordHistory(result.summary)
         result
     }
@@ -579,86 +738,128 @@ class WikiRepository(
         requestedTitle: String,
         explicitFragment: String?,
         initialSummary: WikiPageSummary?,
-        ns: WikiNamespace
-    ): LoadedArticleBootstrap = coroutineScope {
-        val parseDeferred = async { api.fetchParseBootstrap(resolvedTitle) }
-        val smwDeferred = async { api.fetchSmwProperties(resolvedTitle) }
+        ns: WikiNamespace,
+        speculativeParseDeferred: Deferred<Result<ThbWikiApiClient.FullPageParseResponse>>? = null,
+        speculativeSmwDeferred: Deferred<List<SmwProperty>>? = null,
+        speculativeCatDeferred: Deferred<CategoryMembersPage?>? = null
+    ): LoadedArticle = coroutineScope {
+        val parse = speculativeParseDeferred?.await()?.getOrThrow()
+            ?: api.fetchFullPageParse(resolvedTitle)
+        val canonicalTitle = parse.title.ifBlank { resolvedTitle }
+        val sameAsRequested = canonicalTitle.equals(requestedTitle.replace('_', ' '), ignoreCase = true)
+
+        val smwDeferred = if (speculativeSmwDeferred != null && sameAsRequested) {
+            speculativeSmwDeferred
+        } else {
+            speculativeSmwDeferred?.cancel()
+            async { api.fetchSmwProperties(canonicalTitle) }
+        }
+
         val isCategory = ns.id == 14 ||
-            resolvedTitle.startsWith("分类:") ||
-            resolvedTitle.startsWith("Category:", ignoreCase = true)
+            canonicalTitle.startsWith("分类:") ||
+            canonicalTitle.startsWith("Category:", ignoreCase = true)
         val catDeferred = if (isCategory) {
-            async { runCatching { api.fetchCategoryMembersDetailed(resolvedTitle) }.getOrNull() }
+            if (speculativeCatDeferred != null && sameAsRequested) {
+                speculativeCatDeferred
+            } else {
+                speculativeCatDeferred?.cancel()
+                async { runCatching { api.fetchCategoryMembersDetailed(canonicalTitle) }.getOrNull() }
+            }
+        } else {
+            speculativeCatDeferred?.cancel()
+            null
+        }
+
+        val chartsDeferred: Deferred<Map<String, WikiBlock.StatChart>>? = if (parse.html.contains("srf-jqplot")) {
+            async {
+                runCatching {
+                    val headHtml = api.fetchPageHeadHtml(canonicalTitle)
+                    withContext(Dispatchers.Default) {
+                        api.parseJqPlotCharts(headHtml).associateBy { it.chartId }
+                    }
+                }.getOrDefault(emptyMap())
+            }
         } else null
-        val parse = parseDeferred.await()
+
+        val mergedCategories = parse.categories.ifEmpty { initialSummary?.categories.orEmpty() }
+        val disambigDeferred = if (
+            cc.thbwiki.reader.data.parser.templates.disambiguation.DisambiguationParser
+                .isDisambiguationPage(mergedCategories, parse.html)
+        ) {
+            async {
+                runCatching {
+                    val renderedHtml = api.fetchRenderedPageHtml(canonicalTitle)
+                    withContext(Dispatchers.Default) {
+                        cc.thbwiki.reader.data.parser.templates.disambiguation.DisambiguationParser
+                            .parseRenderedHtml(renderedHtml)
+                    }
+                }.getOrNull()
+            }
+        } else null
+
+        val chartsById = chartsDeferred?.await().orEmpty()
+        val parsedPage = WikiHtmlParser.parse(
+            html = parse.html,
+            apiSections = parse.sections,
+            chartsById = chartsById
+        )
         val smw = smwDeferred.await()
         val catMembers = catDeferred?.await()
-        val parsedLead = WikiHtmlParser.parse(parse.leadHtml, sectionKey = "0")
-        val mergedCategories = parse.categories.ifEmpty { initialSummary?.categories.orEmpty() }
-        val disambigBlock = if (
-            cc.thbwiki.reader.data.parser.templates.disambiguation.DisambiguationParser
-                .isDisambiguationPage(mergedCategories, parse.leadHtml)
-        ) {
-            runCatching {
-                val renderedHtml = api.fetchRenderedPageHtml(parse.title)
-                cc.thbwiki.reader.data.parser.templates.disambiguation.DisambiguationParser
-                    .parseRenderedHtml(renderedHtml)
-            }.getOrNull()
-        } else null
+        val disambigBlock = disambigDeferred?.await()
+
         val finalLeadBlocks = if (disambigBlock != null) {
-            listOf(disambigBlock) + parsedLead.blocks
+            listOf(disambigBlock) + parsedPage.leadBlocks
         } else {
-            parsedLead.blocks
+            parsedPage.leadBlocks
         }
+        val finalAnchorTargets = if (disambigBlock != null && parsedPage.anchorTargets.isNotEmpty()) {
+            parsedPage.anchorTargets.mapValues { (_, target) ->
+                if (target is WikiAnchorTarget.LeadBlock) {
+                    target.copy(blockIndex = target.blockIndex + 1)
+                } else {
+                    target
+                }
+            }
+        } else {
+            parsedPage.anchorTargets
+        }
+
+        val effectiveRevId = if ((initialSummary?.revId ?: 0L) > 0L) initialSummary!!.revId else parse.revId
         val summary = (initialSummary ?: WikiPageSummary(
             pageId = parse.pageId,
-            title = parse.title,
+            title = canonicalTitle,
             displayTitle = parse.displayTitle,
             namespace = ns.id,
-            categories = parse.categories
+            categories = mergedCategories,
+            revId = effectiveRevId
         )).copy(
             pageId = if ((initialSummary?.pageId ?: 0) > 0) initialSummary!!.pageId else parse.pageId,
-            title = parse.title,
+            title = canonicalTitle,
             displayTitle = parse.displayTitle,
             categories = mergedCategories,
-            redirectedFrom = if (!requestedTitle.equals(parse.title, ignoreCase = true)) requestedTitle else null
+            revId = effectiveRevId,
+            redirectedFrom = if (!requestedTitle.equals(canonicalTitle, ignoreCase = true)) requestedTitle else null
         )
-        LoadedArticleBootstrap(
+
+        val rawSections = parsedPage.tocSections.ifEmpty { parse.sections }
+        val effectiveTocSections = parsedPage.tocMaxLevel?.let { maxLvl ->
+            rawSections.filter { it.htmlLevel <= maxLvl }.ifEmpty { rawSections }
+        } ?: rawSections
+
+        LoadedArticle(
             summary = summary,
             namespace = ns,
-            sections = parse.sections,
+            sections = effectiveTocSections,
             leadBlocks = finalLeadBlocks,
-            navboxes = parsedLead.navboxes,
-            footnotes = parsedLead.footnotes,
+            parsedSections = parsedPage.sections,
+            navboxes = parsedPage.navboxes,
+            footnotes = parsedPage.footnotes,
+            anchorTargets = finalAnchorTargets,
             smwProperties = smw,
             categoryMembers = catMembers,
-            initialAnchor = explicitFragment ?: initialSummary?.redirectFragment ?: parse.redirectFragment
+            initialAnchor = explicitFragment ?: initialSummary?.redirectFragment ?: parse.redirectFragment,
+            tocMaxLevel = parsedPage.tocMaxLevel
         )
-    }
-
-    suspend fun loadArticleSection(title: String, sectionIndex: String): ParsedHtmlResult {
-        val key = "$title::$sectionIndex"
-        synchronized(sectionCache) {
-            sectionCache[key]?.let { return it }
-        }
-        val html = api.fetchSectionHtml(title, sectionIndex)
-        val rawParsed = WikiHtmlParser.parse(html, sectionKey = sectionIndex)
-        val parsed = if (html.contains("srf-jqplot")) {
-            val charts = runCatching {
-                val headHtml = api.fetchSectionHeadHtml(title, sectionIndex)
-                api.parseJqPlotCharts(headHtml)
-            }.getOrDefault(emptyList())
-            if (charts.isNotEmpty()) rawParsed.copy(blocks = rawParsed.blocks + charts) else rawParsed
-        } else {
-            rawParsed
-        }
-        synchronized(sectionCache) {
-            sectionCache[key] = parsed
-            if (sectionCache.size > 48) {
-                val oldest = sectionCache.keys.firstOrNull()
-                if (oldest != null) sectionCache.remove(oldest)
-            }
-        }
-        return parsed
     }
 
     suspend fun loadComments(pageId: Int): Pair<List<FlowThreadComment>, List<FlowThreadComment>> =
@@ -668,6 +869,8 @@ class WikiRepository(
         title.startsWith("游戏对话:") -> 508
         title.startsWith("歌词:") -> 512
         title.startsWith("附带文档:") -> 506
+        title.startsWith("分类:") || title.startsWith("Category:", ignoreCase = true) -> 14
+        title.startsWith("文件:") || title.startsWith("File:", ignoreCase = true) -> 6
         else -> 0
     }
 }

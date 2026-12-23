@@ -1185,9 +1185,10 @@ fun DefaultLinkHandlingRow(
     }
 
     val isEnabled = linkHandlingEnabled == true
+    val hostLabel = cc.thbwiki.reader.data.network.ThbWikiSiteConfig.PRIMARY_HOST
     val subtitle = when (linkHandlingEnabled) {
-        true -> "已接管 thwiki.cc，浏览器内可点「分享」直达"
-        false -> "勾选 thwiki.cc 即可自动打开，浏览器内也可「分享」直达"
+        true -> "已接管 $hostLabel，浏览器内可点「分享」直达"
+        false -> "勾选 $hostLabel 即可自动打开，浏览器内也可「分享」直达"
         null -> "点击外部链接或浏览器「分享」均可直达词条"
     }
     val badgeText = when (linkHandlingEnabled) {

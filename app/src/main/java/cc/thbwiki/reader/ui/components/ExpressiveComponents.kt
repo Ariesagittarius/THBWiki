@@ -52,6 +52,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.graphicsLayer
@@ -466,6 +467,9 @@ private fun WikiRichTextInlineSegment(
     val isDarkTheme = cc.thbwiki.reader.ui.theme.LocalThbDarkTheme.current
     val redLinkColor = if (isDarkTheme) ThbColors.RedLinkDark else ThbColors.RedLink
     val heimuMaskColor = if (isDarkTheme) ThbColors.HeimuMaskDark else ThbColors.HeimuMask
+    val dubiousCitationColor = if (isDarkTheme) Color(0xFFFFCA6B) else Color(0xFFB86B00)
+    val verifiedCitationColor = primaryColor
+    val fanworkCitationColor = tertiaryColor
 
     val baseFontSize = if (style.fontSize.value.isFinite() && style.fontSize.value > 0f) {
         style.fontSize
@@ -481,15 +485,18 @@ private fun WikiRichTextInlineSegment(
         spans,
         revealedHeimuIds,
         primaryColor,
+        tertiaryColor,
+        dubiousCitationColor,
         onSurface,
         isDarkTheme,
         fontScale,
         mathTextSizePx,
         onSurfaceArgb
     ) {
-        val ranges = mutableListOf<IntRange>()
+        val ranges = mutableListOf<Pair<IntRange, WikiInlineSpan.SourceCitationKind>>()
         val contentMap = mutableMapOf<String, InlineTextContent>()
         var mathCounter = 0
+        var inlineImageCounter = 0
 
         val str = buildAnnotatedString {
             fun appendSpan(span: WikiInlineSpan) {
@@ -613,14 +620,19 @@ private fun WikiRichTextInlineSegment(
                         }
                         val end = length
                         if (end > start) {
-                            ranges += start until end
+                            ranges += (start until end) to span.kind
                         }
                     }
 
                     is WikiInlineSpan.SourceBadge -> {
                         val items = span.resolvedItems
+                        val badgeToneColor = when (span.kind) {
+                            WikiInlineSpan.SourceCitationKind.VERIFIED -> verifiedCitationColor
+                            WikiInlineSpan.SourceCitationKind.DUBIOUS -> dubiousCitationColor
+                            WikiInlineSpan.SourceCitationKind.FANWORK -> fanworkCitationColor
+                        }
                         val bracketStyle = SpanStyle(
-                            color = tertiaryColor.copy(alpha = 0.85f),
+                            color = badgeToneColor.copy(alpha = 0.85f),
                             fontSize = 10.sp,
                             fontWeight = FontWeight.Medium,
                             baselineShift = BaselineShift.Superscript
@@ -645,9 +657,13 @@ private fun WikiRichTextInlineSegment(
                             }
                             withStyle(
                                 SpanStyle(
-                                    color = if (item.isRedLink) redLinkColor else tertiaryColor.copy(alpha = 0.90f),
+                                    color = if (item.isRedLink) redLinkColor else badgeToneColor.copy(alpha = 0.92f),
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium,
+                                    fontWeight = if (span.kind == WikiInlineSpan.SourceCitationKind.DUBIOUS) {
+                                        FontWeight.SemiBold
+                                    } else {
+                                        FontWeight.Medium
+                                    },
                                     baselineShift = BaselineShift.Superscript
                                 )
                             ) {
@@ -729,7 +745,57 @@ private fun WikiRichTextInlineSegment(
                         pop()
                         val end = length
                         if (end > start) {
-                            ranges += start until end
+                            ranges += (start until end) to WikiInlineSpan.SourceCitationKind.FANWORK
+                        }
+                    }
+
+                    is WikiInlineSpan.InlineImage -> {
+                        val id = "img_${inlineImageCounter++}"
+                        val rawW = (span.widthPx ?: 24).coerceAtLeast(8)
+                        val rawH = (span.heightPx ?: 24).coerceAtLeast(8)
+                        val boost = if (rawH <= 36 && rawW <= 96) 1.25f else 1.0f
+                        val scale = boost * fontScale.coerceIn(0.85f, 1.35f)
+                        var targetW = rawW * scale
+                        var targetH = rawH * scale
+                        val maxH = 48f
+                        val maxW = 144f
+                        if (targetH > maxH) {
+                            val ratio = maxH / targetH
+                            targetH = maxH
+                            targetW *= ratio
+                        }
+                        if (targetW > maxW) {
+                            val ratio = maxW / targetW
+                            targetW = maxW
+                            targetH *= ratio
+                        }
+                        val widthSp = with(density) { targetW.coerceAtLeast(10f).dp.toSp() }
+                        val heightSp = with(density) { targetH.coerceAtLeast(8f).dp.toSp() }
+                        val isPixelArt = (span.widthPx ?: 999) <= 64 && (span.heightPx ?: 999) <= 64
+
+                        contentMap[id] = InlineTextContent(
+                            placeholder = Placeholder(
+                                width = widthSp,
+                                height = heightSp,
+                                placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                            )
+                        ) {
+                            AsyncImage(
+                                model = span.url,
+                                contentDescription = span.alt,
+                                contentScale = ContentScale.Fit,
+                                filterQuality = if (isPixelArt) FilterQuality.None else FilterQuality.Low,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        val linkTarget = span.linkTarget
+                        if (!linkTarget.isNullOrBlank()) {
+                            pushStringAnnotation(tag = "WIKI", annotation = linkTarget)
+                        }
+                        appendInlineContent(id, if (span.alt.isNotBlank()) "[${span.alt}]" else " ")
+                        if (!linkTarget.isNullOrBlank()) {
+                            pop()
                         }
                     }
                 }
@@ -763,10 +829,19 @@ private fun WikiRichTextInlineSegment(
                     val horizPad = 2.dp.toPx()
                     val dashEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.5.dp.toPx()), 0f)
                     val strokeW = 1.dp.toPx()
-                    val fillCol = tertiaryColor.copy(alpha = 0.10f)
-                    val underlineCol = tertiaryColor.copy(alpha = 0.42f)
 
-                    for (range in scopeRanges) {
+                    for ((range, kind) in scopeRanges) {
+                        val accentCol = when (kind) {
+                            WikiInlineSpan.SourceCitationKind.VERIFIED -> verifiedCitationColor
+                            WikiInlineSpan.SourceCitationKind.DUBIOUS -> dubiousCitationColor
+                            WikiInlineSpan.SourceCitationKind.FANWORK -> fanworkCitationColor
+                        }
+                        val fillCol = accentCol.copy(
+                            alpha = if (kind == WikiInlineSpan.SourceCitationKind.DUBIOUS) 0.16f else 0.10f
+                        )
+                        val underlineCol = accentCol.copy(
+                            alpha = if (kind == WikiInlineSpan.SourceCitationKind.DUBIOUS) 0.62f else 0.44f
+                        )
                         val safeStart = range.first.coerceIn(0, totalLen - 1)
                         val safeEndExcl = (range.last + 1).coerceIn(safeStart + 1, totalLen)
                         val startLine = layout.getLineForOffset(safeStart)

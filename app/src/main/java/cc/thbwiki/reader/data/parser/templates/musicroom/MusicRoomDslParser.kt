@@ -321,17 +321,24 @@ object MusicRoomDslParser {
         for (child in root.children()) {
             val tag = child.tagName().lowercase()
             when {
-                tag in setOf("h2", "h3", "h4") -> {
+                tag in setOf("h1", "h2", "h3", "h4", "h5", "h6") ||
+                    (tag == "div" && child.hasClass("mw-heading") && child.selectFirst("> h1, > h2, > h3, > h4, > h5, > h6") != null) -> {
                     flushTrack()
                     if (tracks.isNotEmpty()) {
                         out += WikiBlock.MusicRoomSection(tracks.toList())
                         tracks.clear()
                     }
-                    val level = tag.substring(1).toIntOrNull() ?: 2
-                    val headline = child.selectFirst(".mw-headline")
-                    val text = (headline ?: child).text().trim()
+                    val headingEl = if (tag == "div") {
+                        child.selectFirst("> h1, > h2, > h3, > h4, > h5, > h6")!!
+                    } else {
+                        child
+                    }
+                    val level = headingEl.tagName().substring(1).toIntOrNull() ?: 2
+                    val headline = headingEl.selectFirst(".mw-headline")
+                    val text = (headline ?: headingEl).text().trim()
+                    val anchor = headline?.id()?.takeIf { it.isNotBlank() } ?: headingEl.id().orEmpty()
                     if (text.isNotBlank()) {
-                        out += WikiBlock.Heading(level = level, text = text, anchor = headline?.id().orEmpty())
+                        out += WikiBlock.Heading(level = level, text = text, anchor = anchor)
                     }
                 }
                 child.hasClass("navbox") -> {
@@ -373,7 +380,11 @@ object MusicRoomDslParser {
                         }
                     }
                 }
-                tag == "p" && (child.wholeText().contains("titleJA") || child.wholeText().contains("titleZH") || child.wholeText().contains("category") || hasTrack) -> {
+                tag == "p" && (
+                    hasTrack ||
+                        Regex("""(?m)^\s*(?:category|titleJA\s*=|titleZH\s*=)""", RegexOption.IGNORE_CASE)
+                            .containsMatchIn(child.wholeText())
+                    ) -> {
                     consumeMusicRoomNodes(child.childNodes())
                 }
                 else -> {

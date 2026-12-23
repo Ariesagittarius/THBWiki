@@ -5,6 +5,7 @@ import cc.thbwiki.reader.analytics.AnalyticsBridge
 import cc.thbwiki.reader.data.local.AppDatabase
 import cc.thbwiki.reader.data.local.ReaderPreferences
 import cc.thbwiki.reader.data.network.ThbWikiApiClient
+import cc.thbwiki.reader.data.network.ThbWikiSiteConfig
 import cc.thbwiki.reader.data.repository.WikiRepository
 import cc.thbwiki.reader.ui.components.InlineAudioController
 import coil.ImageLoader
@@ -32,10 +33,13 @@ class ThbWikiApp : Application(), ImageLoaderFactory {
             .readTimeout(25, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .addInterceptor { chain ->
-                val req = chain.request().newBuilder()
-                    .header("User-Agent", ThbWikiApiClient.USER_AGENT)
-                    .build()
-                chain.proceed(req)
+                val orig = chain.request()
+                val reqBuilder = orig.newBuilder()
+                    .header("User-Agent", ThbWikiSiteConfig.USER_AGENT)
+                if (ThbWikiSiteConfig.isSiteOrMediaHost(orig.url.host) && orig.header("Referer") == null) {
+                    reqBuilder.header("Referer", ThbWikiSiteConfig.REFERER)
+                }
+                chain.proceed(reqBuilder.build())
             }
             .build()
 
