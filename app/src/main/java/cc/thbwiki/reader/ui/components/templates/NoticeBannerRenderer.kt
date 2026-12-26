@@ -1,19 +1,18 @@
 package cc.thbwiki.reader.ui.components.templates
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoStories
@@ -87,19 +86,25 @@ fun WikiNoticeBannerCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IntrinsicSize.Min)
-                .padding(start = 10.dp, end = 16.dp, top = 13.dp, bottom = 13.dp),
+                .drawBehind {
+                    val barX = 10.dp.toPx()
+                    val vPad = 13.dp.toPx()
+                    val barW = 4.5.dp.toPx()
+                    val barH = (size.height - vPad * 2f).coerceAtLeast(0f)
+                    if (barH > 0f) {
+                        val radius = barW / 2f
+                        drawRoundRect(
+                            color = accentColor,
+                            topLeft = Offset(barX, vPad),
+                            size = Size(barW, barH),
+                            cornerRadius = CornerRadius(radius, radius)
+                        )
+                    }
+                }
+                .padding(start = 26.5.dp, end = 16.dp, top = 13.dp, bottom = 13.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .width(4.5.dp)
-                    .fillMaxHeight()
-                    .clip(CircleShape)
-                    .background(accentColor)
-            )
-
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),

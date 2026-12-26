@@ -9,6 +9,7 @@ import cc.thbwiki.reader.data.model.HomePortalData
 import cc.thbwiki.reader.data.network.ThbWikiSiteConfig
 import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
+import cc.thbwiki.reader.data.settings.ThbContentRatingHtmlPreprocessor
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import java.net.URLDecoder
@@ -31,7 +32,7 @@ object HomePortalParser {
         todayYmd: Int = currentLocalYmd()
     ): HomePortalData {
         if (html.isBlank()) return HomePortalData()
-        val doc = Jsoup.parseBodyFragment(html)
+        val doc = Jsoup.parseBodyFragment(ThbContentRatingHtmlPreprocessor.preprocess(html))
 
         val banners = parseBanners(doc, ctx, todayYmd)
 
@@ -58,11 +59,17 @@ object HomePortalParser {
             val target = ctx.extractWikiTarget(titleA) ?: return@mapNotNull null
             val title = titleA.text().trim()
             val circle = links.getOrNull(1)?.text()?.trim().orEmpty()
+            val itemRating = ThbContentRatingHtmlPreprocessor.extractContentRating(coverImg)
+                .takeIf { it.isRestricted }
+                ?: ThbContentRatingHtmlPreprocessor.extractContentRating(item)
+                    .takeIf { it.isRestricted }
+                ?: ThbContentRatingHtmlPreprocessor.extractRatingFromText(item.text())
             HomeDoujinItem(
                 title = title,
                 targetPage = target,
                 circle = circle,
-                coverUrl = coverUrl
+                coverUrl = coverUrl,
+                contentRating = itemRating
             )
         }.distinctBy { it.targetPage }.take(12)
 
@@ -198,14 +205,11 @@ object HomePortalParser {
     private fun decodeWikiPathToPage(rawPath: String): String? {
         val trimmed = rawPath.trim()
         if (trimmed.isBlank()) return null
-        val rawTitle = when {
-            trimmed.contains("title=") -> trimmed.substringAfter("title=").substringBefore("&").substringBefore("#")
-            else -> trimmed.removePrefix("/").substringBefore("#").substringBefore("?")
-        }
-        if (rawTitle.isBlank()) return null
-        val decoded = runCatching {
-            URLDecoder.decode(rawTitle, "UTF-8").replace('_', ' ').trim()
-        }.getOrElse { rawTitle.replace('_', ' ').trim() }
+        val targetRef = cc.thbwiki.reader.data.model.WikiTargetRef.parseInternalPath(
+            internalPath = if (trimmed.startsWith("/")) trimmed else "/$trimmed",
+            excludeSpecialAndFilePathStyle = false
+        ) ?: return null
+        val decoded = targetRef.pageTitle
         if (decoded.isBlank() ||
             decoded.startsWith("特殊:") ||
             decoded.startsWith("Special:", ignoreCase = true) ||
@@ -214,7 +218,7 @@ object HomePortalParser {
         ) {
             return null
         }
-        return decoded
+        return targetRef.toRouteTarget()
     }
 
     private fun isSlideActiveOn(

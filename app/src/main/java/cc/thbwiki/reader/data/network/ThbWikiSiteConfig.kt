@@ -1,6 +1,7 @@
 package cc.thbwiki.reader.data.network
 
 import cc.thbwiki.reader.BuildConfig
+import cc.thbwiki.reader.data.model.WikiQueryParams
 import java.net.URI
 import java.net.URLEncoder
 
@@ -72,14 +73,23 @@ object ThbWikiSiteConfig {
     }
 
     /** Builds a canonical article URL on the active [SITE_BASE], preserving `/` subpage separators. */
-    fun articleUrl(title: String): String {
+    fun articleUrl(title: String): String = articleUrl(title, emptyMap())
+
+    /**
+     * Builds a canonical article URL on the active [SITE_BASE], preserving `/` subpage separators
+     * and optional custom `#urlget` query parameters.
+     */
+    fun articleUrl(title: String, queryParams: Map<String, String>): String {
         val clean = title.trim().replace(' ', '_')
         if (clean.isBlank()) return SITE_BASE
         val encodedPath = clean.split('/').joinToString("/") { segment ->
             runCatching { URLEncoder.encode(segment, "UTF-8").replace("+", "%20") }
                 .getOrDefault(segment)
         }
-        return "$SITE_BASE/$encodedPath"
+        val baseUrl = "$SITE_BASE/$encodedPath"
+        if (queryParams.isEmpty()) return baseUrl
+        val encodedQuery = WikiQueryParams.encodeQueryString(queryParams)
+        return if (encodedQuery.isNotBlank()) "$baseUrl?$encodedQuery" else baseUrl
     }
 
     /**

@@ -3,25 +3,26 @@ package cc.thbwiki.reader.ui.components.templates
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
+import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.ui.components.WikiRichText
+import cc.thbwiki.reader.ui.components.expressivePressMotion
 import coil.compose.AsyncImage
 
 /**
@@ -50,17 +52,37 @@ fun BilingualBannerBar(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.52f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        shape = MaterialTheme.shapes.small,
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.48f),
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp)
     ) {
+        val hasBoth = banner.jaSpans.isNotEmpty() && banner.zhSpans.isNotEmpty()
+        val dividerColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(IntrinsicSize.Min)
+                .then(
+                    if (hasBoth) {
+                        Modifier.drawBehind {
+                            val vPad = 10.dp.toPx()
+                            val contentH = (size.height - vPad * 2f).coerceAtLeast(0f)
+                            val lineH = contentH * 0.85f
+                            val topY = vPad + (contentH - lineH) * 0.5f
+                            val x = size.width * 0.5f
+                            drawLine(
+                                color = dividerColor,
+                                start = Offset(x, topY),
+                                end = Offset(x, topY + lineH),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -68,7 +90,7 @@ fun BilingualBannerBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 10.dp)
+                        .padding(end = if (hasBoth) 10.5.dp else 0.dp)
                 ) {
                     WikiRichText(
                         spans = banner.jaSpans,
@@ -86,19 +108,11 @@ fun BilingualBannerBar(
                     )
                 }
             }
-            if (banner.jaSpans.isNotEmpty() && banner.zhSpans.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .fillMaxHeight(0.85f)
-                        .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
-                )
-            }
             if (banner.zhSpans.isNotEmpty()) {
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = if (banner.jaSpans.isNotEmpty()) 10.dp else 0.dp)
+                        .padding(start = if (hasBoth) 10.5.dp else 0.dp)
                 ) {
                     WikiRichText(
                         spans = banner.zhSpans,
@@ -138,48 +152,120 @@ fun MediaShowcaseCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.52f)),
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp)
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            // Media area
+            // Media stage
             when (showcase.images.size) {
                 0 -> Unit
                 1 -> {
                     val img = showcase.images.first()
-                    AsyncImage(
-                        model = img.thumbnailUrl,
-                        contentDescription = img.caption,
-                        contentScale = ContentScale.Fit,
+                    val interaction = remember(img.thumbnailUrl) { MutableInteractionSource() }
+                    cc.thbwiki.reader.ui.components.RatedImageGate(
+                        imageKey = img.thumbnailUrl,
+                        rating = img.contentRating,
+                        shape = MaterialTheme.shapes.small,
+                        minHeight = 148.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        AsyncImage(
+                            model = img.thumbnailUrl,
+                            contentDescription = img.caption,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 140.dp, max = 260.dp)
+                                .expressivePressMotion(interaction, pressedScale = 0.985f)
+                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .clickable(
+                                    interactionSource = interaction,
+                                    indication = androidx.compose.material3.ripple()
+                                ) { onImageClick(img) }
+                        )
+                    }
+                }
+                2 -> {
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 140.dp, max = 260.dp)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f))
-                            .clickable { onImageClick(img) }
-                    )
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        showcase.images.forEach { img ->
+                            val interaction = remember(img.thumbnailUrl) { MutableInteractionSource() }
+                            cc.thbwiki.reader.ui.components.RatedImageGate(
+                                imageKey = img.thumbnailUrl,
+                                rating = img.contentRating,
+                                shape = MaterialTheme.shapes.small,
+                                minHeight = 172.dp,
+                                compact = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(172.dp)
+                            ) {
+                                AsyncImage(
+                                    model = img.thumbnailUrl,
+                                    contentDescription = img.caption,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .expressivePressMotion(interaction)
+                                        .clip(MaterialTheme.shapes.small)
+                                        .clickable(
+                                            interactionSource = interaction,
+                                            indication = androidx.compose.material3.ripple()
+                                        ) { onImageClick(img) }
+                                )
+                            }
+                        }
+                    }
                 }
                 else -> {
-                    LazyRow(
+                    val carouselState = rememberCarouselState { showcase.images.size }
+                    HorizontalMultiBrowseCarousel(
+                        state = carouselState,
+                        preferredItemWidth = 220.dp,
+                        itemSpacing = 10.dp,
                         contentPadding = PaddingValues(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.35f))
-                    ) {
-                        items(showcase.images) { img ->
-                            AsyncImage(
-                                model = img.thumbnailUrl,
-                                contentDescription = img.caption,
-                                contentScale = ContentScale.Fit,
+                            .height(204.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    ) { index ->
+                        val img = showcase.images[index]
+                        val interaction = remember(img.thumbnailUrl) { MutableInteractionSource() }
+                        cc.thbwiki.reader.ui.components.RatedImageGate(
+                            imageKey = img.thumbnailUrl,
+                            rating = img.contentRating,
+                            shape = MaterialTheme.shapes.medium,
+                            minHeight = 180.dp,
+                            compact = true,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .maskClip(MaterialTheme.shapes.medium)
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .height(180.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onImageClick(img) }
-                            )
+                                    .fillMaxSize()
+                                    .expressivePressMotion(interaction, pressedScale = 0.98f)
+                                    .clickable(
+                                        interactionSource = interaction,
+                                        indication = androidx.compose.material3.ripple()
+                                    ) { onImageClick(img) }
+                            ) {
+                                AsyncImage(
+                                    model = img.thumbnailUrl,
+                                    contentDescription = img.caption,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
                     }
                 }

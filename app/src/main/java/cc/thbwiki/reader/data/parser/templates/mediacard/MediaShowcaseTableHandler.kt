@@ -5,6 +5,7 @@ import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.parser.templates.TableTemplateHandler
 import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
+import cc.thbwiki.reader.data.settings.ThbContentRatingHtmlPreprocessor
 import org.jsoup.nodes.Element
 
 /**
@@ -132,7 +133,8 @@ object MediaShowcaseTableHandler : TableTemplateHandler {
             out += GalleryImage(
                 thumbnailUrl = src,
                 fullUrl = ctx.deriveFullImageUrl(src),
-                caption = cap
+                caption = cap,
+                contentRating = ThbContentRatingHtmlPreprocessor.extractContentRating(img)
             )
         }
         return out

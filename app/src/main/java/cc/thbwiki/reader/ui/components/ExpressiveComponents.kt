@@ -1,6 +1,8 @@
 package cc.thbwiki.reader.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -27,8 +29,9 @@ import androidx.compose.foundation.text.ClickableText
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -42,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,11 +59,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
@@ -70,6 +83,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
@@ -129,11 +143,12 @@ fun ExpressiveSpringCard(
     shape: RoundedCornerShape = RoundedCornerShape(22.dp),
     content: @Composable () -> Unit
 ) {
+    val reduceMotion = cc.thbwiki.reader.ui.theme.LocalThbReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.972f else 1f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        targetValue = if (pressed && !reduceMotion) 0.972f else 1f,
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "springCardScale"
     )
 
@@ -199,11 +214,19 @@ fun NamespacePill(
     modifier: Modifier = Modifier
 ) {
     val ns = WikiNamespace.fromId(namespaceId)
-    val (bg, fg) = when (ns) {
-        WikiNamespace.DIALOGUE -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
-        WikiNamespace.LYRICS -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        WikiNamespace.OMAKETXT -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
-        else -> MaterialTheme.colorScheme.surfaceContainer to MaterialTheme.colorScheme.onSurfaceVariant
+    val isTalk = cc.thbwiki.reader.data.model.WikiNamespaceMapper.isTalkNamespace(namespaceId)
+    val label = cc.thbwiki.reader.data.model.WikiNamespaceMapper.labelForId(namespaceId)
+    val (bg, fg) = when {
+        isTalk || namespaceId == 2600 ->
+            MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        ns == WikiNamespace.DIALOGUE ->
+            MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        ns == WikiNamespace.LYRICS ->
+            MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        ns == WikiNamespace.OMAKETXT ->
+            MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
+        else ->
+            MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
     }
     Surface(
         modifier = modifier,
@@ -211,9 +234,11 @@ fun NamespacePill(
         color = bg
     ) {
         Text(
-            text = ns.label,
+            text = label,
             style = MaterialTheme.typography.labelSmall,
             color = fg,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
         )
     }
@@ -303,19 +328,46 @@ fun WikiPageCard(
 @Composable
 fun TouhouStarSectionHeader(
     title: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    titleSpans: List<WikiInlineSpan> = emptyList(),
+    fontScale: Float = 1f,
+    revealedHeimuIds: Set<String> = emptySet(),
+    onToggleHeimu: (String) -> Unit = {},
+    onWikiLinkClick: (String) -> Unit = {},
+    onRedLinkClick: (String) -> Unit = {},
+    onExternalLinkClick: (String) -> Unit = {},
+    onFootnoteClick: (String) -> Unit = {}
 ) {
-    Text(
-        text = title,
-        style = MaterialTheme.typography.headlineSmall.copy(
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.15).sp
-        ),
-        color = MaterialTheme.colorScheme.primary,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 26.dp, bottom = 6.dp)
+    val headingStyle = MaterialTheme.typography.headlineSmall.copy(
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.15).sp,
+        color = MaterialTheme.colorScheme.primary
     )
+    if (titleSpans.isNotEmpty()) {
+        WikiRichText(
+            spans = titleSpans,
+            style = headingStyle,
+            fontScale = fontScale,
+            revealedHeimuIds = revealedHeimuIds,
+            onToggleHeimu = onToggleHeimu,
+            onWikiLinkClick = onWikiLinkClick,
+            onRedLinkClick = onRedLinkClick,
+            onExternalLinkClick = onExternalLinkClick,
+            onFootnoteClick = onFootnoteClick,
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = 26.dp, bottom = 6.dp)
+        )
+    } else {
+        Text(
+            text = title,
+            style = headingStyle,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = 26.dp, bottom = 6.dp)
+        )
+    }
 }
 
 private fun parseSafeColorHex(hex: String?): Color? {
@@ -381,6 +433,7 @@ fun WikiRichText(
 ) {
     val segments = remember(spans) { splitRichSegments(spans) }
     var activeTooltip by remember(spans) { mutableStateOf<String?>(null) }
+    var lastTooltipText by remember(spans) { mutableStateOf("") }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         segments.forEach { segment ->
@@ -405,15 +458,24 @@ fun WikiRichText(
                         onExternalLinkClick = onExternalLinkClick,
                         onFootnoteClick = onFootnoteClick,
                         onTooltipToggle = { hint ->
-                            activeTooltip = if (activeTooltip == hint) null else hint
+                            if (activeTooltip == hint) {
+                                activeTooltip = null
+                            } else {
+                                lastTooltipText = hint
+                                activeTooltip = hint
+                            }
                         }
                     )
                 }
             }
         }
-        activeTooltip?.let { tip ->
+        AnimatedVisibility(
+            visible = activeTooltip != null,
+            enter = wikiExpandTransition(),
+            exit = wikiCollapseTransition()
+        ) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -430,7 +492,7 @@ fun WikiRichText(
                         color = MaterialTheme.colorScheme.onTertiaryContainer
                     )
                     Text(
-                        text = tip,
+                        text = lastTooltipText,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = (12.5f * fontScale).sp),
                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                         modifier = Modifier.weight(1f)
@@ -455,15 +517,18 @@ private fun WikiRichTextInlineSegment(
     onTooltipToggle: (String) -> Unit
 ) {
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
     val primaryColor = MaterialTheme.colorScheme.primary
     val tertiaryColor = MaterialTheme.colorScheme.tertiary
     val externalColor = MaterialTheme.colorScheme.tertiary
     val onSurface = MaterialTheme.colorScheme.onSurface
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
+    val outlineVariant = MaterialTheme.colorScheme.outlineVariant
     val surfaceHigh = MaterialTheme.colorScheme.surfaceContainerHigh
     val surfaceHighest = MaterialTheme.colorScheme.surfaceContainerHighest
     val secondaryContainer = MaterialTheme.colorScheme.secondaryContainer
     val onSecondaryContainer = MaterialTheme.colorScheme.onSecondaryContainer
+    val currentOnExternalLinkClick by rememberUpdatedState(onExternalLinkClick)
     val isDarkTheme = cc.thbwiki.reader.ui.theme.LocalThbDarkTheme.current
     val redLinkColor = if (isDarkTheme) ThbColors.RedLinkDark else ThbColors.RedLink
     val heimuMaskColor = if (isDarkTheme) ThbColors.HeimuMaskDark else ThbColors.HeimuMask
@@ -477,9 +542,28 @@ private fun WikiRichTextInlineSegment(
         15.sp
     }
     val scaledFontSize = baseFontSize * fontScale
+    val defaultTextColor = style.color.takeOrElse { onSurface }
+    val defaultFontWeight = style.fontWeight ?: FontWeight.Normal
     val mathTextSizePx = with(density) { (scaledFontSize * 1.06f).toPx() }
     val mathPadPx = with(density) { 2.dp.roundToPx() }
-    val onSurfaceArgb = onSurface.toArgb()
+    val onSurfaceArgb = defaultTextColor.toArgb()
+
+    val maxInlineScale = remember(spans) {
+        var maxScale = 1f
+        for (span in spans) {
+            val s = when (span) {
+                is WikiInlineSpan.Text -> when {
+                    kotlin.math.abs(span.fontScale - 1f) > 0.04f -> span.fontScale
+                    span.large -> 1.18f
+                    else -> 1f
+                }
+                is WikiInlineSpan.Link -> span.fontScale
+                else -> 1f
+            }
+            if (s > maxScale) maxScale = s
+        }
+        maxScale
+    }
 
     val (annotated, scopeRanges, inlineContent) = remember(
         spans,
@@ -487,7 +571,8 @@ private fun WikiRichTextInlineSegment(
         primaryColor,
         tertiaryColor,
         dubiousCitationColor,
-        onSurface,
+        defaultTextColor,
+        defaultFontWeight,
         isDarkTheme,
         fontScale,
         mathTextSizePx,
@@ -497,6 +582,18 @@ private fun WikiRichTextInlineSegment(
         val contentMap = mutableMapOf<String, InlineTextContent>()
         var mathCounter = 0
         var inlineImageCounter = 0
+        var searchActionCounter = 0
+
+        fun buildTextShadow(shadowColorHex: String?, blurDp: Float): Shadow? {
+            if (shadowColorHex.isNullOrBlank()) return null
+            val col = parseSafeColorHex(shadowColorHex) ?: return null
+            val blurPx = with(density) { blurDp.coerceIn(1.5f, 14f).dp.toPx() }
+            return Shadow(
+                color = col.copy(alpha = if (isDarkTheme) 0.90f else 0.78f),
+                offset = Offset.Zero,
+                blurRadius = blurPx
+            )
+        }
 
         val str = buildAnnotatedString {
             fun appendSpan(span: WikiInlineSpan) {
@@ -512,10 +609,15 @@ private fun WikiRichTextInlineSegment(
                             span.underline -> TextDecoration.Underline
                             else -> TextDecoration.None
                         }
+                        val effectiveScale = when {
+                            kotlin.math.abs(span.fontScale - 1f) > 0.04f -> span.fontScale
+                            span.large -> 1.18f
+                            span.small -> 0.84f
+                            else -> 1f
+                        }
                         val resolvedSize = when {
                             span.superscript || span.subscript -> (scaledFontSize * 0.76f)
-                            span.large -> (scaledFontSize * 1.18f)
-                            span.small -> (scaledFontSize * 0.84f)
+                            kotlin.math.abs(effectiveScale - 1f) > 0.04f -> (scaledFontSize * effectiveScale)
                             else -> androidx.compose.ui.unit.TextUnit.Unspecified
                         }
                         val resolvedShift = when {
@@ -523,16 +625,34 @@ private fun WikiRichTextInlineSegment(
                             span.subscript -> BaselineShift.Subscript
                             else -> null
                         }
+                        val resolvedBg = when {
+                            span.code -> surfaceHigh
+                            !span.backgroundColorHex.isNullOrBlank() ->
+                                parseSafeColorHex(span.backgroundColorHex)?.copy(alpha = if (isDarkTheme) 0.28f else 0.22f)
+                                    ?: Color.Unspecified
+                            else -> Color.Unspecified
+                        }
+                        val resolvedWeight = when {
+                            span.bold -> FontWeight.Bold
+                            effectiveScale >= 1.15f && defaultFontWeight == FontWeight.Normal -> FontWeight.SemiBold
+                            else -> defaultFontWeight
+                        }
+                        val resolvedColor = customColor ?: if (span.small && style.color == Color.Unspecified) {
+                            onSurfaceVariant
+                        } else {
+                            defaultTextColor
+                        }
                         withStyle(
                             SpanStyle(
-                                color = customColor ?: if (span.small) onSurfaceVariant else onSurface,
-                                fontWeight = if (span.bold || span.large) FontWeight.SemiBold else FontWeight.Normal,
+                                color = resolvedColor,
+                                fontWeight = resolvedWeight,
                                 fontStyle = if (span.italic) FontStyle.Italic else FontStyle.Normal,
                                 textDecoration = decoration,
                                 fontFamily = if (span.code) FontFamily.Monospace else null,
-                                background = if (span.code) surfaceHigh else Color.Unspecified,
+                                background = resolvedBg,
                                 fontSize = resolvedSize,
-                                baselineShift = resolvedShift
+                                baselineShift = resolvedShift,
+                                shadow = buildTextShadow(span.shadowColorHex, span.shadowBlurDp)
                             )
                         ) {
                             append(span.text)
@@ -546,17 +666,36 @@ private fun WikiRichTextInlineSegment(
                             else -> "WIKI"
                         }
                         val payload = if (span.isExternal) span.externalUrl.orEmpty() else span.targetPage
+                        val customLinkColor = if (!span.isRedLink) {
+                            parseSafeColorHex(span.colorHex)?.let { adaptInlineColorForTheme(it, isDarkTheme) }
+                        } else null
                         val linkColor = when {
                             span.isRedLink -> redLinkColor
+                            customLinkColor != null -> customLinkColor
                             span.isExternal -> externalColor
                             else -> primaryColor
+                        }
+                        val linkDecoration = when {
+                            span.strikethrough && span.underline ->
+                                TextDecoration.combine(listOf(TextDecoration.LineThrough, TextDecoration.Underline))
+                            span.strikethrough -> TextDecoration.LineThrough
+                            span.underline -> TextDecoration.Underline
+                            else -> TextDecoration.None
+                        }
+                        val linkSize = if (kotlin.math.abs(span.fontScale - 1f) > 0.04f) {
+                            scaledFontSize * span.fontScale
+                        } else {
+                            androidx.compose.ui.unit.TextUnit.Unspecified
                         }
                         pushStringAnnotation(tag = tag, annotation = payload)
                         withStyle(
                             SpanStyle(
                                 color = linkColor,
-                                fontWeight = if (span.bold) FontWeight.SemiBold else FontWeight.Medium,
-                                textDecoration = TextDecoration.None
+                                fontWeight = if (span.bold) FontWeight.Bold else FontWeight.Medium,
+                                fontStyle = if (span.italic) FontStyle.Italic else FontStyle.Normal,
+                                textDecoration = linkDecoration,
+                                fontSize = linkSize,
+                                shadow = buildTextShadow(span.shadowColorHex, span.shadowBlurDp)
                             )
                         ) {
                             append(span.text)
@@ -751,14 +890,16 @@ private fun WikiRichTextInlineSegment(
 
                     is WikiInlineSpan.InlineImage -> {
                         val id = "img_${inlineImageCounter++}"
-                        val rawW = (span.widthPx ?: 24).coerceAtLeast(8)
-                        val rawH = (span.heightPx ?: 24).coerceAtLeast(8)
-                        val boost = if (rawH <= 36 && rawW <= 96) 1.25f else 1.0f
+                        val isUserAvatar = span.url.contains("avatar.thbwiki.cc/", ignoreCase = true) ||
+                            span.url.contains("/avatars/", ignoreCase = true)
+                        val rawW = (span.widthPx ?: if (isUserAvatar) 20 else 24).coerceAtLeast(8)
+                        val rawH = (span.heightPx ?: if (isUserAvatar) 20 else 24).coerceAtLeast(8)
+                        val boost = if (isUserAvatar) 1.0f else if (rawH <= 36 && rawW <= 96) 1.25f else 1.0f
                         val scale = boost * fontScale.coerceIn(0.85f, 1.35f)
                         var targetW = rawW * scale
                         var targetH = rawH * scale
-                        val maxH = 48f
-                        val maxW = 144f
+                        val maxH = if (isUserAvatar) 24f else 48f
+                        val maxW = if (isUserAvatar) 24f else 144f
                         if (targetH > maxH) {
                             val ratio = maxH / targetH
                             targetH = maxH
@@ -771,7 +912,7 @@ private fun WikiRichTextInlineSegment(
                         }
                         val widthSp = with(density) { targetW.coerceAtLeast(10f).dp.toSp() }
                         val heightSp = with(density) { targetH.coerceAtLeast(8f).dp.toSp() }
-                        val isPixelArt = (span.widthPx ?: 999) <= 64 && (span.heightPx ?: 999) <= 64
+                        val isPixelArt = !isUserAvatar && (span.widthPx ?: 999) <= 64 && (span.heightPx ?: 999) <= 64
 
                         contentMap[id] = InlineTextContent(
                             placeholder = Placeholder(
@@ -780,13 +921,44 @@ private fun WikiRichTextInlineSegment(
                                 placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
                             )
                         ) {
-                            AsyncImage(
-                                model = span.url,
-                                contentDescription = span.alt,
-                                contentScale = ContentScale.Fit,
-                                filterQuality = if (isPixelArt) FilterQuality.None else FilterQuality.Low,
-                                modifier = Modifier.fillMaxSize()
-                            )
+                            val maskedInline = shouldMaskRatedImage(span.url, span.contentRating)
+                            val revealController = LocalRatedImageRevealController.current
+                            if (maskedInline) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                        .clickable { revealController?.reveal(span.url) },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = span.contentRating.badgeLabel.ifBlank { "分级" },
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 9.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            } else {
+                                AsyncImage(
+                                    model = span.url,
+                                    contentDescription = span.alt,
+                                    contentScale = if (isUserAvatar) ContentScale.Crop else ContentScale.Fit,
+                                    filterQuality = when {
+                                        isUserAvatar -> FilterQuality.Medium
+                                        isPixelArt -> FilterQuality.None
+                                        else -> FilterQuality.Low
+                                    },
+                                    modifier = if (isUserAvatar) {
+                                        Modifier.fillMaxSize().clip(CircleShape)
+                                    } else {
+                                        Modifier.fillMaxSize()
+                                    }
+                                )
+                            }
                         }
 
                         val linkTarget = span.linkTarget
@@ -794,9 +966,67 @@ private fun WikiRichTextInlineSegment(
                             pushStringAnnotation(tag = "WIKI", annotation = linkTarget)
                         }
                         appendInlineContent(id, if (span.alt.isNotBlank()) "[${span.alt}]" else " ")
+                        if (isUserAvatar) {
+                            append(" ")
+                        }
                         if (!linkTarget.isNullOrBlank()) {
                             pop()
                         }
+                    }
+
+                    is WikiInlineSpan.SearchAction -> {
+                        val id = "search_action_${searchActionCounter++}"
+                        val scale = fontScale.coerceIn(0.88f, 1.32f)
+                        val pillW = (22f * scale).dp
+                        val pillH = (18f * scale).dp
+                        val iconSize = (11.5f * scale).dp
+                        val widthSp = with(density) { (pillW + 4.dp).toSp() }
+                        val heightSp = with(density) { pillH.toSp() }
+                        val actionLabel = span.label.ifBlank { "流通检索" }
+
+                        contentMap[id] = InlineTextContent(
+                            placeholder = Placeholder(
+                                width = widthSp,
+                                height = heightSp,
+                                placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                            )
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = surfaceHigh.copy(alpha = 0.85f),
+                                    border = BorderStroke(0.6.dp, outlineVariant.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .size(width = pillW, height = pillH)
+                                        .clip(CircleShape)
+                                        .semantics {
+                                            role = Role.Button
+                                            contentDescription = actionLabel
+                                        }
+                                        .clickable {
+                                            if (span.url.isNotBlank()) {
+                                                currentOnExternalLinkClick(span.url)
+                                            }
+                                        }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = actionLabel,
+                                            tint = onSurfaceVariant,
+                                            modifier = Modifier.size(iconSize)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        pushStringAnnotation(tag = "EXT", annotation = span.url)
+                        appendInlineContent(id, "[$actionLabel]")
+                        pop()
                     }
                 }
             }
@@ -808,15 +1038,24 @@ private fun WikiRichTextInlineSegment(
         Triple(str, ranges.toList(), contentMap.toMap())
     }
 
+    val resolvedLineHeight = if (style.lineHeight.isSpecified) {
+        val lineFactor = if (maxInlineScale > 1.25f) maxInlineScale.coerceAtMost(2.0f) else 1f
+        style.lineHeight * fontScale * lineFactor
+    } else {
+        style.lineHeight
+    }
     val scaledStyle = style.copy(
         fontSize = scaledFontSize,
-        lineHeight = style.lineHeight * fontScale,
-        color = onSurface
+        lineHeight = resolvedLineHeight,
+        color = defaultTextColor
     )
 
     var textLayoutResult by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
 
-    val baseModifier = Modifier
+    val needsFullWidth = style.textAlign == TextAlign.Center ||
+        style.textAlign == TextAlign.End ||
+        style.textAlign == TextAlign.Right
+    val baseModifier = (if (needsFullWidth) Modifier.fillMaxWidth() else Modifier)
         .let { m ->
             if (scopeRanges.isNotEmpty()) {
                 m.drawBehind {
@@ -893,9 +1132,15 @@ private fun WikiRichTextInlineSegment(
                         "WIKI" -> if (ann.item.isNotBlank()) onWikiLinkClick(ann.item)
                         "RED" -> onRedLinkClick(ann.item)
                         "EXT" -> if (ann.item.isNotBlank()) onExternalLinkClick(ann.item)
-                        "HEIMU" -> onToggleHeimu(ann.item)
+                        "HEIMU" -> {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleHeimu(ann.item)
+                        }
                         "FOOTNOTE" -> onFootnoteClick(ann.item)
-                        "TOOLTIP" -> onTooltipToggle(ann.item)
+                        "TOOLTIP" -> {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onTooltipToggle(ann.item)
+                        }
                     }
                 }
             }

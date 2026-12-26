@@ -143,6 +143,7 @@ object TemplateContract {
     const val CLASS_HOME_HOT_NEWS = "template-home-hot-news"
     const val CLASS_HOME_OFFICIAL_UPDATES = "template-home-official-updates"
     const val CLASS_HIDDEN_HEADING = "template-hidden-heading"
+    const val CLASS_WEB_ONLY = "template-web-only"
     const val CLASS_AGE_GATE = "template-age-gate"
 
     fun blockType(el: Element): String =
@@ -171,9 +172,16 @@ object TemplateContract {
             el.hasClass("cover-artwork-mobile") ||
             el.hasClass("bonus-image-mobile")
 
-    fun isExcludedFromNavbox(el: Element): Boolean =
+    fun isFilterWidget(el: Element): Boolean =
         el.id().equals("filter", ignoreCase = true) ||
             hasAnyClass(el, CLASS_NETA_FILTER, CLASS_LIST_FILTER)
+
+    fun isWebOnly(el: Element): Boolean =
+        el.hasClass(CLASS_WEB_ONLY) ||
+            el.attr(ATTR_FALLBACK).equals("web-interactive", ignoreCase = true)
+
+    fun isExcludedFromNavbox(el: Element): Boolean =
+        isFilterWidget(el) || isWebOnly(el)
 
     fun findSlot(container: Element, slotName: String, vararg fallbackClasses: String): Element? {
         container.selectFirst("[$ATTR_SLOT=\"$slotName\"]")?.let { return it }

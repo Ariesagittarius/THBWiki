@@ -48,6 +48,7 @@ object AlbumTracklistTableHandler : TableTemplateHandler {
         var currentTitleSpans: List<WikiInlineSpan> = emptyList()
         var currentTitlePlain = ""
         var currentDuration = ""
+        var currentTitleSearchActions: List<WikiInlineSpan.SearchAction> = emptyList()
         var currentFields = mutableListOf<AlbumTrackField>()
         var hasCurrent = false
 
@@ -60,7 +61,8 @@ object AlbumTracklistTableHandler : TableTemplateHandler {
                     titleSpans = currentTitleSpans,
                     titlePlain = currentTitlePlain,
                     duration = currentDuration,
-                    fields = currentFields.toList()
+                    fields = currentFields.toList(),
+                    searchActions = currentTitleSearchActions
                 )
             }
             currentNumber = ""
@@ -68,6 +70,7 @@ object AlbumTracklistTableHandler : TableTemplateHandler {
             currentTitleSpans = emptyList()
             currentTitlePlain = ""
             currentDuration = ""
+            currentTitleSearchActions = emptyList()
             currentFields = mutableListOf()
             hasCurrent = false
         }
@@ -90,8 +93,13 @@ object AlbumTracklistTableHandler : TableTemplateHandler {
                     .ifBlank { numTd?.attr("data-thb-track-no")?.trim().orEmpty() }
                     .ifBlank { numTd?.text()?.trim().orEmpty() }
                 currentKind = classifyTrackKind(numTd)
-                currentTitleSpans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(titleTd.childNodes()))
-                currentTitlePlain = titleTd.text().trim()
+                val rawTitleSpans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(titleTd.childNodes()))
+                val (cleanTitleSpans, extractedTitleActions) = extractSearchActions(rawTitleSpans, ctx)
+                currentTitleSpans = cleanTitleSpans
+                currentTitleSearchActions = extractedTitleActions.map { it.copy(isSimilarTrack = true) }
+                val titleClone = titleTd.clone()
+                titleClone.select(".thcsearchlinks, .${TemplateContract.CLASS_SEARCH_LINK}").remove()
+                currentTitlePlain = titleClone.text().trim()
                 val rawDur = timeTd?.text()?.trim().orEmpty()
                 currentDuration = if (rawDur == "-" || rawDur == "--:--" || rawDur == "00:00") "" else rawDur
                 hasCurrent = true
@@ -136,35 +144,80 @@ object AlbumTracklistTableHandler : TableTemplateHandler {
         val srcEls = textTd.select(".source")
 
         if (ogEls.isEmpty() && srcEls.isEmpty()) {
-            val spans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(textTd.childNodes()))
-            if (spans.isEmpty()) return null
-            return AlbumTrackField(label = label, spans = spans)
+            val rawSpans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(textTd.childNodes()))
+            val (cleanSpans, actions) = extractSearchActions(rawSpans, ctx)
+            if (cleanSpans.isEmpty() && actions.isEmpty()) return null
+            return AlbumTrackField(
+                label = label,
+                spans = cleanSpans,
+                searchActions = actions
+            )
         }
 
+        val collectedActions = mutableListOf<WikiInlineSpan.SearchAction>()
         val ogTracks = ogEls.mapNotNull { el ->
-            val s = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(el.childNodes()))
-            s.takeIf { it.isNotEmpty() }
+            val raw = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(el.childNodes()))
+            val (clean, actions) = extractSearchActions(raw, ctx)
+            collectedActions += actions
+            clean.takeIf { it.isNotEmpty() }
         }
         val sources = srcEls.mapNotNull { el ->
-            val s = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(el.childNodes()))
-            s.takeIf { it.isNotEmpty() }
+            val raw = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(el.childNodes()))
+            val (clean, actions) = extractSearchActions(raw, ctx)
+            collectedActions += actions
+            clean.takeIf { it.isNotEmpty() }
         }
 
-        // Preserve any non-`.ogmusic`/`.source` nodes (e.g. `span.thcsearchlinks` or primary track link)
+        // Preserve any non-`.ogmusic`/`.source` nodes and lift `SearchAction` icons to field tail
         val remainingNodes = mutableListOf<Node>()
         for (node in textTd.childNodes()) {
             if (node is Element && (node.hasClass("ogmusic") || node.hasClass("source"))) continue
             remainingNodes += node
         }
-        val remainingSpans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(remainingNodes))
+        val rawRemaining = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(remainingNodes))
+        val (remainingSpans, remainingActions) = extractSearchActions(rawRemaining, ctx)
+        val allActions = (remainingActions + collectedActions).distinctBy { it.url }
 
-        if (remainingSpans.isEmpty() && ogTracks.isEmpty() && sources.isEmpty()) return null
+        if (remainingSpans.isEmpty() && ogTracks.isEmpty() && sources.isEmpty() && allActions.isEmpty()) return null
         return AlbumTrackField(
             label = label,
             spans = remainingSpans,
             ogTracks = ogTracks,
-            sources = sources
+            sources = sources,
+            searchActions = allActions
         )
+    }
+
+    private fun extractSearchActions(
+        spans: List<WikiInlineSpan>,
+        ctx: TemplateParseContext
+    ): Pair<List<WikiInlineSpan>, List<WikiInlineSpan.SearchAction>> {
+        if (spans.none { it is WikiInlineSpan.SearchAction }) {
+            return spans to emptyList()
+        }
+        val clean = mutableListOf<WikiInlineSpan>()
+        val actions = mutableListOf<WikiInlineSpan.SearchAction>()
+        for (span in spans) {
+            if (span is WikiInlineSpan.SearchAction) {
+                actions += span
+            } else {
+                clean += span
+            }
+        }
+        val trimmed = ctx.trimLeadingTrailingBlankLines(clean).toMutableList()
+        // Trim trailing whitespace on the last text span left behind after lifting SearchAction
+        if (trimmed.isNotEmpty()) {
+            val last = trimmed.last()
+            if (last is WikiInlineSpan.Text) {
+                val stripped = last.text.trimEnd()
+                if (stripped.isEmpty()) {
+                    trimmed.removeAt(trimmed.lastIndex)
+                } else if (stripped != last.text) {
+                    trimmed[trimmed.lastIndex] = last.copy(text = stripped)
+                }
+            }
+        }
+        return trimmed to actions.distinctBy { it.url }
     }
 
     private fun classifyTrackKind(numTd: Element?): String {

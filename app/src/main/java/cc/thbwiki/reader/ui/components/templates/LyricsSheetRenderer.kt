@@ -1,5 +1,9 @@
 package cc.thbwiki.reader.ui.components.templates
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,16 +16,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,12 +40,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.WikiBlock
+import cc.thbwiki.reader.ui.components.WikiConnectedModeGroup
 import cc.thbwiki.reader.ui.components.WikiRichText
+import cc.thbwiki.reader.ui.components.wikiCollapseHorizontallyTransition
+import cc.thbwiki.reader.ui.components.wikiExpandHorizontallyTransition
+import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 
 /**
- * Material 3 Expressive anime-editorial lyrics booklet card for THBWiki `模板:歌词信息`
- * (`table.tt-type-lyrics`). Supports bilingual/original/translation mode switching and
- * optional synchronized timestamp badges.
+ * Material 3 Expressive editorial lyrics booklet for THBWiki `模板:歌词信息`
+ * (`table.tt-type-lyrics`). Features [WikiConnectedModeGroup] language switching,
+ * an official [FilterChip] timestamp toggle with horizontal slide transition, and
+ * spring-driven content sizing.
  */
 @Composable
 fun LyricsSheetCard(
@@ -61,10 +68,12 @@ fun LyricsSheetCard(
         mutableIntStateOf(if (sheet.hasTranslation) 0 else 1)
     } // 0=原译对照, 1=仅原文, 2=仅译文
     var showTime by rememberSaveable(sheet.title) { mutableStateOf(true) }
+    val reduceMotion = LocalThbReduceMotion.current
 
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 6.dp)
@@ -75,7 +84,7 @@ fun LyricsSheetCard(
                 .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Header row: lyrics badge + title + optional timecode toggle
+            // Header row: lyrics badge + title + official FilterChip timecode toggle
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -119,66 +128,43 @@ fun LyricsSheetCard(
                 }
 
                 if (sheet.hasTimeCodes) {
-                    Surface(
+                    FilterChip(
+                        selected = showTime,
                         onClick = { showTime = !showTime },
-                        shape = CircleShape,
-                        color = if (showTime) {
-                            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                        label = {
+                            Text(
+                                text = "时间轴",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        },
+                        leadingIcon = {
                             Icon(
                                 imageVector = Icons.Rounded.Schedule,
                                 contentDescription = null,
-                                tint = if (showTime) {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = if (showTime) "时间轴" else "已隐藏",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (showTime) {
-                                    MaterialTheme.colorScheme.onTertiaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
+                                modifier = Modifier.size(FilterChipDefaults.IconSize)
                             )
                         }
-                    }
+                    )
                 }
             }
 
             if (sheet.hasTranslation) {
-                val tabs = listOf("原译对照", "仅原文", "仅译文")
-                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    tabs.forEachIndexed { idx, label ->
-                        SegmentedButton(
-                            selected = mode == idx,
-                            onClick = { mode = idx },
-                            shape = SegmentedButtonDefaults.itemShape(idx, tabs.size),
-                            label = {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                                )
-                            }
-                        )
-                    }
-                }
+                WikiConnectedModeGroup(
+                    options = listOf("原译对照", "仅原文", "仅译文"),
+                    selectedIndex = mode,
+                    onSelect = { mode = it },
+                    fillWidth = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
-            // Airy stanza-grouped lyrics lines
+            // Airy stanza-grouped lyrics lines with smooth M3E size transitions
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(
+                        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec()
+                    ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 sheet.lines.forEach { line ->
@@ -211,7 +197,7 @@ fun LyricsSheetCard(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(MaterialTheme.shapes.small)
                                 .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f))
                                 .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
@@ -239,30 +225,38 @@ fun LyricsSheetCard(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.Top
                         ) {
-                            if (sheet.hasTimeCodes && showTime) {
-                                Box(
-                                    modifier = Modifier
-                                        .width(56.dp)
-                                        .padding(top = 3.dp)
+                            if (sheet.hasTimeCodes) {
+                                AnimatedVisibility(
+                                    visible = showTime,
+                                    enter = wikiExpandHorizontallyTransition(),
+                                    exit = wikiCollapseHorizontallyTransition()
                                 ) {
-                                    if (line.timeCode.isNotBlank()) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+                                    Row(verticalAlignment = Alignment.Top) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(56.dp)
+                                                .padding(top = 3.dp)
                                         ) {
-                                            Text(
-                                                text = line.timeCode.substringBefore("."),
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontFamily = FontFamily.Monospace,
-                                                    fontSize = 10.sp
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                            )
+                                            if (line.timeCode.isNotBlank()) {
+                                                Surface(
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f)
+                                                ) {
+                                                    Text(
+                                                        text = line.timeCode.substringBefore("."),
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontFamily = FontFamily.Monospace,
+                                                            fontSize = 10.sp
+                                                        ),
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
                                         }
+                                        Spacer(Modifier.width(6.dp))
                                     }
                                 }
-                                Spacer(Modifier.width(6.dp))
                             }
 
                             Column(

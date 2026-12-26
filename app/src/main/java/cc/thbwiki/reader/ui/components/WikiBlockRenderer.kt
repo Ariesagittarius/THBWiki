@@ -2,32 +2,34 @@ package cc.thbwiki.reader.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
+import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -38,6 +40,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cc.thbwiki.reader.data.model.FlowPostItem
+import cc.thbwiki.reader.data.model.FlowTopicItem
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.ListItemNode
 import cc.thbwiki.reader.data.model.WikiBlock
@@ -57,6 +61,7 @@ import cc.thbwiki.reader.ui.components.templates.DisambiguationPageBlock
 import cc.thbwiki.reader.ui.components.templates.ExpressiveVideoCard
 import cc.thbwiki.reader.ui.components.templates.InfoboxEditorialBlock
 import cc.thbwiki.reader.ui.components.templates.LyricsSheetCard
+import cc.thbwiki.reader.ui.components.templates.LyricsTrackInfoCard
 import cc.thbwiki.reader.ui.components.templates.MediaShowcaseCard
 import cc.thbwiki.reader.ui.components.templates.MultiImageShowcaseCard
 import cc.thbwiki.reader.ui.components.templates.MusicRoomCitationCard
@@ -87,38 +92,95 @@ fun WikiBlockView(
     onExternalLinkClick: (String) -> Unit,
     onFootnoteClick: (String) -> Unit,
     onImageClick: (GalleryImage) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onUserProfileClick: ((username: String, userId: Int) -> Unit)? = null,
+    onFlowReplyClick: ((topic: FlowTopicItem, replyToPost: FlowPostItem?) -> Unit)? = null,
+    onFlowNewTopicClick: (() -> Unit)? = null,
+    flowExtraTopics: List<FlowTopicItem> = emptyList(),
+    flowHasMoreTopics: Boolean = false,
+    flowIsLoadingMore: Boolean = false,
+    flowLoadMoreError: String? = null,
+    onFlowLoadMoreClick: (() -> Unit)? = null
 ) {
     when (block) {
         is WikiBlock.Heading -> {
             when {
                 block.level <= 2 -> {
-                    TouhouStarSectionHeader(title = block.text, modifier = modifier)
+                    TouhouStarSectionHeader(
+                        title = block.text,
+                        titleSpans = block.titleSpans,
+                        fontScale = fontScale,
+                        revealedHeimuIds = revealedHeimuIds,
+                        onToggleHeimu = onToggleHeimu,
+                        onWikiLinkClick = onWikiLinkClick,
+                        onRedLinkClick = onRedLinkClick,
+                        onExternalLinkClick = onExternalLinkClick,
+                        onFootnoteClick = onFootnoteClick,
+                        modifier = modifier
+                    )
                 }
                 block.level == 3 -> {
-                    Text(
-                        text = block.text,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.1).sp
-                        ),
-                        color = MaterialTheme.colorScheme.secondary,
-                        modifier = modifier
-                            .fillMaxWidth()
-                            .padding(top = 20.dp, bottom = 4.dp)
+                    val h3Style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.1).sp,
+                        color = MaterialTheme.colorScheme.secondary
                     )
+                    if (block.titleSpans.isNotEmpty()) {
+                        WikiRichText(
+                            spans = block.titleSpans,
+                            style = h3Style,
+                            fontScale = fontScale,
+                            revealedHeimuIds = revealedHeimuIds,
+                            onToggleHeimu = onToggleHeimu,
+                            onWikiLinkClick = onWikiLinkClick,
+                            onRedLinkClick = onRedLinkClick,
+                            onExternalLinkClick = onExternalLinkClick,
+                            onFootnoteClick = onFootnoteClick,
+                            modifier = modifier
+                                .fillMaxWidth()
+                                .padding(top = 20.dp, bottom = 4.dp)
+                        )
+                    } else {
+                        Text(
+                            text = block.text,
+                            style = h3Style,
+                            color = MaterialTheme.colorScheme.secondary,
+                            modifier = modifier
+                                .fillMaxWidth()
+                                .padding(top = 20.dp, bottom = 4.dp)
+                        )
+                    }
                 }
                 else -> {
-                    Text(
-                        text = block.text,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = modifier
-                            .fillMaxWidth()
-                            .padding(top = 14.dp, bottom = 2.dp)
+                    val h4Style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
+                    if (block.titleSpans.isNotEmpty()) {
+                        WikiRichText(
+                            spans = block.titleSpans,
+                            style = h4Style,
+                            fontScale = fontScale,
+                            revealedHeimuIds = revealedHeimuIds,
+                            onToggleHeimu = onToggleHeimu,
+                            onWikiLinkClick = onWikiLinkClick,
+                            onRedLinkClick = onRedLinkClick,
+                            onExternalLinkClick = onExternalLinkClick,
+                            onFootnoteClick = onFootnoteClick,
+                            modifier = modifier
+                                .fillMaxWidth()
+                                .padding(top = 14.dp, bottom = 2.dp)
+                        )
+                    } else {
+                        Text(
+                            text = block.text,
+                            style = h4Style,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = modifier
+                                .fillMaxWidth()
+                                .padding(top = 14.dp, bottom = 2.dp)
+                        )
+                    }
                 }
             }
         }
@@ -126,10 +188,10 @@ fun WikiBlockView(
         is WikiBlock.Paragraph -> {
             WikiRichText(
                 spans = block.spans,
-                style = if (block.alignCenter) {
-                    MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Center)
-                } else {
-                    MaterialTheme.typography.bodyLarge
+                style = when {
+                    block.alignCenter -> MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Center)
+                    block.alignEnd -> MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.End)
+                    else -> MaterialTheme.typography.bodyLarge
                 },
                 fontScale = fontScale,
                 revealedHeimuIds = revealedHeimuIds,
@@ -201,6 +263,21 @@ fun WikiBlockView(
             )
         }
 
+        is WikiBlock.LyricsTrackInfo -> {
+            LyricsTrackInfoCard(
+                info = block,
+                fontScale = fontScale,
+                revealedHeimuIds = revealedHeimuIds,
+                onToggleHeimu = onToggleHeimu,
+                onWikiLinkClick = onWikiLinkClick,
+                onRedLinkClick = onRedLinkClick,
+                onExternalLinkClick = onExternalLinkClick,
+                onFootnoteClick = onFootnoteClick,
+                onImageClick = onImageClick,
+                modifier = modifier
+            )
+        }
+
         is WikiBlock.Collapsible -> {
             CollapsibleEditorialRow(
                 collapsible = block,
@@ -234,7 +311,7 @@ fun WikiBlockView(
         is WikiBlock.Gallery -> {
             Column(
                 modifier = modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (block.captionSpans.isNotEmpty()) {
                     WikiRichText(
@@ -250,37 +327,124 @@ fun WikiBlockView(
                         modifier = Modifier.padding(top = 4.dp, start = 2.dp)
                     )
                 }
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp)
-                ) {
-                    items(block.items) { img ->
-                        Column(
+                if (block.items.size >= 3) {
+                    val carouselState = rememberCarouselState { block.items.size }
+                    HorizontalMultiBrowseCarousel(
+                        state = carouselState,
+                        preferredItemWidth = 224.dp,
+                        itemSpacing = 10.dp,
+                        contentPadding = PaddingValues(vertical = 4.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(186.dp)
+                    ) { index ->
+                        val img = block.items[index]
+                        val itemInteraction = remember(img.thumbnailUrl) { MutableInteractionSource() }
+                        RatedImageGate(
+                            imageKey = img.thumbnailUrl,
+                            rating = img.contentRating,
+                            shape = MaterialTheme.shapes.large,
+                            minHeight = 178.dp,
+                            compact = true,
                             modifier = Modifier
-                                .width(152.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onImageClick(img) }
+                                .fillMaxSize()
+                                .maskClip(MaterialTheme.shapes.large)
                         ) {
-                            AsyncImage(
-                                model = img.thumbnailUrl,
-                                contentDescription = img.caption,
-                                contentScale = ContentScale.Crop,
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(136.dp)
-                                    .clip(RoundedCornerShape(14.dp))
+                                    .fillMaxSize()
+                                    .expressivePressMotion(itemInteraction, pressedScale = 0.98f)
                                     .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            )
-                            if (img.caption.isNotBlank()) {
-                                Text(
-                                    text = img.caption,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp)
+                                    .clickable(
+                                        interactionSource = itemInteraction,
+                                        indication = androidx.compose.material3.ripple()
+                                    ) { onImageClick(img) }
+                            ) {
+                                AsyncImage(
+                                    model = img.thumbnailUrl,
+                                    contentDescription = img.caption,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
                                 )
+                                val cap = img.caption.takeUnless { isRawImageFilename(it) }.orEmpty()
+                                if (cap.isNotBlank()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.BottomCenter)
+                                            .fillMaxWidth()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.68f))
+                                                )
+                                            )
+                                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                                    ) {
+                                        Text(
+                                            text = cap,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                            color = Color.White,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        block.items.forEach { img ->
+                            val itemInteraction = remember(img.thumbnailUrl) { MutableInteractionSource() }
+                            val masked = shouldMaskRatedImage(img.thumbnailUrl, img.contentRating)
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .expressivePressMotion(itemInteraction)
+                                    .clip(MaterialTheme.shapes.medium)
+                                    .then(
+                                        if (masked) Modifier else Modifier.clickable(
+                                            interactionSource = itemInteraction,
+                                            indication = androidx.compose.material3.ripple()
+                                        ) { onImageClick(img) }
+                                    )
+                            ) {
+                                RatedImageGate(
+                                    imageKey = img.thumbnailUrl,
+                                    rating = img.contentRating,
+                                    shape = MaterialTheme.shapes.medium,
+                                    minHeight = 156.dp,
+                                    compact = block.items.size > 1,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(156.dp)
+                                ) {
+                                    AsyncImage(
+                                        model = img.thumbnailUrl,
+                                        contentDescription = img.caption,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clip(MaterialTheme.shapes.medium)
+                                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                    )
+                                }
+                                val cap = img.caption.takeUnless { isRawImageFilename(it) }.orEmpty()
+                                if (cap.isNotBlank()) {
+                                    Text(
+                                        text = cap,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(top = 6.dp, start = 2.dp, end = 2.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -301,6 +465,8 @@ fun WikiBlockView(
                 Modifier.fillMaxWidth().heightIn(min = 96.dp, max = 240.dp)
             }
             val displayCaption = block.image.caption.takeUnless { isRawImageFilename(it) }.orEmpty()
+            val figInteraction = remember(block.image.thumbnailUrl) { MutableInteractionSource() }
+            val figShape = if (isCompactFigure) MaterialTheme.shapes.small else MaterialTheme.shapes.medium
 
             Column(
                 modifier = modifier
@@ -308,17 +474,35 @@ fun WikiBlockView(
                     .padding(vertical = 4.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                AsyncImage(
-                    model = block.image.thumbnailUrl,
-                    contentDescription = block.image.caption,
-                    contentScale = ContentScale.Fit,
-                    filterQuality = if (isPixelArt) FilterQuality.None else FilterQuality.Low,
-                    modifier = sizeModifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                        .clickable { onImageClick(block.image) }
-                        .padding(6.dp)
-                )
+                RatedImageGate(
+                    imageKey = block.image.thumbnailUrl,
+                    rating = block.image.contentRating,
+                    shape = figShape,
+                    minHeight = if (isCompactFigure) 116.dp else 148.dp,
+                    compact = isCompactFigure,
+                    modifier = if (isCompactFigure) {
+                        Modifier.widthIn(min = 160.dp, max = 260.dp)
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
+                ) {
+                    AsyncImage(
+                        model = block.image.thumbnailUrl,
+                        contentDescription = block.image.caption,
+                        contentScale = ContentScale.Fit,
+                        filterQuality = if (isPixelArt) FilterQuality.None else FilterQuality.Low,
+                        modifier = sizeModifier
+                            .align(Alignment.Center)
+                            .expressivePressMotion(figInteraction)
+                            .clip(figShape)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .clickable(
+                                interactionSource = figInteraction,
+                                indication = androidx.compose.material3.ripple()
+                            ) { onImageClick(block.image) }
+                            .padding(6.dp)
+                    )
+                }
                 if (displayCaption.isNotBlank()) {
                     Text(
                         text = displayCaption,
@@ -768,6 +952,104 @@ fun WikiBlockView(
                 onImageClick = onImageClick,
                 modifier = modifier
             )
+        }
+
+        is WikiBlock.GraphicalTimeline -> {
+            WikiGraphicalTimelineBlock(
+                timeline = block,
+                fontScale = fontScale,
+                revealedHeimuIds = revealedHeimuIds,
+                onToggleHeimu = onToggleHeimu,
+                onWikiLinkClick = onWikiLinkClick,
+                onRedLinkClick = onRedLinkClick,
+                onExternalLinkClick = onExternalLinkClick,
+                onFootnoteClick = onFootnoteClick,
+                modifier = modifier
+            )
+        }
+
+        is WikiBlock.FlowDiscussion -> {
+            WikiFlowDiscussionBlock(
+                discussion = block,
+                fontScale = fontScale,
+                revealedHeimuIds = revealedHeimuIds,
+                onToggleHeimu = onToggleHeimu,
+                onWikiLinkClick = onWikiLinkClick,
+                onRedLinkClick = onRedLinkClick,
+                onExternalLinkClick = onExternalLinkClick,
+                onFootnoteClick = onFootnoteClick,
+                onImageClick = onImageClick,
+                onUserProfileClick = onUserProfileClick,
+                onFlowReplyClick = onFlowReplyClick,
+                onFlowNewTopicClick = onFlowNewTopicClick,
+                extraTopics = flowExtraTopics,
+                hasMoreTopics = flowHasMoreTopics,
+                isLoadingMoreTopics = flowIsLoadingMore,
+                loadMoreError = flowLoadMoreError,
+                onLoadMoreTopics = onFlowLoadMoreClick,
+                modifier = modifier
+            )
+        }
+
+        is WikiBlock.ThbCalendar -> {
+            cc.thbwiki.reader.ui.components.templates.calendar.ThbCalendarCard(
+                onWikiLinkClick = onWikiLinkClick,
+                onExternalLinkClick = onExternalLinkClick,
+                modifier = modifier
+            )
+        }
+
+        is WikiBlock.PluginBlock -> {
+            when (block.pluginId) {
+                cc.thbwiki.reader.ui.components.plugins.SandboxWebGamePlugin.PLUGIN_ID -> {
+                    cc.thbwiki.reader.ui.components.plugins.SandboxWebGamePlugin.Render(
+                        payload = block.payload,
+                        onWikiLinkClick = onWikiLinkClick,
+                        modifier = modifier
+                    )
+                }
+
+                cc.thbwiki.reader.data.directory.eventworks.EventWorksDirectoryPlugin.PLUGIN_ID -> {
+                    val payload = block.payload as? cc.thbwiki.reader.data.directory.eventworks.EventWorksDirectoryPayload
+                    if (payload != null) {
+                        cc.thbwiki.reader.ui.components.templates.eventworks.EventWorksDirectoryView(
+                            payload = payload,
+                            onWikiLinkClick = onWikiLinkClick,
+                            onExternalLinkClick = onExternalLinkClick,
+                            modifier = modifier
+                        )
+                    }
+                }
+
+                cc.thbwiki.reader.data.parser.templates.filterdict.FilterDictionaryPlugin.PLUGIN_ID -> {
+                    val dictData = block.payload as? cc.thbwiki.reader.data.parser.templates.filterdict.FilterDictionaryData
+                    if (dictData != null) {
+                        cc.thbwiki.reader.ui.components.templates.filterdict.FilterableDictionaryView(
+                            data = dictData,
+                            fontScale = fontScale,
+                            revealedHeimuIds = revealedHeimuIds,
+                            onToggleHeimu = onToggleHeimu,
+                            onWikiLinkClick = onWikiLinkClick,
+                            onRedLinkClick = onRedLinkClick,
+                            onExternalLinkClick = onExternalLinkClick,
+                            onFootnoteClick = onFootnoteClick,
+                            onImageClick = onImageClick,
+                            modifier = modifier
+                        )
+                    }
+                }
+
+                cc.thbwiki.reader.data.parser.templates.musictemplate.MusicTemplateCatalogPlugin.PLUGIN_ID -> {
+                    val catalogData = block.payload as? cc.thbwiki.reader.data.parser.templates.musictemplate.MusicTemplateCatalogData
+                    if (catalogData != null) {
+                        cc.thbwiki.reader.ui.components.templates.musictemplate.MusicTemplateCatalogView(
+                            initialData = catalogData,
+                            onWikiLinkClick = onWikiLinkClick,
+                            modifier = modifier
+                        )
+                    }
+                }
+            }
         }
     }
 }

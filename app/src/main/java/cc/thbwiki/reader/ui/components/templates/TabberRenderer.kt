@@ -1,9 +1,6 @@
 package cc.thbwiki.reader.ui.components.templates
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.ui.components.WikiBlockView
+import cc.thbwiki.reader.ui.components.wikiDirectionalContentTransform
 
 /**
  * Decoupled Material 3 Expressive renderer for MediaWiki TabberNeue (`<div class="tabber">`).
@@ -89,9 +87,14 @@ fun TabberEditorialSection(
             }
         }
 
+        val forwardTransform = wikiDirectionalContentTransform(forward = true)
+        val backwardTransform = wikiDirectionalContentTransform(forward = false)
+
         AnimatedContent(
             targetState = safeIdx,
-            transitionSpec = { fadeIn() togetherWith fadeOut() },
+            transitionSpec = {
+                if (targetState >= initialState) forwardTransform else backwardTransform
+            },
             label = "tabberContent"
         ) { current ->
             Column(

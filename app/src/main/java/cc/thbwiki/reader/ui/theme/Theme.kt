@@ -98,6 +98,12 @@ object ThbColors {
 val LocalThbDarkTheme = androidx.compose.runtime.staticCompositionLocalOf { false }
 
 /**
+ * Mirrors the system "Remove animations" / Animator Duration Scale accessibility setting
+ * so article-body MD3E springs gracefully degrade to instant snaps when requested.
+ */
+val LocalThbReduceMotion = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+/**
  * Pure swatch seeds (no labels/names required).
  * Index 0..5 = curated pure-white-friendly M3 tonal palettes; 6 = Android 12+ Dynamic Color.
  */
@@ -429,7 +435,7 @@ private fun mapFontWeightValue(
     bodyOffset: Int
 ): Int {
     return if (baseWeight >= 600) {
-        (baseWeight + headingOffset.coerceIn(-1, 1) * 100).coerceIn(400, 900)
+        (baseWeight + headingOffset.coerceIn(-2, 1) * 100).coerceIn(300, 900)
     } else {
         when (bodyOffset.coerceIn(-1, 1)) {
             -1 -> (baseWeight - 100).coerceAtLeast(200)
@@ -575,7 +581,20 @@ fun ThbWikiTheme(
         else -> lightSchemeForSeed(themeSeedIndex)
     }
 
-    androidx.compose.runtime.CompositionLocalProvider(LocalThbDarkTheme provides darkTheme) {
+    val reduceMotion = androidx.compose.runtime.remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
+
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalThbDarkTheme provides darkTheme,
+        LocalThbReduceMotion provides reduceMotion
+    ) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
             motionScheme = MotionScheme.expressive(),
@@ -1017,7 +1036,8 @@ fun FontWeightMappingCard(
     onBodyOffsetChange: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val options = listOf(-1 to "偏细", 0 to "标准", 1 to "偏粗")
+    val headingOptions = listOf(-2 to "纤细", -1 to "偏细", 0 to "标准", 1 to "偏粗")
+    val bodyOptions = listOf(-1 to "偏细", 0 to "标准", 1 to "偏粗")
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1031,14 +1051,14 @@ fun FontWeightMappingCard(
         ) {
             FontWeightPresetRow(
                 label = "标题字重",
-                selected = headingOffset.coerceIn(-1, 1),
-                options = options,
+                selected = headingOffset.coerceIn(-2, 1),
+                options = headingOptions,
                 onSelect = onHeadingOffsetChange
             )
             FontWeightPresetRow(
                 label = "正文字重",
                 selected = bodyOffset.coerceIn(-1, 1),
-                options = options,
+                options = bodyOptions,
                 onSelect = onBodyOffsetChange
             )
         }

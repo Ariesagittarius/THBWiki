@@ -3,6 +3,7 @@ package cc.thbwiki.reader.data.parser.templates.multiimage
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
+import cc.thbwiki.reader.data.settings.ThbContentRatingHtmlPreprocessor
 import org.jsoup.nodes.Element
 
 /**
@@ -22,7 +23,8 @@ object MultiImageParser {
             GalleryImage(
                 thumbnailUrl = thumbUrl,
                 fullUrl = ctx.deriveFullImageUrl(thumbUrl),
-                caption = caption
+                caption = caption,
+                contentRating = ThbContentRatingHtmlPreprocessor.extractContentRating(img)
             )
         }
         if (items.isEmpty()) return null

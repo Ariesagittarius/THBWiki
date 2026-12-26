@@ -1,14 +1,31 @@
 package cc.thbwiki.reader.data.network
 
+import cc.thbwiki.reader.data.model.ArticleRevisionSnapshot
 import cc.thbwiki.reader.data.model.CategoryMembersPage
 import cc.thbwiki.reader.data.model.ChartDataPoint
 import cc.thbwiki.reader.data.model.FlowThreadComment
+import cc.thbwiki.reader.data.model.PageRevisionItem
+import cc.thbwiki.reader.data.model.PageRevisionsPage
+import cc.thbwiki.reader.data.model.RecentChangeEntry
 import cc.thbwiki.reader.data.model.RecentChangeItem
+import cc.thbwiki.reader.data.model.RecentChangesFilter
+import cc.thbwiki.reader.data.model.RecentChangesPage
 import cc.thbwiki.reader.data.model.SearchResultItem
 import cc.thbwiki.reader.data.model.SmwProperty
+import cc.thbwiki.reader.data.model.UserContributionItem
+import cc.thbwiki.reader.data.model.UserContributionsPage
 import cc.thbwiki.reader.data.model.WikiBlock
+import cc.thbwiki.reader.data.model.WikiMemberDirectoryPage
+import cc.thbwiki.reader.data.model.WikiMemberItem
 import cc.thbwiki.reader.data.model.WikiPageSummary
+import cc.thbwiki.reader.data.settings.ContentRatingLevel
+import cc.thbwiki.reader.data.model.WikiQueryParams
+import cc.thbwiki.reader.data.model.WikiRevisionFormatters
 import cc.thbwiki.reader.data.model.WikiSection
+import cc.thbwiki.reader.data.model.WikiSiteUserStats
+import cc.thbwiki.reader.data.model.WikiUserAccountKind
+import cc.thbwiki.reader.data.model.WikiUserIdentity
+import cc.thbwiki.reader.data.model.WikiUserInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -21,6 +38,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
@@ -29,6 +47,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.CacheControl
+import okhttp3.FormBody
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -41,13 +61,70 @@ class MediaWikiApiException(
 ) : IOException("MediaWiki API [$code]: $info")
 
 class ThbWikiApiClient(
-    private val okHttpClient: OkHttpClient,
-    private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true }
+    internal val okHttpClient: OkHttpClient,
+    private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
+    private val apiBaseUrlProvider: () -> String = { ThbWikiSiteConfig.API_BASE }
 ) {
     companion object {
         val API_BASE: String get() = ThbWikiSiteConfig.API_BASE
         val SITE_BASE: String get() = ThbWikiSiteConfig.SITE_BASE
         val USER_AGENT: String get() = ThbWikiSiteConfig.USER_AGENT
+
+        /**
+         * Builds the `GET api.php?action=parse` query map for a full-page parse, safely merging
+         * any custom `#urlget` [extraQueryParams] through [WikiQueryParams.sanitizeApiParseExtraParams]
+         * so arbitrary wiki links can never tamper with MediaWiki API reserved parameters.
+         */
+        fun buildFullPageParseParams(
+            title: String,
+            extraQueryParams: Map<String, String> = emptyMap(),
+            section: String? = null
+        ): Map<String, String> {
+            val sanitizedExtra = WikiQueryParams.sanitizeApiParseExtraParams(extraQueryParams)
+            return buildMap {
+                put("action", "parse")
+                put("page", title)
+                if (!section.isNullOrBlank()) {
+                    put("section", section)
+                    put("prop", "text")
+                } else {
+                    put("prop", "text|sections|displaytitle|categories|revid")
+                }
+                put("disablelimitreport", "1")
+                put("disableeditsection", "1")
+                put("disabletoc", "1")
+                put("redirects", "1")
+                putAll(sanitizedExtra)
+            }
+        }
+
+        /**
+         * Builds the exact MediaWiki `action=flowthread` form parameters for posting a new comment
+         * or replying to an existing comment ([parentPostId]).
+         */
+        fun buildFlowThreadPostParams(
+            pageId: Int,
+            content: String,
+            parentPostId: String? = null,
+            useWikitext: Boolean = false
+        ): Map<String, String> {
+            require(pageId > 0) { "无效的页面 ID，无法发表评论" }
+            val cleanContent = content.trim()
+            require(cleanContent.isNotEmpty()) { "评论内容不能为空" }
+            return buildMap {
+                put("action", "flowthread")
+                put("type", "post")
+                put("pageid", pageId.toString())
+                put("content", cleanContent)
+                val cleanParent = parentPostId?.trim().orEmpty()
+                if (cleanParent.isNotEmpty()) {
+                    put("postid", cleanParent)
+                }
+                if (useWikitext) {
+                    put("wikitext", "1")
+                }
+            }
+        }
     }
 
     data class FullPageParseResponse(
@@ -58,17 +135,58 @@ class ThbWikiApiClient(
         val sections: List<WikiSection>,
         val html: String,
         val categories: List<String>,
+        val hiddenCategories: List<String> = emptyList(),
         val redirectFragment: String? = null
     )
 
-    private suspend fun getJson(params: Map<String, String>): JsonObject = withContext(Dispatchers.IO) {
-        val urlBuilder = API_BASE.toHttpUrl().newBuilder()
+    internal suspend fun getJson(
+        params: Map<String, String>,
+        bypassCache: Boolean = false
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val urlBuilder = apiBaseUrlProvider().toHttpUrl().newBuilder()
             .addQueryParameter("format", "json")
             .addQueryParameter("formatversion", "2")
         params.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
 
+        val requestBuilder = Request.Builder()
+            .url(urlBuilder.build())
+            .header("User-Agent", USER_AGENT)
+            .header("Referer", ThbWikiSiteConfig.REFERER)
+            .header("Accept", "application/json")
+        if (bypassCache) {
+            requestBuilder.cacheControl(CacheControl.FORCE_NETWORK)
+        }
+
+        okHttpClient.newCall(requestBuilder.build()).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw IOException("HTTP ${response.code}: ${response.message}")
+            }
+            val bodyStr = response.body?.string().orEmpty()
+            if (bodyStr.isBlank()) throw IOException("Empty response from THBWiki API")
+            json.parseToJsonElement(bodyStr).jsonObject
+        }
+    }
+
+    /**
+     * Executes a standard MediaWiki API `POST` (`application/x-www-form-urlencoded`) request,
+     * always bypassing HTTP cache and encoding `format=json&formatversion=2`.
+     */
+    suspend fun postFormJson(
+        params: Map<String, String>,
+        queryParams: Map<String, String> = emptyMap()
+    ): JsonObject = withContext(Dispatchers.IO) {
+        val urlBuilder = apiBaseUrlProvider().toHttpUrl().newBuilder()
+            .addQueryParameter("format", "json")
+            .addQueryParameter("formatversion", "2")
+        queryParams.forEach { (k, v) -> urlBuilder.addQueryParameter(k, v) }
+
+        val formBuilder = FormBody.Builder()
+        params.forEach { (k, v) -> formBuilder.add(k, v) }
+
         val request = Request.Builder()
             .url(urlBuilder.build())
+            .post(formBuilder.build())
+            .cacheControl(CacheControl.FORCE_NETWORK)
             .header("User-Agent", USER_AGENT)
             .header("Referer", ThbWikiSiteConfig.REFERER)
             .header("Accept", "application/json")
@@ -134,7 +252,11 @@ class ThbWikiApiClient(
                 toTitle to toFrag
             }?.toMap().orEmpty()
         val pages = queryObj?.get("pages")?.jsonArray ?: return emptyList()
-        return pages.mapNotNull { elem ->
+        data class RawPageSummary(
+            val summary: WikiPageSummary,
+            val pageImageName: String?
+        )
+        val rawItems = pages.mapNotNull { elem ->
             val obj = elem.jsonObject
             if (obj["missing"]?.jsonPrimitive?.contentOrNull == "true") return@mapNotNull null
             val title = obj["title"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
@@ -146,6 +268,8 @@ class ThbWikiApiClient(
                 ?.let { ThbWikiSiteConfig.resolveSiteUrl(it) ?: it }
             val orig = obj["original"]?.jsonObject?.get("source")?.jsonPrimitive?.contentOrNull
                 ?.let { ThbWikiSiteConfig.resolveSiteUrl(it) ?: it }
+            val pageImageName = obj["pageimage"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?.takeIf { it.isNotEmpty() }
             val iiUrl = obj["imageinfo"]?.jsonArray?.firstOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
                 ?.let { ThbWikiSiteConfig.resolveSiteUrl(it) ?: it }
             val shortPath = obj["shorturl"]?.jsonPrimitive?.contentOrNull
@@ -156,38 +280,107 @@ class ThbWikiApiClient(
                     ?.removePrefix("Category:")
             }.orEmpty()
             val revId = obj["lastrevid"]?.jsonPrimitive?.longOrNull ?: 0L
-            WikiPageSummary(
-                pageId = pageId,
-                title = title,
-                displayTitle = title,
-                namespace = ns,
-                description = desc,
-                thumbnailUrl = thumb,
-                originalImageUrl = orig ?: iiUrl,
-                shortUrl = fullShortUrl,
-                categories = cats,
-                revId = revId,
-                redirectFragment = redirectFragmentByTarget[title]
+            RawPageSummary(
+                summary = WikiPageSummary(
+                    pageId = pageId,
+                    title = title,
+                    displayTitle = title,
+                    namespace = ns,
+                    description = desc,
+                    thumbnailUrl = thumb,
+                    originalImageUrl = orig ?: iiUrl,
+                    shortUrl = fullShortUrl,
+                    categories = cats,
+                    revId = revId,
+                    redirectFragment = redirectFragmentByTarget[title]
+                ),
+                pageImageName = pageImageName
             )
         }
+        val imageNames = rawItems.mapNotNull { it.pageImageName }.distinct()
+        val fileRatings = if (imageNames.isNotEmpty()) {
+            runCatching { fetchFileContentRatings(imageNames) }.getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
+        return rawItems.map { raw ->
+            val rating = raw.pageImageName
+                ?.let { fileRatings[normalizeFileRatingKey(it)] }
+                ?: ContentRatingLevel.NONE
+            if (rating.isRestricted) {
+                raw.summary.copy(thumbnailContentRating = rating)
+            } else {
+                raw.summary
+            }
+        }
     }
+
+    /**
+     * Batch-queries THBWiki's native `MediaContentRating` `pageprops["content-rating"]`
+     * on `File:` (`ns=6`) pages so thumbnail/hero ratings strictly follow server-side file tags.
+     */
+    suspend fun fetchFileContentRatings(
+        fileNames: Collection<String>
+    ): Map<String, ContentRatingLevel> {
+        val normalizedNames = fileNames
+            .map { normalizeFileRatingKey(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+        if (normalizedNames.isEmpty()) return emptyMap()
+
+        val result = HashMap<String, ContentRatingLevel>()
+        for (chunk in normalizedNames.chunked(50)) {
+            val fileTitles = chunk.joinToString("|") { "文件:$it" }
+            val root = getJson(
+                mapOf(
+                    "action" to "query",
+                    "titles" to fileTitles,
+                    "prop" to "pageprops",
+                    "ppprop" to "content-rating",
+                    "redirects" to "1"
+                )
+            )
+            val pages = root["query"]?.jsonObject?.get("pages")?.jsonArray ?: continue
+            for (elem in pages) {
+                val obj = elem.jsonObject
+                val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (title.isBlank()) continue
+                val ratingRaw = obj["pageprops"]?.jsonObject
+                    ?.get("content-rating")?.jsonPrimitive?.contentOrNull
+                val rating = ContentRatingLevel.fromToken(ratingRaw)
+                if (rating.isRestricted) {
+                    result[normalizeFileRatingKey(title)] = rating
+                }
+            }
+        }
+        return result
+    }
+
+    private fun normalizeFileRatingKey(raw: String): String =
+        raw.trim()
+            .removePrefix("文件:")
+            .removePrefix("File:")
+            .removePrefix("file:")
+            .replace(' ', '_')
+            .lowercase()
 
     /**
      * Fetches the complete parsed page in a single `action=parse` request (without `section`),
      * returning full rendered `.mw-parser-output` HTML alongside the section tree, displaytitle,
      * visible categories, revision ID, and any redirect fragment.
+     *
+     * Optional [extraQueryParams] are strictly filtered via [WikiQueryParams.sanitizeApiParseExtraParams]
+     * and forwarded on the GET query string so MediaWiki `{{#urlget:...}}` pages render dynamically;
+     * HTTP disk cache is bypassed whenever [extraQueryParams] are active.
      */
-    suspend fun fetchFullPageParse(title: String): FullPageParseResponse {
+    suspend fun fetchFullPageParse(
+        title: String,
+        extraQueryParams: Map<String, String> = emptyMap()
+    ): FullPageParseResponse {
+        val sanitizedExtra = WikiQueryParams.sanitizeApiParseExtraParams(extraQueryParams)
         val root = getJson(
-            mapOf(
-                "action" to "parse",
-                "page" to title,
-                "prop" to "text|sections|displaytitle|categories|revid",
-                "disablelimitreport" to "1",
-                "disableeditsection" to "1",
-                "disabletoc" to "1",
-                "redirects" to "1"
-            )
+            params = buildFullPageParseParams(title = title, extraQueryParams = sanitizedExtra),
+            bypassCache = sanitizedExtra.isNotEmpty()
         )
         val error = root["error"]?.jsonObject
         if (error != null) {
@@ -195,16 +388,58 @@ class ThbWikiApiClient(
             val info = error["info"]?.jsonPrimitive?.contentOrNull ?: "无法加载该词条"
             if (code.startsWith("internal_api_error", ignoreCase = true)) {
                 val recovered = runCatching {
-                    fetchFullPageParseSectionFallback(title = title, apiErrorCode = code, apiErrorInfo = info)
+                    fetchFullPageParseSectionFallback(
+                        title = title,
+                        apiErrorCode = code,
+                        apiErrorInfo = info,
+                        extraQueryParams = sanitizedExtra
+                    )
                 }.getOrNull()
                 if (recovered != null) return recovered
             }
             throw MediaWikiApiException(code = code.ifBlank { "api_error" }, info = info)
         }
         val parse = root["parse"]?.jsonObject ?: throw IOException("解析数据为空")
+        return parseFullPageParseResponse(parse = parse, fallbackTitle = title)
+    }
+
+    /**
+     * Fetches the rendered HTML, sections, displaytitle, and categories for a specific historical
+     * revision (`action=parse&oldid=<revId>`) so any historical revision renders through the exact
+     * same zero-WebView `WikiHtmlParser` + `WikiBlockView` pipeline.
+     */
+    suspend fun fetchFullPageParseByOldId(
+        oldId: Long,
+        fallbackTitle: String = ""
+    ): FullPageParseResponse {
+        require(oldId > 0L) { "无效的修订版本号" }
+        val root = getJson(
+            mapOf(
+                "action" to "parse",
+                "oldid" to oldId.toString(),
+                "prop" to "text|sections|displaytitle|categories|revid",
+                "disablelimitreport" to "1",
+                "disableeditsection" to "1",
+                "disabletoc" to "1"
+            )
+        )
+        val error = root["error"]?.jsonObject
+        if (error != null) {
+            val code = error["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val info = error["info"]?.jsonPrimitive?.contentOrNull ?: "无法加载历史修订 #$oldId"
+            throw MediaWikiApiException(code = code.ifBlank { "api_error" }, info = info)
+        }
+        val parse = root["parse"]?.jsonObject ?: throw IOException("历史修订解析数据为空")
+        return parseFullPageParseResponse(parse = parse, fallbackTitle = fallbackTitle)
+    }
+
+    private fun parseFullPageParseResponse(
+        parse: JsonObject,
+        fallbackTitle: String
+    ): FullPageParseResponse {
         val pageId = parse["pageid"]?.jsonPrimitive?.intOrNull ?: 0
         val revId = parse["revid"]?.jsonPrimitive?.longOrNull ?: 0L
-        val resolvedTitle = parse["title"]?.jsonPrimitive?.contentOrNull ?: title
+        val resolvedTitle = parse["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: fallbackTitle
         val rawDisplay = parse["displaytitle"]?.jsonPrimitive?.contentOrNull ?: resolvedTitle
         val cleanDisplay = unescapeHtml(rawDisplay.replace(Regex("<[^>]+>"), "")).ifBlank { resolvedTitle }
 
@@ -242,11 +477,23 @@ class ThbWikiApiClient(
             )
         }.orEmpty()
 
-        val categories = parse["categories"]?.jsonArray?.mapNotNull { catElem ->
+        val categories = mutableListOf<String>()
+        val hiddenCategories = mutableListOf<String>()
+        parse["categories"]?.jsonArray?.forEach { catElem ->
             val c = catElem.jsonObject
-            if (c["hidden"]?.jsonPrimitive?.contentOrNull == "true") return@mapNotNull null
-            c["category"]?.jsonPrimitive?.contentOrNull?.replace("_", " ")
-        }.orEmpty()
+            val name = c["category"]?.jsonPrimitive?.contentOrNull
+                ?.replace("_", " ")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: return@forEach
+            val isHidden = c["hidden"]?.jsonPrimitive?.booleanOrNull == true ||
+                c["hidden"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)
+            if (isHidden) {
+                hiddenCategories += name
+            } else {
+                categories += name
+            }
+        }
 
         val redirectFragment = parse["redirects"]?.jsonArray
             ?.lastOrNull()?.jsonObject
@@ -263,6 +510,7 @@ class ThbWikiApiClient(
             sections = sections,
             html = html,
             categories = categories,
+            hiddenCategories = hiddenCategories,
             redirectFragment = redirectFragment
         )
     }
@@ -284,7 +532,8 @@ class ThbWikiApiClient(
     private suspend fun fetchFullPageParseSectionFallback(
         title: String,
         apiErrorCode: String,
-        apiErrorInfo: String
+        apiErrorInfo: String,
+        extraQueryParams: Map<String, String> = emptyMap()
     ): FullPageParseResponse? = coroutineScope {
         val metaRoot = getJson(
             mapOf(
@@ -293,8 +542,8 @@ class ThbWikiApiClient(
                 "prop" to "revisions|info|categories",
                 "rvprop" to "content",
                 "rvslots" to "main",
-                "cllimit" to "20",
-                "clshow" to "!hidden",
+                "cllimit" to "50",
+                "clprop" to "hidden",
                 "redirects" to "1",
                 "converttitles" to "1"
             )
@@ -306,11 +555,24 @@ class ThbWikiApiClient(
         val pageId = pageObj["pageid"]?.jsonPrimitive?.intOrNull ?: 0
         val revId = pageObj["lastrevid"]?.jsonPrimitive?.longOrNull ?: 0L
         val resolvedTitle = pageObj["title"]?.jsonPrimitive?.contentOrNull?.ifBlank { title } ?: title
-        val categories = pageObj["categories"]?.jsonArray?.mapNotNull {
-            it.jsonObject["title"]?.jsonPrimitive?.contentOrNull
+        val categories = mutableListOf<String>()
+        val hiddenCategories = mutableListOf<String>()
+        pageObj["categories"]?.jsonArray?.forEach { elem ->
+            val obj = elem.jsonObject
+            val name = obj["title"]?.jsonPrimitive?.contentOrNull
                 ?.removePrefix("分类:")
                 ?.removePrefix("Category:")
-        }.orEmpty()
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: return@forEach
+            val isHidden = obj["hidden"]?.jsonPrimitive?.booleanOrNull == true ||
+                obj["hidden"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)
+            if (isHidden) {
+                hiddenCategories += name
+            } else {
+                categories += name
+            }
+        }
         val redirectFragment = queryObj["redirects"]?.jsonArray
             ?.lastOrNull()?.jsonObject
             ?.get("tofragment")?.jsonPrimitive?.contentOrNull
@@ -343,19 +605,16 @@ class ThbWikiApiClient(
         }
 
         val semaphore = Semaphore(4)
+        val sanitizedExtra = WikiQueryParams.sanitizeApiParseExtraParams(extraQueryParams)
         suspend fun fetchSectionHtml(secIndex: Int): Result<String> = semaphore.withPermit {
             runCatching {
                 val secRoot = getJson(
-                    mapOf(
-                        "action" to "parse",
-                        "page" to resolvedTitle,
-                        "section" to secIndex.toString(),
-                        "prop" to "text",
-                        "disablelimitreport" to "1",
-                        "disableeditsection" to "1",
-                        "disabletoc" to "1",
-                        "redirects" to "1"
-                    )
+                    params = buildFullPageParseParams(
+                        title = resolvedTitle,
+                        extraQueryParams = sanitizedExtra,
+                        section = secIndex.toString()
+                    ),
+                    bypassCache = sanitizedExtra.isNotEmpty()
                 )
                 val secErr = secRoot["error"]?.jsonObject
                 if (secErr != null) {
@@ -437,6 +696,7 @@ class ThbWikiApiClient(
             sections = wikiSections,
             html = combinedBody,
             categories = categories,
+            hiddenCategories = hiddenCategories,
             redirectFragment = redirectFragment
         )
     }
@@ -726,8 +986,10 @@ class ThbWikiApiClient(
                 val propName = obj["property"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
                 if (propName.startsWith("_")) return@mapNotNull null
                 val items = obj["dataitem"]?.jsonArray?.mapNotNull { di ->
-                    val raw = di.jsonObject["item"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                    cleanSmwItem(raw)
+                    val itemObj = di.jsonObject
+                    val type = itemObj["type"]?.jsonPrimitive?.intOrNull
+                    val raw = itemObj["item"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    cleanSmwItem(raw = raw, type = type)
                 }?.filter { it.isNotBlank() }.orEmpty()
                 if (items.isEmpty()) return@mapNotNull null
                 SmwProperty(key = propName.replace("_", " "), values = items.distinct().take(6))
@@ -735,35 +997,63 @@ class ThbWikiApiClient(
         }.getOrDefault(emptyList())
     }
 
-    private fun cleanSmwItem(raw: String): String {
+    /**
+     * Normalizes a single SMW `dataitem` value according to its canonical SMW DataItem `type`:
+     * - `9` (`TYPE_WIKIPAGE`): `<Title>#<ns>#<interwiki>#<subobject>` — only WikiPage titles encode spaces as `_`.
+     * - `6` (`TYPE_TIME`): `<calendar>/<year>[/<month>[/<day>...]]` — normalized to `YYYY[-MM[-DD]]`.
+     * - `23` (THBWiki quantity/currency) or padded currency string — normalized to human-readable currency.
+     * - All other types (`1` number, `2` blob/text, `4` boolean, `5` URI, `21` external URL+label, etc.)
+     *   preserve underscores verbatim so URLs, handles, and identifiers are never corrupted.
+     */
+    private fun cleanSmwItem(raw: String, type: Int? = null): String {
         val trimmed = raw.trim()
-        if (trimmed.contains("#0#")) {
-            return trimmed.substringBefore("#0#").replace("_", " ").trim()
-        }
-        // SMW date: 1/2002/8/11 -> 2002-08-11
-        if (trimmed.startsWith("1/") && trimmed.count { it == '/' } >= 2) {
-            val parts = trimmed.removePrefix("1/").split("/")
-            if (parts.size >= 3) {
-                return "${parts[0]}-${parts[1].padStart(2, '0')}-${parts[2].padStart(2, '0')}"
-            }
-        }
-        // SMW currency/quantity padding: "CNY 00000069.00" -> "¥69", "JPY 00001000.00" -> "1000 JPY"
-        val currMatch = Regex("""^([A-Z]{3})\s+0*(\d+(?:\.\d+)?)$""").find(trimmed)
-        if (currMatch != null) {
-            val unit = currMatch.groupValues[1]
-            val num = currMatch.groupValues[2].removeSuffix(".00").removeSuffix(".0")
-            return when (unit) {
-                "CNY" -> "¥$num"
-                "JPY" -> "$num 円"
-                "USD" -> "$$num"
-                else -> "$num $unit"
-            }
-        }
+        if (trimmed.isEmpty()) return ""
+
         // Skip internal SMW sortkeys like "J 0 0000000..."
-        if (Regex("""^[A-Z]\s+\d+\s+0{4,}""").containsMatchIn(trimmed)) {
+        if (SmwItemPatterns.SORTKEY_REGEX.containsMatchIn(trimmed)) {
             return ""
         }
-        return trimmed.replace("_", " ").trim()
+
+        // SMW WikiPage (type == 9) or untyped legacy WikiPage serialization ("Title#<ns>#...")
+        if (type == 9 || (type == null && SmwItemPatterns.WIKIPAGE_SERIALIZATION_REGEX.containsMatchIn(trimmed))) {
+            return trimmed.substringBefore('#').replace('_', ' ').trim()
+        }
+
+        // SMW Time (type == 6): "1/2002/8/11" or "2/2024/10" -> "2002-08-11"
+        if (type == 6 || (type == null && (trimmed.startsWith("1/") || trimmed.startsWith("2/")) && trimmed.count { it == '/' } >= 2)) {
+            val parts = trimmed.split("/")
+            if (parts.size >= 2 && (parts[0] == "1" || parts[0] == "2")) {
+                val y = parts[1].takeIf { it.isNotBlank() }
+                val m = parts.getOrNull(2)?.takeIf { it.isNotBlank() && it != "0" }?.padStart(2, '0')
+                val d = parts.getOrNull(3)?.takeIf { it.isNotBlank() && it != "0" }?.padStart(2, '0')
+                if (y != null) {
+                    return listOfNotNull(y, m, d).joinToString("-")
+                }
+            }
+        }
+
+        // SMW currency/quantity padding: "CNY 00000069.00" -> "¥69", "JPY 00001000.00" -> "1000 円"
+        if (type == 23 || type == null || type == 1 || type == 2) {
+            val currMatch = SmwItemPatterns.CURRENCY_REGEX.find(trimmed)
+            if (currMatch != null) {
+                val unit = currMatch.groupValues[1]
+                val num = currMatch.groupValues[2].removeSuffix(".00").removeSuffix(".0")
+                return when (unit) {
+                    "CNY" -> "¥$num"
+                    "JPY" -> "$num 円"
+                    "USD" -> "$$num"
+                    else -> "$num $unit"
+                }
+            }
+        }
+
+        return trimmed
+    }
+
+    private object SmwItemPatterns {
+        val WIKIPAGE_SERIALIZATION_REGEX = Regex("""#\d+#""")
+        val CURRENCY_REGEX = Regex("""^([A-Z]{3})\s+0*(\d+(?:\.\d+)?)$""")
+        val SORTKEY_REGEX = Regex("""^[A-Z]\s+\d+\s+0{4,}""")
     }
 
     suspend fun querySmwTitles(smwQuery: String, limit: Int = 24): List<String> {
@@ -794,7 +1084,7 @@ class ThbWikiApiClient(
         limit: Int = 24,
         continueToken: String? = null
     ): Pair<List<String>, String?> {
-        val catTitle = if (category.startsWith("分类:") || category.startsWith("Category:")) {
+        val catTitle = if (category.startsWith("分类:") || category.startsWith("Category:", ignoreCase = true)) {
             category
         } else {
             "分类:$category"
@@ -812,6 +1102,139 @@ class ThbWikiApiClient(
         val titles = members.mapNotNull { it.jsonObject["title"]?.jsonPrimitive?.contentOrNull }
         val next = root["continue"]?.jsonObject?.get("cmcontinue")?.jsonPrimitive?.contentOrNull
         return titles to next
+    }
+
+    /**
+     * Single-request Explore category member fetch via `generator=categorymembers`:
+     * merges title pagination, `collision-state` description, `collision-rules` tags, `displaytitle`,
+     * and 320px thumbnail into one MediaWiki query round-trip with `gcmcontinue` pagination.
+     */
+    suspend fun fetchCategoryMembersWithSummaries(
+        category: String,
+        limit: Int = 24,
+        continueToken: String? = null,
+        thumbSize: Int = 320
+    ): Pair<List<WikiPageSummary>, String?> {
+        val catTitle = if (category.startsWith("分类:") || category.startsWith("Category:", ignoreCase = true)) {
+            category
+        } else {
+            "分类:$category"
+        }
+        val params = mutableMapOf(
+            "action" to "query",
+            "generator" to "categorymembers",
+            "gcmtitle" to catTitle,
+            "gcmtype" to "page",
+            "gcmlimit" to limit.coerceIn(1, 50).toString(),
+            "prop" to "pageprops|pageimages",
+            "ppprop" to "collision-state|collision-rules|displaytitle",
+            "piprop" to "thumbnail",
+            "pithumbsize" to thumbSize.toString(),
+            "pilimit" to "max"
+        )
+        if (!continueToken.isNullOrBlank()) {
+            params["gcmcontinue"] = continueToken
+        }
+        val root = getJson(params)
+        val items = parseGeneratorPageSummaries(root)
+        val nextContinue = root["continue"]?.jsonObject
+            ?.get("gcmcontinue")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        return items to nextContinue
+    }
+
+    /**
+     * Single-request namespace page fetch via `generator=allpages` (used for NS 508 / NS 512 Explore tabs),
+     * reading `collision-state`, `collision-rules`, `displaytitle`, and 320px thumbnails in one RTT.
+     */
+    suspend fun fetchNamespacePagesWithSummaries(
+        namespaceId: Int,
+        prefix: String = "",
+        limit: Int = 24,
+        continueToken: String? = null,
+        thumbSize: Int = 320
+    ): Pair<List<WikiPageSummary>, String?> {
+        val params = mutableMapOf(
+            "action" to "query",
+            "generator" to "allpages",
+            "gapnamespace" to namespaceId.toString(),
+            "gapfilterredir" to "nonredirects",
+            "gaplimit" to limit.coerceIn(1, 50).toString(),
+            "prop" to "pageprops|pageimages",
+            "ppprop" to "collision-state|collision-rules|displaytitle",
+            "piprop" to "thumbnail",
+            "pithumbsize" to thumbSize.toString(),
+            "pilimit" to "max"
+        )
+        if (prefix.isNotBlank()) params["gapprefix"] = prefix.trim()
+        if (!continueToken.isNullOrBlank()) params["gapcontinue"] = continueToken
+        val root = getJson(params)
+        val items = parseGeneratorPageSummaries(root)
+        val nextContinue = root["continue"]?.jsonObject
+            ?.get("gapcontinue")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        return items to nextContinue
+    }
+
+    internal fun parseGeneratorPageSummaries(root: JsonObject): List<WikiPageSummary> {
+        val pages = root["query"]?.jsonObject?.get("pages") as? JsonArray ?: return emptyList()
+        return pages.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            if (obj["missing"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)) {
+                return@mapNotNull null
+            }
+            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (title.isBlank()) return@mapNotNull null
+            val pageId = obj["pageid"]?.jsonPrimitive?.intOrNull ?: 0
+            val ns = obj["ns"]?.jsonPrimitive?.intOrNull ?: 0
+            val pageProps = obj["pageprops"] as? JsonObject
+
+            val rawDisplay = pageProps?.get("displaytitle")?.jsonPrimitive?.contentOrNull
+            val displayTitle = rawDisplay
+                ?.replace(Regex("<[^>]+>"), "")
+                ?.let { unescapeHtml(it) }
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: title
+
+            val rawCollisionState = pageProps?.get("collision-state")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val description = cleanPageDescription(
+                unescapeHtml(rawCollisionState.replace(Regex("<[^>]+>"), ""))
+            )
+
+            val rawCollisionRules = pageProps?.get("collision-rules")?.jsonPrimitive?.contentOrNull.orEmpty()
+            val ruleTags = parseCollisionRuleTags(rawCollisionRules)
+
+            val thumb = (obj["thumbnail"] as? JsonObject)
+                ?.get("source")?.jsonPrimitive?.contentOrNull
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { ThbWikiSiteConfig.resolveSiteUrl(it) ?: it }
+
+            WikiPageSummary(
+                pageId = pageId,
+                title = title,
+                displayTitle = displayTitle,
+                namespace = ns,
+                description = description,
+                thumbnailUrl = thumb,
+                categories = ruleTags
+            )
+        }
+    }
+
+    private fun parseCollisionRuleTags(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        val cleaned = unescapeHtml(raw.replace(Regex("<[^>]+>"), ""))
+        return cleaned.split(Regex("[|｜,，;；\\n]+"))
+            .map { it.trim() }
+            .filter { tag ->
+                tag.isNotBlank() &&
+                    !tag.contains("解析器标签") &&
+                    !tag.contains("引用了") &&
+                    !tag.endsWith("的页面")
+            }
+            .distinct()
     }
 
     suspend fun fetchNamespacePages(namespaceId: Int, prefix: String = "", limit: Int = 24): List<String> {
@@ -1118,6 +1541,252 @@ class ThbWikiApiClient(
         }.distinctBy { it.title }
     }
 
+    /**
+     * Fetches a full-fidelity page of site-wide recent changes (`action=query&list=recentchanges`)
+     * with `rccontinue` cursor pagination and lightweight namespace/bot/type filters.
+     */
+    suspend fun fetchRecentChangesPage(
+        filter: RecentChangesFilter = RecentChangesFilter(),
+        limit: Int = filter.effectiveLimit,
+        continueToken: String? = null,
+        bypassCache: Boolean = true
+    ): RecentChangesPage {
+        val params = linkedMapOf(
+            "action" to "query",
+            "list" to "recentchanges",
+            "rcprop" to "title|ids|sizes|flags|user|userid|timestamp|comment|parsedcomment|tags",
+            "rclimit" to limit.coerceIn(1, 500).toString(),
+            "rcend" to filter.computeRcEndIso()
+        )
+        filter.rcNamespaceParam?.let { params["rcnamespace"] = it }
+        filter.rcShowParam?.let { params["rcshow"] = it }
+        filter.rcTypeParam?.let { params["rctype"] = it }
+        if (!continueToken.isNullOrBlank()) {
+            params["rccontinue"] = continueToken
+        }
+
+        val root = getJson(params = params, bypassCache = bypassCache)
+        val err = root["error"]?.jsonObject
+        if (err != null) {
+            val code = err["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val info = err["info"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            throw MediaWikiApiException(code = code.ifBlank { "api_error" }, info = info)
+        }
+        return parseRecentChangesPageJson(root)
+    }
+
+    internal fun parseRecentChangesPageJson(root: JsonObject): RecentChangesPage {
+        val arr = root["query"]?.jsonObject?.get("recentchanges") as? JsonArray
+            ?: return RecentChangesPage()
+        val items = arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (title.isBlank()) return@mapNotNull null
+            val rcId = obj["rcid"]?.jsonPrimitive?.longOrNull ?: 0L
+            val type = obj["type"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "edit" }
+            val ns = obj["ns"]?.jsonPrimitive?.intOrNull ?: 0
+            val pageId = obj["pageid"]?.jsonPrimitive?.intOrNull ?: 0
+            val revId = obj["revid"]?.jsonPrimitive?.longOrNull ?: 0L
+            val oldRevId = obj["old_revid"]?.jsonPrimitive?.longOrNull ?: 0L
+            val user = obj["user"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val userId = obj["userid"]?.jsonPrimitive?.intOrNull ?: 0
+            val timestamp = obj["timestamp"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val oldLen = obj["oldlen"]?.jsonPrimitive?.intOrNull ?: 0
+            val newLen = obj["newlen"]?.jsonPrimitive?.intOrNull ?: 0
+            val comment = obj["comment"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val parsedComment = obj["parsedcomment"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val isMinor = obj["minor"]?.jsonPrimitive?.booleanOrNull == true ||
+                obj["minor"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)
+            val isNew = obj["new"]?.jsonPrimitive?.booleanOrNull == true ||
+                obj["new"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true) ||
+                type == "new"
+            val isBot = obj["bot"]?.jsonPrimitive?.booleanOrNull == true ||
+                obj["bot"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)
+            val isAnon = obj["anon"]?.jsonPrimitive?.booleanOrNull == true ||
+                obj["anon"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true) ||
+                (userId <= 0 && WikiUserIdentity.isIpAddress(user))
+            val tags = (obj["tags"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+                .orEmpty()
+
+            RecentChangeEntry(
+                rcId = rcId,
+                type = type,
+                namespace = ns,
+                title = title,
+                pageId = pageId,
+                revId = revId,
+                oldRevId = oldRevId,
+                user = user,
+                userId = userId,
+                timestampIso = timestamp,
+                oldLen = oldLen,
+                newLen = newLen,
+                comment = comment,
+                parsedCommentHtml = parsedComment,
+                isMinor = isMinor,
+                isNew = isNew,
+                isBot = isBot,
+                isAnon = isAnon,
+                tags = tags
+            )
+        }
+        val nextContinue = root["continue"]?.jsonObject
+            ?.get("rccontinue")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        return RecentChangesPage(
+            items = items,
+            nextContinue = nextContinue
+        )
+    }
+
+    /**
+     * Fetches paginated revision history for a specific article (`action=query&prop=revisions`)
+     * with `rvcontinue` streaming pagination.
+     */
+    suspend fun fetchPageRevisions(
+        title: String,
+        limit: Int = 30,
+        continueToken: String? = null,
+        bypassCache: Boolean = true
+    ): PageRevisionsPage {
+        val cleanTitle = title.trim()
+        require(cleanTitle.isNotEmpty()) { "词条标题不能为空" }
+        val params = linkedMapOf(
+            "action" to "query",
+            "prop" to "revisions",
+            "titles" to cleanTitle,
+            "rvprop" to "ids|timestamp|flags|user|userid|size|comment|parsedcomment|tags",
+            "rvlimit" to limit.coerceIn(1, 50).toString(),
+            "redirects" to "1",
+            "converttitles" to "1"
+        )
+        if (!continueToken.isNullOrBlank()) {
+            params["rvcontinue"] = continueToken
+        }
+        val root = getJson(params = params, bypassCache = bypassCache)
+        val err = root["error"]?.jsonObject
+        if (err != null) {
+            val code = err["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val info = err["info"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            throw MediaWikiApiException(code = code.ifBlank { "api_error" }, info = info)
+        }
+        return parsePageRevisionsPageJson(root, fallbackTitle = cleanTitle)
+    }
+
+    internal fun parsePageRevisionsPageJson(
+        root: JsonObject,
+        fallbackTitle: String
+    ): PageRevisionsPage {
+        val pageObj = root["query"]?.jsonObject
+            ?.get("pages")?.jsonArray
+            ?.firstOrNull() as? JsonObject
+            ?: return PageRevisionsPage(canonicalTitle = fallbackTitle)
+        val canonicalTitle = pageObj["title"]?.jsonPrimitive?.contentOrNull?.trim()
+            ?.takeIf { it.isNotEmpty() } ?: fallbackTitle
+        val pageId = pageObj["pageid"]?.jsonPrimitive?.intOrNull ?: 0
+        val ns = pageObj["ns"]?.jsonPrimitive?.intOrNull ?: 0
+        val isMissing = pageObj["missing"]?.jsonPrimitive?.booleanOrNull == true ||
+            pageObj["missing"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)
+        if (isMissing) {
+            return PageRevisionsPage(canonicalTitle = canonicalTitle, pageId = 0, namespace = ns)
+        }
+
+        val revArr = pageObj["revisions"] as? JsonArray
+            ?: return PageRevisionsPage(canonicalTitle = canonicalTitle, pageId = pageId, namespace = ns)
+        val rawItems = revArr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val revId = obj["revid"]?.jsonPrimitive?.longOrNull ?: return@mapNotNull null
+            val parentId = obj["parentid"]?.jsonPrimitive?.longOrNull ?: 0L
+            val user = obj["user"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val userId = obj["userid"]?.jsonPrimitive?.intOrNull ?: 0
+            val timestamp = obj["timestamp"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val size = obj["size"]?.jsonPrimitive?.intOrNull
+            val comment = obj["comment"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val parsedComment = obj["parsedcomment"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val isMinor = obj["minor"]?.jsonPrimitive?.booleanOrNull == true ||
+                obj["minor"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)
+            val isAnon = obj["anon"]?.jsonPrimitive?.booleanOrNull == true ||
+                obj["anon"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true) ||
+                (userId <= 0 && WikiUserIdentity.isIpAddress(user))
+            val tags = (obj["tags"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+                .orEmpty()
+            PageRevisionItem(
+                revId = revId,
+                parentId = parentId,
+                title = canonicalTitle,
+                namespace = ns,
+                user = user,
+                userId = userId,
+                timestampIso = timestamp,
+                sizeBytes = size,
+                sizeDiff = null,
+                comment = comment,
+                parsedCommentHtml = parsedComment,
+                isMinor = isMinor,
+                isAnon = isAnon,
+                tags = tags
+            )
+        }
+        val itemsWithDeltas = WikiRevisionFormatters.computeRevisionSizeDiffs(rawItems)
+        val nextContinue = root["continue"]?.jsonObject
+            ?.get("rvcontinue")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        return PageRevisionsPage(
+            canonicalTitle = canonicalTitle,
+            pageId = pageId,
+            namespace = ns,
+            items = itemsWithDeltas,
+            nextContinue = nextContinue
+        )
+    }
+
+    /**
+     * Fetches revision metadata (`parentid`, editor, timestamp, size, summary, tags) for a single `revId`
+     * when rendering a historical snapshot whose metadata wasn't supplied by the caller.
+     */
+    suspend fun fetchRevisionSnapshotMeta(revId: Long): ArticleRevisionSnapshot? {
+        if (revId <= 0L) return null
+        val root = getJson(
+            mapOf(
+                "action" to "query",
+                "prop" to "revisions",
+                "revids" to revId.toString(),
+                "rvprop" to "ids|timestamp|flags|user|userid|size|comment|parsedcomment|tags"
+            )
+        )
+        val pageObj = root["query"]?.jsonObject
+            ?.get("pages")?.jsonArray
+            ?.firstOrNull() as? JsonObject ?: return null
+        val title = pageObj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val ns = pageObj["ns"]?.jsonPrimitive?.intOrNull ?: 0
+        val revObj = (pageObj["revisions"] as? JsonArray)?.firstOrNull() as? JsonObject ?: return null
+        val resolvedRevId = revObj["revid"]?.jsonPrimitive?.longOrNull ?: revId
+        val parentId = revObj["parentid"]?.jsonPrimitive?.longOrNull ?: 0L
+        val comment = revObj["comment"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val parsedComment = revObj["parsedcomment"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val tags = (revObj["tags"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf(String::isNotEmpty) }
+            .orEmpty()
+        return ArticleRevisionSnapshot(
+            title = title,
+            revId = resolvedRevId,
+            parentId = parentId,
+            namespace = ns,
+            user = revObj["user"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            userId = revObj["userid"]?.jsonPrimitive?.intOrNull ?: 0,
+            timestampIso = revObj["timestamp"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+            comment = comment.ifBlank { WikiRevisionFormatters.extractPlainSummary(parsedComment) },
+            sizeBytes = revObj["size"]?.jsonPrimitive?.intOrNull,
+            sizeDiff = null,
+            isMinor = revObj["minor"]?.jsonPrimitive?.booleanOrNull == true ||
+                revObj["minor"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true),
+            isNewPage = parentId <= 0L,
+            tags = tags
+        )
+    }
+
     suspend fun fetchRandomTitles(limit: Int = 5): List<String> {
         val root = getJson(
             mapOf(
@@ -1134,24 +1803,215 @@ class ThbWikiApiClient(
     suspend fun fetchFlowThreadComments(
         pageId: Int,
         offset: Int = 0,
-        limit: Int = 30
+        limit: Int = 30,
+        bypassCache: Boolean = false
     ): Pair<List<FlowThreadComment>, List<FlowThreadComment>> {
         if (pageId <= 0) return emptyList<FlowThreadComment>() to emptyList()
         return runCatching {
             val root = getJson(
-                mapOf(
+                params = mapOf(
                     "action" to "flowthread",
                     "type" to "list",
                     "pageid" to pageId.toString(),
                     "offset" to offset.toString(),
                     "limit" to limit.toString()
-                )
+                ),
+                bypassCache = bypassCache
             )
             val ft = root["flowthread"]?.jsonObject ?: return@runCatching emptyList<FlowThreadComment>() to emptyList()
             val popular = parseFlowThreadList(ft["popular"], isPopular = true)
             val posts = parseFlowThreadList(ft["posts"], isPopular = false)
             popular to posts
         }.getOrDefault(emptyList<FlowThreadComment>() to emptyList())
+    }
+
+    /**
+     * Submits a new FlowThread comment or replies to an existing post (`action=flowthread&type=post`)
+     * via HTTP `POST`. Throws [MediaWikiApiException] when the server rejects the write.
+     */
+    suspend fun postFlowThreadComment(
+        pageId: Int,
+        content: String,
+        parentPostId: String? = null,
+        useWikitext: Boolean = false
+    ) {
+        val params = buildFlowThreadPostParams(
+            pageId = pageId,
+            content = content,
+            parentPostId = parentPostId,
+            useWikitext = useWikitext
+        )
+        val root = postFormJson(params)
+        val err = root["error"]?.jsonObject
+        if (err != null) {
+            val code = err["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val info = err["info"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            throw MediaWikiApiException(
+                code = code.ifBlank { "flowthread_error" },
+                info = info.ifBlank { "评论提交被服务器拒绝" }
+            )
+        }
+        if (!root.containsKey("flowthread")) {
+            throw IOException("评论接口返回了非预期的响应格式")
+        }
+    }
+
+    /**
+     * Replies to a MediaWiki StructuredDiscussions (`Extension:Flow`) topic or specific post
+     * (`action=flow&submodule=reply`) via authenticated HTTP `POST` with CSRF token.
+     */
+    suspend fun postFlowReply(
+        topicPage: String,
+        replyToId: String,
+        content: String,
+        csrfToken: String
+    ) {
+        val params = linkedMapOf(
+            "action" to "flow",
+            "submodule" to "reply",
+            "page" to topicPage,
+            "repreplyTo" to replyToId,
+            "repcontent" to content,
+            "repformat" to "wikitext",
+            "token" to csrfToken,
+            "format" to "json"
+        )
+        val root = postFormJson(params)
+        val err = root["error"]?.jsonObject
+        if (err != null) {
+            val code = err["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val info = err["info"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            throw MediaWikiApiException(
+                code = code.ifBlank { "flow_reply_error" },
+                info = info.ifBlank { "回复提交被服务器拒绝" }
+            )
+        }
+        val status = root["flow"]?.jsonObject
+            ?.get("reply")?.jsonObject
+            ?.get("status")?.jsonPrimitive?.contentOrNull
+        if (status != null && !status.equals("ok", ignoreCase = true)) {
+            throw MediaWikiApiException("flow_reply_failed", "回复未能成功提交（$status）")
+        }
+        if (!root.containsKey("flow")) {
+            throw IOException("实时讨论回复接口返回了非预期的响应格式")
+        }
+    }
+
+    /**
+     * Creates a new topic on a MediaWiki StructuredDiscussions (`Extension:Flow`) board
+     * (`action=flow&submodule=new-topic`) via authenticated HTTP `POST` with CSRF token.
+     */
+    suspend fun createFlowTopic(
+        boardPage: String,
+        topicTitle: String,
+        content: String,
+        csrfToken: String
+    ) {
+        val params = linkedMapOf(
+            "action" to "flow",
+            "submodule" to "new-topic",
+            "page" to boardPage,
+            "nttopic" to topicTitle,
+            "ntcontent" to content,
+            "ntformat" to "wikitext",
+            "token" to csrfToken,
+            "format" to "json"
+        )
+        val root = postFormJson(params)
+        val err = root["error"]?.jsonObject
+        if (err != null) {
+            val code = err["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val info = err["info"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            throw MediaWikiApiException(
+                code = code.ifBlank { "flow_new_topic_error" },
+                info = info.ifBlank { "新话题提交被服务器拒绝" }
+            )
+        }
+        val status = root["flow"]?.jsonObject
+            ?.get("new-topic")?.jsonObject
+            ?.get("status")?.jsonPrimitive?.contentOrNull
+        if (status != null && !status.equals("ok", ignoreCase = true)) {
+            throw MediaWikiApiException("flow_new_topic_failed", "新话题未能成功发布（$status）")
+        }
+        if (!root.containsKey("flow")) {
+            throw IOException("实时讨论发帖接口返回了非预期的响应格式")
+        }
+    }
+
+    /**
+     * Fetches the next page of topics on a StructuredDiscussions (`Extension:Flow`) board
+     * (`action=flow&submodule=view-topiclist&vtlformat=html`) for streaming pagination.
+     */
+    suspend fun fetchFlowTopicListJson(
+        boardPage: String,
+        offset: String? = null,
+        offsetId: String? = null,
+        sortBy: String = "updated",
+        limit: Int = 10
+    ): JsonObject {
+        val params = linkedMapOf(
+            "action" to "flow",
+            "submodule" to "view-topiclist",
+            "page" to boardPage,
+            "vtllimit" to limit.coerceIn(1, 25).toString(),
+            "vtloffset-dir" to "fwd",
+            "vtlsortby" to sortBy.ifBlank { "updated" },
+            "vtlformat" to "html"
+        )
+        if (!offset.isNullOrBlank()) {
+            params["vtloffset"] = offset
+        }
+        if (!offsetId.isNullOrBlank()) {
+            params["vtloffset-id"] = offsetId
+        }
+        val root = getJson(params = params, bypassCache = true)
+        val err = root["error"]?.jsonObject
+        if (err != null) {
+            val code = err["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val info = err["info"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            throw MediaWikiApiException(
+                code = code.ifBlank { "flow_topiclist_error" },
+                info = info.ifBlank { "加载更多话题失败" }
+            )
+        }
+        return root
+    }
+
+    /**
+     * Batch-resolves THBWiki user avatars (`img.useravatar`) and achievement titles (`a.achievtitle`)
+     * for Flow paginated authors in a single lightweight `action=parse` call.
+     */
+    suspend fun fetchFlowAuthorBadgesHtml(usernames: List<String>): String? {
+        if (usernames.isEmpty()) return null
+        val snippet = buildString {
+            usernames.forEachIndexed { idx, rawName ->
+                val safeName = rawName
+                    .replace("[", "")
+                    .replace("]", "")
+                    .replace("|", "")
+                    .trim()
+                if (safeName.isNotEmpty()) {
+                    append("<span id=\"flow-u-").append(idx).append("\">[[用户:")
+                    append(safeName)
+                    append("]]</span> ")
+                }
+            }
+        }.trim()
+        if (snippet.isEmpty()) return null
+        val root = getJson(
+            params = linkedMapOf(
+                "action" to "parse",
+                "contentmodel" to "wikitext",
+                "prop" to "text",
+                "disablelimitreport" to "1",
+                "disableeditsection" to "1",
+                "text" to snippet
+            ),
+            bypassCache = false
+        )
+        return root["parse"]?.jsonObject
+            ?.get("text")?.jsonObject
+            ?.get("*")?.jsonPrimitive?.contentOrNull
     }
 
     private fun parseFlowThreadList(element: JsonElement?, isPopular: Boolean): List<FlowThreadComment> {
@@ -1186,5 +2046,254 @@ class ThbWikiApiClient(
                 isPopular = isPopular
             )
         }
+    }
+
+    /**
+     * Fetches MediaWiki user metadata (`action=query&list=users&ususers=<name>&usprop=editcount|registration|groups|gender`).
+     */
+    suspend fun fetchUserInfo(username: String): WikiUserInfo {
+        val normalized = WikiUserIdentity.normalizeUsername(username)
+        if (WikiUserIdentity.isAnonymousPlaceholder(normalized)) {
+            return WikiUserInfo(
+                username = normalized.ifBlank { "匿名访客" },
+                accountKind = WikiUserAccountKind.ANONYMOUS_GUEST
+            )
+        }
+        val root = getJson(
+            mapOf(
+                "action" to "query",
+                "list" to "users",
+                "ususers" to normalized,
+                "usprop" to "editcount|registration|groups|gender"
+            )
+        )
+        return parseUserInfoJson(root, requestedUsername = normalized)
+    }
+
+    internal fun parseUserInfoJson(root: JsonObject, requestedUsername: String): WikiUserInfo {
+        val fallbackName = WikiUserIdentity.normalizeUsername(requestedUsername).ifBlank { "匿名访客" }
+        val userObj = root["query"]?.jsonObject
+            ?.get("users")?.jsonArray
+            ?.firstOrNull() as? JsonObject
+            ?: return WikiUserInfo(
+                username = fallbackName,
+                accountKind = if (WikiUserIdentity.isIpAddress(fallbackName)) {
+                    WikiUserAccountKind.IP_ADDRESS
+                } else {
+                    WikiUserAccountKind.MISSING
+                }
+            )
+
+        val resolvedName = userObj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            .ifBlank { fallbackName }
+        val isInvalid = userObj["invalid"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)
+        val isMissing = userObj["missing"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)
+        val userId = userObj["userid"]?.jsonPrimitive?.intOrNull ?: 0
+
+        if (isInvalid || WikiUserIdentity.isIpAddress(resolvedName)) {
+            val kind = if (WikiUserIdentity.isIpAddress(resolvedName)) {
+                WikiUserAccountKind.IP_ADDRESS
+            } else {
+                WikiUserAccountKind.ANONYMOUS_GUEST
+            }
+            return WikiUserInfo(
+                userId = 0,
+                username = resolvedName,
+                accountKind = kind
+            )
+        }
+
+        if (isMissing || userId <= 0) {
+            return WikiUserInfo(
+                userId = 0,
+                username = resolvedName,
+                accountKind = WikiUserAccountKind.MISSING
+            )
+        }
+
+        val editCount = userObj["editcount"]?.jsonPrimitive?.intOrNull
+        val registration = userObj["registration"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        val groups = (userObj["groups"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { g -> g.isNotEmpty() } }
+            .orEmpty()
+        val gender = userObj["gender"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "unknown" }
+
+        return WikiUserInfo(
+            userId = userId,
+            username = resolvedName,
+            editCount = editCount,
+            registrationIso = registration,
+            groups = groups,
+            gender = gender,
+            accountKind = WikiUserAccountKind.REGISTERED
+        )
+    }
+
+    /**
+     * Fetches recent user edits (`action=query&list=usercontribs&ucuser=<name>&uclimit=30&ucprop=title|timestamp|comment|sizediff`).
+     * Supports both registered users and IP addresses, plus optional `uccontinue` pagination.
+     */
+    suspend fun fetchUserContributions(
+        username: String,
+        limit: Int = 30,
+        continueToken: String? = null
+    ): UserContributionsPage {
+        val normalized = WikiUserIdentity.normalizeUsername(username)
+        if (WikiUserIdentity.isAnonymousPlaceholder(normalized)) {
+            return UserContributionsPage()
+        }
+        val params = mutableMapOf(
+            "action" to "query",
+            "list" to "usercontribs",
+            "ucuser" to normalized,
+            "uclimit" to limit.coerceIn(1, 50).toString(),
+            "ucprop" to "ids|title|timestamp|comment|sizediff|flags"
+        )
+        if (!continueToken.isNullOrBlank()) {
+            params["uccontinue"] = continueToken
+        }
+        val root = getJson(params)
+        val err = root["error"]?.jsonObject
+        if (err != null) {
+            val code = err["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val info = err["info"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            throw MediaWikiApiException(code = code.ifBlank { "api_error" }, info = info)
+        }
+        return parseUserContributionsJson(root)
+    }
+
+    internal fun parseUserContributionsJson(root: JsonObject): UserContributionsPage {
+        val arr = root["query"]?.jsonObject?.get("usercontribs") as? JsonArray
+            ?: return UserContributionsPage()
+        val items = arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (title.isBlank()) return@mapNotNull null
+            UserContributionItem(
+                revId = obj["revid"]?.jsonPrimitive?.longOrNull ?: 0L,
+                title = title,
+                namespace = obj["ns"]?.jsonPrimitive?.intOrNull ?: 0,
+                timestampIso = obj["timestamp"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                comment = obj["comment"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                sizeDiff = obj["sizediff"]?.jsonPrimitive?.intOrNull,
+                isNewPage = obj["new"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true),
+                isMinor = obj["minor"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)
+            )
+        }
+        val nextContinue = root["continue"]?.jsonObject
+            ?.get("uccontinue")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        return UserContributionsPage(
+            items = items,
+            nextContinue = nextContinue
+        )
+    }
+
+    /**
+     * Queries MediaWiki `list=allusers` with optional prefix search (`auprefix`), group filter
+     * (`augroup`, e.g. `"sysop|bureaucrat"` or `"bot"`), recent activity (`auactiveusers`),
+     * edits-only (`auwitheditsonly`), and cursor continuation (`aufrom`).
+     */
+    suspend fun fetchAllUsers(
+        prefix: String = "",
+        group: String? = null,
+        activeOnly: Boolean = false,
+        withEditsOnly: Boolean = false,
+        continueFrom: String? = null,
+        limit: Int = 30
+    ): WikiMemberDirectoryPage {
+        val params = mutableMapOf(
+            "action" to "query",
+            "list" to "allusers",
+            "auprop" to "editcount|groups|registration",
+            "aulimit" to limit.coerceIn(1, 100).toString()
+        )
+        val cleanPrefix = prefix.trim()
+        if (cleanPrefix.isNotEmpty()) {
+            params["auprefix"] = cleanPrefix
+        }
+        val cleanGroup = group?.trim().orEmpty()
+        if (cleanGroup.isNotEmpty()) {
+            params["augroup"] = cleanGroup
+        }
+        if (activeOnly) {
+            params["auactiveusers"] = "1"
+        }
+        if (withEditsOnly) {
+            params["auwitheditsonly"] = "1"
+        }
+        val cleanContinue = continueFrom?.trim().orEmpty()
+        if (cleanContinue.isNotEmpty()) {
+            params["aufrom"] = cleanContinue
+        }
+
+        val root = getJson(params)
+        val err = root["error"]?.jsonObject
+        if (err != null) {
+            val code = err["code"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val info = err["info"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            throw MediaWikiApiException(code = code.ifBlank { "api_error" }, info = info)
+        }
+        return parseAllUsersJson(root)
+    }
+
+    internal fun parseAllUsersJson(root: JsonObject): WikiMemberDirectoryPage {
+        val arr = root["query"]?.jsonObject?.get("allusers") as? JsonArray
+            ?: return WikiMemberDirectoryPage()
+        val items = arr.mapNotNull { elem ->
+            val obj = elem as? JsonObject ?: return@mapNotNull null
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            if (name.isBlank()) return@mapNotNull null
+            val userId = obj["userid"]?.jsonPrimitive?.intOrNull ?: 0
+            val editCount = obj["editcount"]?.jsonPrimitive?.intOrNull ?: 0
+            val registration = obj["registration"]?.jsonPrimitive?.contentOrNull
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            val groups = (obj["groups"] as? JsonArray)
+                ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { g -> g.isNotEmpty() } }
+                .orEmpty()
+            val recentActions = obj["recentactions"]?.jsonPrimitive?.intOrNull
+            WikiMemberItem(
+                userId = userId,
+                username = name,
+                editCount = editCount,
+                registrationIso = registration,
+                groups = groups,
+                recentActions = recentActions
+            )
+        }
+        val nextContinueFrom = root["continue"]?.jsonObject
+            ?.get("aufrom")?.jsonPrimitive?.contentOrNull
+            ?.takeIf { it.isNotBlank() }
+        return WikiMemberDirectoryPage(
+            items = items,
+            nextContinueFrom = nextContinueFrom
+        )
+    }
+
+    /**
+     * Fetches live site user & wiki statistics (`action=query&meta=siteinfo&siprop=statistics`).
+     */
+    suspend fun fetchSiteUserStats(): WikiSiteUserStats {
+        val root = getJson(
+            mapOf(
+                "action" to "query",
+                "meta" to "siteinfo",
+                "siprop" to "statistics"
+            )
+        )
+        return parseSiteUserStatsJson(root)
+    }
+
+    internal fun parseSiteUserStatsJson(root: JsonObject): WikiSiteUserStats {
+        val stats = root["query"]?.jsonObject?.get("statistics") as? JsonObject
+            ?: return WikiSiteUserStats()
+        return WikiSiteUserStats(
+            totalUsers = stats["users"]?.jsonPrimitive?.intOrNull ?: 0,
+            activeUsers = stats["activeusers"]?.jsonPrimitive?.intOrNull ?: 0,
+            adminCount = stats["admins"]?.jsonPrimitive?.intOrNull ?: 0,
+            totalArticles = stats["articles"]?.jsonPrimitive?.intOrNull ?: 0,
+            totalEdits = stats["edits"]?.jsonPrimitive?.intOrNull ?: 0
+        )
     }
 }

@@ -1,7 +1,6 @@
 package cc.thbwiki.reader.ui.components.templates
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -11,18 +10,18 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.AltRoute
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -30,8 +29,8 @@ import cc.thbwiki.reader.data.model.WikiBlock
 
 /**
  * Material 3 Expressive renderer for THBWiki Disambiguation / Collision pages
- * (`模板:消歧义页`). Displays the server-injected candidate list as tappable
- * navigation cards with faithful descriptions plus the disambiguation notice box.
+ * (`模板:消歧义页`). Uses official [SegmentedListItem] with [ListItemDefaults.segmentedShapes]
+ * for crisp grouped navigation items with tactile corner morphing on press.
  */
 @Composable
 fun DisambiguationPageBlock(
@@ -49,19 +48,19 @@ fun DisambiguationPageBlock(
     ) {
         if (disambig.summaryHint.isNotBlank()) {
             Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.62f)
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.AltRoute,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary,
-                        modifier = Modifier.size(16.dp)
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(15.dp)
                     )
                     Text(
                         text = disambig.summaryHint,
@@ -86,78 +85,70 @@ fun DisambiguationPageBlock(
 
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
         ) {
-            disambig.entries.forEach { entry ->
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(
-                        width = 0.75.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+            disambig.entries.forEachIndexed { index, entry ->
+                SegmentedListItem(
+                    onClick = {
+                        if (entry.isRedLink) onRedLinkClick(entry.targetPage)
+                        else onWikiLinkClick(entry.targetPage)
+                    },
+                    shapes = ListItemDefaults.segmentedShapes(
+                        index = index,
+                        count = disambig.entries.size
                     ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .clickable {
-                            if (entry.isRedLink) onRedLinkClick(entry.targetPage)
-                            else onWikiLinkClick(entry.targetPage)
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                    colors = ListItemDefaults.segmentedColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                    ),
+                    supportingContent = entry.description.takeIf { it.isNotBlank() }?.let { desc ->
+                        {
                             Text(
-                                text = entry.title,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = (16f * fontScale).sp
+                                text = desc,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = (13.5f * fontScale).sp,
+                                    lineHeight = (20f * fontScale).sp
                                 ),
-                                color = if (entry.isRedLink) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            if (entry.description.isNotBlank()) {
-                                Text(
-                                    text = entry.description,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = (13.5f * fontScale).sp,
-                                        lineHeight = (20f * fontScale).sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
                         }
-
+                    },
+                    trailingContent = {
                         Surface(
                             shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            modifier = Modifier.size(30.dp)
+                            modifier = Modifier.size(28.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(5.dp)
+                                modifier = Modifier.padding(4.dp)
                             )
                         }
+                    },
+                    content = {
+                        Text(
+                            text = entry.title,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontSize = (15.5f * fontScale).sp
+                            ),
+                            color = if (entry.isRedLink) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.primary
+                            }
+                        )
                     }
-                }
+                )
             }
         }
 
         if (disambig.noticeBody.isNotBlank()) {
             Spacer(Modifier.height(2.dp))
             Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.75f),
+                shape = MaterialTheme.shapes.medium,
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
                 border = BorderStroke(
                     width = 0.75.dp,
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)

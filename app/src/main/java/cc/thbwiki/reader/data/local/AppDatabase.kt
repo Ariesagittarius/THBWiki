@@ -157,7 +157,7 @@ class ReaderPreferences(private val context: Context) {
     }
 
     val headingWeightOffset: Flow<Int> = context.readerDataStore.data.map { prefs ->
-        (prefs[headingWeightOffsetKey] ?: 0).coerceIn(-1, 1)
+        (prefs[headingWeightOffsetKey] ?: 0).coerceIn(-2, 1)
     }
 
     val bodyWeightOffset: Flow<Int> = context.readerDataStore.data.map { prefs ->
@@ -259,7 +259,7 @@ class ReaderPreferences(private val context: Context) {
 
     suspend fun setHeadingWeightOffset(offset: Int) {
         context.readerDataStore.edit { prefs ->
-            prefs[headingWeightOffsetKey] = offset.coerceIn(-1, 1)
+            prefs[headingWeightOffsetKey] = offset.coerceIn(-2, 1)
         }
     }
 

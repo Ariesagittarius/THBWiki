@@ -1,5 +1,7 @@
 package cc.thbwiki.reader.ui.components
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,12 +21,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,6 +46,7 @@ import cc.thbwiki.reader.data.model.DialogueDocument
 import cc.thbwiki.reader.data.model.DialogueEntry
 import cc.thbwiki.reader.data.model.LyricsDocument
 import cc.thbwiki.reader.data.model.OmakeDocument
+import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 
 /**
  * Bilingual mode selector chip row shared by NS 508, NS 512, NS 506 native readers.
@@ -55,17 +57,13 @@ private fun BilingualModeSelector(
     mode: Int,
     onModeChange: (Int) -> Unit
 ) {
-    val labels = listOf("双语", "中文", "日文")
-    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-        labels.forEachIndexed { idx, label ->
-            SegmentedButton(
-                selected = mode == idx,
-                onClick = { onModeChange(idx) },
-                shape = SegmentedButtonDefaults.itemShape(index = idx, count = labels.size),
-                label = { Text(label, style = MaterialTheme.typography.labelMedium) }
-            )
-        }
-    }
+    WikiConnectedModeGroup(
+        options = listOf("双语", "中文", "日文"),
+        selectedIndex = mode,
+        onSelect = onModeChange,
+        fillWidth = true,
+        modifier = Modifier.fillMaxWidth()
+    )
 }
 
 @Composable
@@ -75,9 +73,14 @@ fun DialogueReaderContent(
     modifier: Modifier = Modifier
 ) {
     var langMode by rememberSaveable { mutableIntStateOf(0) }
+    val reduceMotion = LocalThbReduceMotion.current
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec()
+            ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         BilingualModeSelector(mode = langMode, onModeChange = { langMode = it })
@@ -339,41 +342,23 @@ fun LyricsReaderContent(
 
                     if (doc.hasTimestamps) {
                         Spacer(Modifier.width(8.dp))
-                        Surface(
+                        FilterChip(
+                            selected = showTimestamps,
                             onClick = { showTimestamps = !showTimestamps },
-                            shape = CircleShape,
-                            color = if (showTimestamps) {
-                                MaterialTheme.colorScheme.tertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                            label = {
+                                Text(
+                                    text = "时间轴",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                            },
+                            leadingIcon = {
                                 Icon(
                                     imageVector = Icons.Rounded.Schedule,
                                     contentDescription = null,
-                                    tint = if (showTimestamps) {
-                                        MaterialTheme.colorScheme.onTertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = "时间轴",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (showTimestamps) {
-                                        MaterialTheme.colorScheme.onTertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
+                                    modifier = Modifier.size(FilterChipDefaults.IconSize)
                                 )
                             }
-                        }
+                        )
                     }
                 }
 
@@ -400,32 +385,29 @@ fun LyricsReaderContent(
 
         // Only show translation mode switcher when actual translation lines exist
         if (doc.hasTranslation) {
-            val labels = listOf("原译对照", "仅原文", "仅译文")
-            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                labels.forEachIndexed { idx, label ->
-                    SegmentedButton(
-                        selected = effectiveMode == idx,
-                        onClick = { langMode = idx },
-                        shape = SegmentedButtonDefaults.itemShape(index = idx, count = labels.size),
-                        label = {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                        }
-                    )
-                }
-            }
+            WikiConnectedModeGroup(
+                options = listOf("原译对照", "仅原文", "仅译文"),
+                selectedIndex = effectiveMode,
+                onSelect = { langMode = it },
+                fillWidth = true,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
+        val reduceMotion = LocalThbReduceMotion.current
+
         Surface(
-            shape = RoundedCornerShape(26.dp),
+            shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp),
+                modifier = Modifier
+                    .padding(horizontal = 20.dp, vertical = 18.dp)
+                    .animateContentSize(
+                        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec()
+                    ),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 doc.lines.forEach { line ->

@@ -11,17 +11,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.Icon
@@ -130,62 +128,69 @@ fun CollapsibleEditorialRow(
                     .rotate(rotation)
             )
         }
+        val nestedRailColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
         AnimatedVisibility(
             visible = expanded,
             enter = expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeIn(),
             exit = shrinkVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeOut()
         ) {
-            Row(
+            // Draw the nested 2.dp accent rail via drawBehind instead of Row(IntrinsicSize.Min)
+            // so arbitrary child blocks (including SubcomposeLayout/DataTable/Timeline) never throw
+            // IllegalStateException on intrinsic measurement.
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
                     .padding(
                         top = if (isNested) 6.dp else 10.dp,
                         bottom = if (isNested) 4.dp else 6.dp,
                         start = if (isNested) 4.dp else 0.dp
                     )
-            ) {
-                if (isNested) {
-                    Box(
-                        modifier = Modifier
-                            .width(2.dp)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(if (isNested) 6.dp else 10.dp)
-                ) {
-                    collapsible.blocks.forEach { inner ->
-                        if (inner is WikiBlock.Collapsible) {
-                            CollapsibleEditorialRow(
-                                collapsible = inner,
-                                fontScale = fontScale,
-                                revealedHeimuIds = revealedHeimuIds,
-                                onToggleHeimu = onToggleHeimu,
-                                onWikiLinkClick = onWikiLinkClick,
-                                onRedLinkClick = onRedLinkClick,
-                                onExternalLinkClick = onExternalLinkClick,
-                                onFootnoteClick = onFootnoteClick,
-                                onImageClick = onImageClick,
-                                nestedDepth = nestedDepth + 1
-                            )
+                    .then(
+                        if (isNested) {
+                            Modifier
+                                .drawBehind {
+                                    val barW = 2.dp.toPx()
+                                    val radius = barW / 2f
+                                    drawRoundRect(
+                                        color = nestedRailColor,
+                                        topLeft = Offset.Zero,
+                                        size = Size(barW, size.height),
+                                        cornerRadius = CornerRadius(radius, radius)
+                                    )
+                                }
+                                .padding(start = 10.dp)
                         } else {
-                            WikiBlockView(
-                                block = inner,
-                                fontScale = fontScale,
-                                revealedHeimuIds = revealedHeimuIds,
-                                onToggleHeimu = onToggleHeimu,
-                                onWikiLinkClick = onWikiLinkClick,
-                                onRedLinkClick = onRedLinkClick,
-                                onExternalLinkClick = onExternalLinkClick,
-                                onFootnoteClick = onFootnoteClick,
-                                onImageClick = onImageClick
-                            )
+                            Modifier
                         }
+                    ),
+                verticalArrangement = Arrangement.spacedBy(if (isNested) 6.dp else 10.dp)
+            ) {
+                collapsible.blocks.forEach { inner ->
+                    if (inner is WikiBlock.Collapsible) {
+                        CollapsibleEditorialRow(
+                            collapsible = inner,
+                            fontScale = fontScale,
+                            revealedHeimuIds = revealedHeimuIds,
+                            onToggleHeimu = onToggleHeimu,
+                            onWikiLinkClick = onWikiLinkClick,
+                            onRedLinkClick = onRedLinkClick,
+                            onExternalLinkClick = onExternalLinkClick,
+                            onFootnoteClick = onFootnoteClick,
+                            onImageClick = onImageClick,
+                            nestedDepth = nestedDepth + 1
+                        )
+                    } else {
+                        WikiBlockView(
+                            block = inner,
+                            fontScale = fontScale,
+                            revealedHeimuIds = revealedHeimuIds,
+                            onToggleHeimu = onToggleHeimu,
+                            onWikiLinkClick = onWikiLinkClick,
+                            onRedLinkClick = onRedLinkClick,
+                            onExternalLinkClick = onExternalLinkClick,
+                            onFootnoteClick = onFootnoteClick,
+                            onImageClick = onImageClick
+                        )
                     }
                 }
             }

@@ -6,6 +6,8 @@ import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.data.parser.templates.TableTemplateHandler
 import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
+import cc.thbwiki.reader.data.settings.ContentRatingLevel
+import cc.thbwiki.reader.data.settings.ThbContentRatingHtmlPreprocessor
 import org.jsoup.nodes.Element
 
 /**
@@ -78,6 +80,7 @@ object InfoboxTableHandler : TableTemplateHandler {
         var title = table.selectFirst("caption")?.text()?.trim().orEmpty()
         var imageUrl: String? = null
         var imageCaption = ""
+        var imageContentRating = ContentRatingLevel.NONE
         val rows = mutableListOf<InfoboxRow>()
 
         val hasDesktopCover = trs.any { it.selectFirst("td.cover-artwork img, td.bonus-image img") != null }
@@ -105,63 +108,45 @@ object InfoboxTableHandler : TableTemplateHandler {
                 }
                 continue
             }
+            val artworkCells = tds.filter { td ->
+                td.hasClass("cover-artwork") || td.hasClass("bonus-image")
+            }
+            val contentTds = if (artworkCells.isNotEmpty()) {
+                tds.filterNot { it in artworkCells }
+            } else {
+                tds
+            }
+            if (imageUrl == null && artworkCells.isNotEmpty()) {
+                for (artTd in artworkCells) {
+                    val img = artTd.selectFirst("img") ?: continue
+                    val src = ctx.extractBestImageUrl(img) ?: continue
+                    imageUrl = ctx.deriveFullImageUrl(src)
+                    imageCaption = artTd.text().trim()
+                    imageContentRating = ThbContentRatingHtmlPreprocessor.extractContentRating(img)
+                    break
+                }
+            }
             if (imageUrl == null) {
                 val img = tr.selectFirst("img")
-                if (img != null && ths.isEmpty() && tds.size == 1) {
+                if (img != null && ths.isEmpty() && contentTds.size == 1) {
                     val src = ctx.extractBestImageUrl(img)
                     if (src != null) {
                         imageUrl = ctx.deriveFullImageUrl(src)
-                        imageCaption = tr.text().trim()
+                        imageCaption = contentTds.first().text().trim()
+                        imageContentRating = ThbContentRatingHtmlPreprocessor.extractContentRating(img)
                         continue
                     }
                 }
             }
-            if (ths.isNotEmpty() && tds.isNotEmpty()) {
+            if (ths.isNotEmpty() && contentTds.isNotEmpty()) {
                 val label = ths.first()!!.text().trim()
                 if (label.isNotBlank()) {
-                    val hasCollapsible = tds.any { it.selectFirst(".mw-collapsible") != null }
-                    if (hasCollapsible) {
-                        val blocks = tds.flatMap { ctx.parseContainerBlocks(it) }
-                        if (blocks.isNotEmpty()) {
-                            rows += InfoboxRow(label = label, valueBlocks = blocks)
-                            continue
-                        }
-                    }
-                    val combined = mutableListOf<WikiInlineSpan>()
-                    for (td in tds) {
-                        val cellSpans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(td.childNodes()))
-                        if (cellSpans.isNotEmpty()) {
-                            if (combined.isNotEmpty()) combined += WikiInlineSpan.Text("  ·  ")
-                            combined += cellSpans
-                        }
-                    }
-                    if (combined.isNotEmpty()) {
-                        rows += InfoboxRow(label = label, valueSpans = combined)
-                    }
+                    buildValueRow(label = label, valueTds = contentTds, ctx = ctx)?.let { rows += it }
                 }
-            } else if (tds.size >= 2) {
-                val label = tds[0].text().trim()
+            } else if (contentTds.size >= 2) {
+                val label = contentTds[0].text().trim()
                 if (label.isNotBlank()) {
-                    val valueTds = tds.drop(1)
-                    val hasCollapsible = valueTds.any { it.selectFirst(".mw-collapsible") != null }
-                    if (hasCollapsible) {
-                        val blocks = valueTds.flatMap { ctx.parseContainerBlocks(it) }
-                        if (blocks.isNotEmpty()) {
-                            rows += InfoboxRow(label = label, valueBlocks = blocks)
-                            continue
-                        }
-                    }
-                    val combined = mutableListOf<WikiInlineSpan>()
-                    for (td in valueTds) {
-                        val cellSpans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(td.childNodes()))
-                        if (cellSpans.isNotEmpty()) {
-                            if (combined.isNotEmpty()) combined += WikiInlineSpan.Text("  ·  ")
-                            combined += cellSpans
-                        }
-                    }
-                    if (combined.isNotEmpty()) {
-                        rows += InfoboxRow(label = label, valueSpans = combined)
-                    }
+                    buildValueRow(label = label, valueTds = contentTds.drop(1), ctx = ctx)?.let { rows += it }
                 }
             }
         }
@@ -171,7 +156,54 @@ object InfoboxTableHandler : TableTemplateHandler {
             title = title,
             imageUrl = imageUrl,
             imageCaption = imageCaption,
-            rows = rows
+            rows = rows,
+            imageContentRating = imageContentRating
         )
+    }
+
+    private fun buildValueRow(
+        label: String,
+        valueTds: List<Element>,
+        ctx: TemplateParseContext
+    ): InfoboxRow? {
+        val hasCollapsible = valueTds.any { it.selectFirst(".mw-collapsible") != null }
+        if (hasCollapsible) {
+            val blocks = valueTds.flatMap { ctx.parseContainerBlocks(it) }
+            if (blocks.isNotEmpty()) {
+                return InfoboxRow(label = label, valueBlocks = blocks)
+            }
+        }
+
+        if (valueTds.size == 1) {
+            val parsed = InfoboxCellStructureParser.parseCell(valueTds.first(), ctx)
+            val hasStructuredContent = when (val c = parsed.content) {
+                is cc.thbwiki.reader.data.model.InfoboxCellContent.Rich -> c.spans.isNotEmpty()
+                is cc.thbwiki.reader.data.model.InfoboxCellContent.GroupedSections -> c.groups.isNotEmpty()
+                is cc.thbwiki.reader.data.model.InfoboxCellContent.EndpointChips -> c.endpoints.isNotEmpty()
+                is cc.thbwiki.reader.data.model.InfoboxCellContent.NestedKeyValues -> c.entries.isNotEmpty()
+            }
+            if (hasStructuredContent || parsed.fallbackSpans.isNotEmpty()) {
+                return InfoboxRow(
+                    label = label,
+                    valueSpans = parsed.fallbackSpans,
+                    content = parsed.content
+                )
+            }
+            return null
+        }
+
+        val combined = mutableListOf<WikiInlineSpan>()
+        for (td in valueTds) {
+            val cellSpans = InfoboxCellStructureParser.parseBlockAwareInlineSpans(td, ctx)
+            if (cellSpans.isNotEmpty()) {
+                if (combined.isNotEmpty()) combined += WikiInlineSpan.Text("  ·  ")
+                combined += cellSpans
+            }
+        }
+        return if (combined.isNotEmpty()) {
+            InfoboxRow(label = label, valueSpans = combined)
+        } else {
+            null
+        }
     }
 }

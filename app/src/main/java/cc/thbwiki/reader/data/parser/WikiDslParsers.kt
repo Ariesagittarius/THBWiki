@@ -8,12 +8,27 @@ import cc.thbwiki.reader.data.model.OmakeDocument
 import cc.thbwiki.reader.data.model.OmakeSection
 
 /**
- * Pure-native parsers for THBWiki's three plain-text DSL namespaces:
- * - NS 508: 游戏对话 (__DIALOGUE__) — real THBWiki line-state-machine syntax!
- * - NS 512: 歌词 (__LYRICS__)
- * - NS 506: 附带文档 (__OMAKETXT__)
+ * Pure-native offline / fallback parsers for THBWiki's three plain-text DSL namespaces:
+ * - NS 508: 游戏对话 (`__DIALOGUE__`) — line-state-machine syntax including `jaw`/`zhw`, `bgm`, `remark`
+ * - NS 512: 歌词 (`__LYRICS__`)
+ * - NS 506: 附带文档 (`__OMAKETXT__` / `__OMAKE__`)
+ *
+ * Strips all MediaWiki behavior switches (`__[A-Z]+__` such as `__NOTOC__`/`__TOC__`),
+ * multi-line templates (`{{...}}`), `[[文件:...]]` / `[[File:...]]` embeds, and `<ref>` tags.
  */
 object WikiDslParsers {
+
+    private val BEHAVIOR_SWITCH_REGEX = Regex("""__[A-Z][A-Z0-9_]*__""")
+    private val REF_TAG_REGEX = Regex("""<ref\b[^>]*>[\s\S]*?</ref>|<ref\b[^>]*/\s*>""", RegexOption.IGNORE_CASE)
+    private val NOWIKI_TAG_REGEX = Regex("""</?nowiki\s*/?>""", RegexOption.IGNORE_CASE)
+    private val STRUCTURAL_TEMPLATE_REGEX = Regex(
+        """\{\{\s*(?:纯文本文档|游戏对话提示头部|附带文档提示头部|歌词信息|bottom|clear|toc|notoc|navbox|模板:)[^}]*\}\}""",
+        RegexOption.IGNORE_CASE
+    )
+    private val FILE_OR_CAT_PREFIX_REGEX = Regex(
+        """^(?:文件|File|Image|图像|图片|分类|Category)\s*:""",
+        RegexOption.IGNORE_CASE
+    )
 
     fun isDialogueDsl(raw: String): Boolean =
         raw.contains("__DIALOGUE__") || raw.contains("{{对话表")
@@ -22,20 +37,56 @@ object WikiDslParsers {
         raw.contains("__LYRICS__") || raw.contains("lyrics=")
 
     fun isOmakeDsl(raw: String): Boolean =
-        raw.contains("__OMAKETXT__")
+        raw.contains("__OMAKETXT__") || raw.contains("__OMAKE__")
 
     fun parseDialogue(title: String, rawWikitext: String): DialogueDocument {
         val entries = mutableListOf<DialogueEntry>()
-        val lines = rawWikitext.lines()
+        val preprocessed = preprocessDslText(rawWikitext)
+        val lines = preprocessed.lines()
 
-        var mode = "" // char, ja, zh, status, bgm, narrator, remark
+        var mode = "" // char, ja, zh, status, bgm, narrator, remark, remark_block, jaw, zhw, name, text
+        var inBgmBlock = false
         var currentSpeaker = ""
         var isNarrator = false
         var jaBuf = StringBuilder()
         var zhBuf = StringBuilder()
         var remarkBuf = StringBuilder()
+        var headerJaBuf = StringBuilder()
+        var headerZhBuf = StringBuilder()
+        var bgmJaBuf = StringBuilder()
+        var bgmZhBuf = StringBuilder()
+
+        fun flushBgm() {
+            if (!inBgmBlock && bgmJaBuf.isEmpty() && bgmZhBuf.isEmpty()) return
+            val zh = cleanWikiMarkup(bgmZhBuf.toString())
+            val ja = cleanWikiMarkup(bgmJaBuf.toString())
+            val text = zh.ifBlank { ja }
+            if (text.isNotBlank()) {
+                entries += DialogueEntry.Banner(type = "bgm", text = text)
+            }
+            bgmJaBuf = StringBuilder()
+            bgmZhBuf = StringBuilder()
+            inBgmBlock = false
+        }
+
+        fun flushHeader() {
+            val ja = cleanWikiMarkup(headerJaBuf.toString())
+            val zh = cleanWikiMarkup(headerZhBuf.toString())
+            if (ja.isNotBlank() || zh.isNotBlank()) {
+                val combined = when {
+                    zh.isNotBlank() && ja.isNotBlank() && zh != ja -> "$zh · $ja"
+                    zh.isNotBlank() -> zh
+                    else -> ja
+                }
+                entries += DialogueEntry.Banner(type = "header", text = combined)
+            }
+            headerJaBuf = StringBuilder()
+            headerZhBuf = StringBuilder()
+        }
 
         fun flushSpeech() {
+            flushBgm()
+            flushHeader()
             val ja = cleanWikiMarkup(jaBuf.toString())
             val zh = cleanWikiMarkup(zhBuf.toString())
             if (ja.isNotBlank() || zh.isNotBlank()) {
@@ -52,11 +103,16 @@ object WikiDslParsers {
             remarkBuf = StringBuilder()
         }
 
-        val standaloneTags = setOf("char", "name", "narrator", "narration", "ja", "jp", "zh", "cn", "status", "bgm", "remark", "note", "stage", "action")
+        val standaloneTags = setOf(
+            "char", "name", "narrator", "narration",
+            "ja", "jp", "zh", "cn",
+            "jaw", "zhw", "jah", "zhh",
+            "status", "bgm", "remark", "note", "stage", "action", "text", "xx"
+        )
 
         for (rawLine in lines) {
             val line = rawLine.trim()
-            if (line.isBlank() || line == "__DIALOGUE__" || line.startsWith("[[分类:") || line.startsWith("[[Category:")) {
+            if (line.isBlank() || BEHAVIOR_SWITCH_REGEX.matches(line)) {
                 continue
             }
 
@@ -64,7 +120,10 @@ object WikiDslParsers {
             if (line.startsWith("==") && line.endsWith("==")) {
                 flushSpeech()
                 mode = ""
-                entries += DialogueEntry.Banner(type = "section", text = line.trim('=').trim())
+                val heading = cleanWikiMarkup(line.trim('=').trim())
+                if (heading.isNotBlank()) {
+                    entries += DialogueEntry.Banner(type = "section", text = heading)
+                }
                 continue
             }
 
@@ -81,11 +140,17 @@ object WikiDslParsers {
             val lower = line.lowercase()
             if (lower in standaloneTags) {
                 when (lower) {
-                    "char", "name" -> {
+                    "char" -> {
                         flushSpeech()
                         currentSpeaker = ""
                         isNarrator = false
                         mode = "char"
+                    }
+                    "name" -> {
+                        flushSpeech()
+                        currentSpeaker = "登场角色"
+                        isNarrator = true
+                        mode = "name"
                     }
                     "narrator", "narration" -> {
                         flushSpeech()
@@ -93,39 +158,173 @@ object WikiDslParsers {
                         isNarrator = true
                         mode = "narrator"
                     }
-                    "ja", "jp" -> mode = "ja"
-                    "zh", "cn" -> mode = "zh"
-                    "status", "stage", "action" -> {
+                    "ja", "jp" -> {
+                        if (!inBgmBlock) flushHeader()
+                        mode = "ja"
+                    }
+                    "zh", "cn" -> {
+                        if (!inBgmBlock) flushHeader()
+                        mode = "zh"
+                    }
+                    "jaw", "jah" -> {
+                        flushBgm()
+                        if (jaBuf.isNotEmpty() || zhBuf.isNotEmpty()) {
+                            flushSpeech()
+                        } else if (headerZhBuf.isNotEmpty() || headerJaBuf.isNotEmpty()) {
+                            flushHeader()
+                        }
+                        currentSpeaker = ""
+                        isNarrator = false
+                        mode = "jaw"
+                    }
+                    "zhw", "zhh" -> {
+                        flushBgm()
+                        if (jaBuf.isNotEmpty() || zhBuf.isNotEmpty()) {
+                            flushSpeech()
+                        }
+                        currentSpeaker = ""
+                        isNarrator = false
+                        mode = "zhw"
+                    }
+                    "status", "stage", "action", "text" -> {
                         flushSpeech()
                         mode = "status"
                     }
                     "bgm" -> {
                         flushSpeech()
+                        inBgmBlock = true
                         mode = "bgm"
                     }
-                    "remark", "note" -> mode = "remark"
+                    "remark", "note" -> {
+                        if (jaBuf.isEmpty() && zhBuf.isEmpty() && currentSpeaker.isBlank()) {
+                            flushBgm()
+                            flushHeader()
+                            currentSpeaker = "旁白"
+                            isNarrator = true
+                            mode = "remark_block"
+                        } else {
+                            mode = "remark"
+                        }
+                    }
+                    "xx" -> {
+                        flushSpeech()
+                        currentSpeaker = ""
+                        isNarrator = false
+                        mode = ""
+                    }
                 }
                 continue
             }
 
             // 2. Single-line `key: value` or `key=value` fallback
-            val colonIdx = line.indexOf(':')
-            if (colonIdx in 1..12) {
-                val k = line.substring(0, colonIdx).trim().lowercase()
-                val v = line.substring(colonIdx + 1).trim()
+            val sepIdx = findKeySeparator(line)
+            if (sepIdx in 1..12) {
+                val k = line.substring(0, sepIdx).trim().lowercase()
+                val v = line.substring(sepIdx + 1).trim()
                 if (k == "bgm") {
-                    flushSpeech()
-                    entries += DialogueEntry.Banner(type = "bgm", text = cleanWikiMarkup(v))
+                    val cleaned = cleanWikiMarkup(v)
+                    if (inBgmBlock) {
+                        if (cleaned.isNotBlank()) {
+                            if (mode == "ja") {
+                                if (bgmJaBuf.isNotEmpty()) bgmJaBuf.append("\n")
+                                bgmJaBuf.append(cleaned)
+                            } else {
+                                if (bgmZhBuf.isNotEmpty()) bgmZhBuf.append("\n")
+                                bgmZhBuf.append(cleaned)
+                            }
+                        }
+                    } else {
+                        flushSpeech()
+                        if (cleaned.isNotBlank()) {
+                            entries += DialogueEntry.Banner(type = "bgm", text = cleaned)
+                        }
+                        mode = ""
+                    }
                     continue
                 }
                 if (k in standaloneTags) {
                     when (k) {
-                        "char", "name" -> { flushSpeech(); currentSpeaker = cleanWikiMarkup(v); isNarrator = false; mode = "" }
-                        "narrator" -> { flushSpeech(); currentSpeaker = "旁白"; isNarrator = true; if (v.isNotBlank()) zhBuf.append(v); mode = "zh" }
-                        "status", "stage" -> { flushSpeech(); entries += DialogueEntry.Banner("status", cleanWikiMarkup(v)); mode = "" }
-                        "ja", "jp" -> { if (jaBuf.isNotEmpty()) jaBuf.append("\n"); jaBuf.append(v); mode = "ja" }
-                        "zh", "cn" -> { if (zhBuf.isNotEmpty()) zhBuf.append("\n"); zhBuf.append(v); mode = "zh" }
-                        "remark", "note" -> { if (remarkBuf.isNotEmpty()) remarkBuf.append("\n"); remarkBuf.append(v); mode = "remark" }
+                        "char", "name" -> {
+                            flushSpeech()
+                            currentSpeaker = cleanWikiMarkup(v)
+                            isNarrator = false
+                            mode = ""
+                        }
+                        "narrator", "narration" -> {
+                            flushSpeech()
+                            currentSpeaker = "旁白"
+                            isNarrator = true
+                            if (v.isNotBlank()) zhBuf.append(v)
+                            mode = "zh"
+                        }
+                        "status", "stage", "action", "text" -> {
+                            flushSpeech()
+                            val cleaned = cleanWikiMarkup(v)
+                            if (cleaned.isNotBlank()) {
+                                entries += DialogueEntry.Banner("status", cleaned)
+                            }
+                            mode = ""
+                        }
+                        "jaw", "jah" -> {
+                            flushBgm()
+                            if (jaBuf.isNotEmpty() || zhBuf.isNotEmpty()) flushSpeech()
+                            else if (headerZhBuf.isNotEmpty() || headerJaBuf.isNotEmpty()) flushHeader()
+                            if (v.isNotBlank()) {
+                                if (headerJaBuf.isNotEmpty()) headerJaBuf.append("\n")
+                                headerJaBuf.append(v)
+                            }
+                            mode = "jaw"
+                        }
+                        "zhw", "zhh" -> {
+                            flushBgm()
+                            if (jaBuf.isNotEmpty() || zhBuf.isNotEmpty()) flushSpeech()
+                            if (v.isNotBlank()) {
+                                if (headerZhBuf.isNotEmpty()) headerZhBuf.append("\n")
+                                headerZhBuf.append(v)
+                            }
+                            mode = "zhw"
+                        }
+                        "ja", "jp" -> {
+                            if (inBgmBlock) {
+                                if (v.isNotBlank()) {
+                                    if (bgmJaBuf.isNotEmpty()) bgmJaBuf.append("\n")
+                                    bgmJaBuf.append(v)
+                                }
+                            } else {
+                                flushHeader()
+                                if (v.isNotBlank()) {
+                                    if (jaBuf.isNotEmpty()) jaBuf.append("\n")
+                                    jaBuf.append(v)
+                                }
+                            }
+                            mode = "ja"
+                        }
+                        "zh", "cn" -> {
+                            if (inBgmBlock) {
+                                if (v.isNotBlank()) {
+                                    if (bgmZhBuf.isNotEmpty()) bgmZhBuf.append("\n")
+                                    bgmZhBuf.append(v)
+                                }
+                            } else {
+                                flushHeader()
+                                if (v.isNotBlank()) {
+                                    if (zhBuf.isNotEmpty()) zhBuf.append("\n")
+                                    zhBuf.append(v)
+                                }
+                            }
+                            mode = "zh"
+                        }
+                        "remark", "note" -> {
+                            if (v.isNotBlank()) {
+                                if (remarkBuf.isNotEmpty()) remarkBuf.append("\n")
+                                remarkBuf.append(v)
+                            }
+                            mode = "remark"
+                        }
+                        "xx" -> {
+                            flushSpeech()
+                            mode = ""
+                        }
                     }
                     continue
                 }
@@ -134,25 +333,55 @@ object WikiDslParsers {
             // 3. Accumulate content according to active state machine mode
             when (mode) {
                 "char" -> {
-                    currentSpeaker = if (currentSpeaker.isBlank()) cleanWikiMarkup(line) else "$currentSpeaker · ${cleanWikiMarkup(line)}"
+                    val cleaned = cleanWikiMarkup(line)
+                    if (cleaned.isNotBlank()) {
+                        currentSpeaker = if (currentSpeaker.isBlank()) cleaned else "$currentSpeaker · $cleaned"
+                    }
                 }
                 "status" -> {
-                    entries += DialogueEntry.Banner(type = "status", text = cleanWikiMarkup(line))
+                    val cleaned = cleanWikiMarkup(line)
+                    if (cleaned.isNotBlank()) {
+                        entries += DialogueEntry.Banner(type = "status", text = cleaned)
+                    }
                 }
                 "bgm" -> {
-                    entries += DialogueEntry.Banner(type = "bgm", text = cleanWikiMarkup(line))
+                    val cleaned = cleanWikiMarkup(line)
+                    if (cleaned.isNotBlank()) {
+                        if (bgmZhBuf.isNotEmpty()) bgmZhBuf.append("\n")
+                        bgmZhBuf.append(cleaned)
+                    }
+                }
+                "jaw" -> {
+                    if (headerJaBuf.isNotEmpty()) headerJaBuf.append("\n")
+                    headerJaBuf.append(line)
+                }
+                "zhw" -> {
+                    if (headerZhBuf.isNotEmpty()) headerZhBuf.append("\n")
+                    headerZhBuf.append(line)
                 }
                 "ja" -> {
-                    if (line.startsWith("BGM", ignoreCase = true)) {
-                        entries += DialogueEntry.Banner(type = "bgm", text = cleanWikiMarkup(line))
+                    if (inBgmBlock) {
+                        if (bgmJaBuf.isNotEmpty()) bgmJaBuf.append("\n")
+                        bgmJaBuf.append(line)
+                    } else if (line.startsWith("BGM", ignoreCase = true)) {
+                        val cleaned = cleanWikiMarkup(line)
+                        if (cleaned.isNotBlank()) {
+                            entries += DialogueEntry.Banner(type = "bgm", text = cleaned)
+                        }
                     } else {
                         if (jaBuf.isNotEmpty()) jaBuf.append("\n")
                         jaBuf.append(line)
                     }
                 }
-                "zh", "narrator" -> {
-                    if (line.startsWith("BGM", ignoreCase = true)) {
-                        entries += DialogueEntry.Banner(type = "bgm", text = cleanWikiMarkup(line))
+                "zh", "narrator", "remark_block", "name" -> {
+                    if (inBgmBlock) {
+                        if (bgmZhBuf.isNotEmpty()) bgmZhBuf.append("\n")
+                        bgmZhBuf.append(line)
+                    } else if (line.startsWith("BGM", ignoreCase = true)) {
+                        val cleaned = cleanWikiMarkup(line)
+                        if (cleaned.isNotBlank()) {
+                            entries += DialogueEntry.Banner(type = "bgm", text = cleaned)
+                        }
                     } else {
                         if (zhBuf.isNotEmpty()) zhBuf.append("\n")
                         zhBuf.append(line)
@@ -163,9 +392,12 @@ object WikiDslParsers {
                     remarkBuf.append(line)
                 }
                 else -> {
-                    if (!line.startsWith("{{") && !line.startsWith("}}")) {
-                        if (zhBuf.isNotEmpty()) zhBuf.append("\n")
-                        zhBuf.append(line)
+                    if (!line.startsWith("{{") && !line.startsWith("}}") && !line.startsWith("|")) {
+                        val cleaned = cleanWikiMarkup(line)
+                        if (cleaned.isNotBlank()) {
+                            if (zhBuf.isNotEmpty()) zhBuf.append("\n")
+                            zhBuf.append(cleaned)
+                        }
                     }
                 }
             }
@@ -194,14 +426,16 @@ object WikiDslParsers {
             }
         }
 
-        val bodyText = if (rawWikitext.contains("lyrics=")) {
+        val rawBodyText = if (rawWikitext.contains("lyrics=")) {
             rawWikitext.substringAfter("lyrics=")
         } else {
             rawWikitext.replace(infoRegex, "")
         }
+        val bodyText = preprocessDslText(rawBodyText)
 
         val originalLangKeys = setOf("ja", "en", "ko", "fr", "de", "la", "ru", "es", "it", "text")
         val translationKeys = setOf("zh", "zh-hans", "zh-hant", "trans")
+        val headerKeys = setOf("jaw", "zhw", "jah", "zhh")
 
         var curTime = ""
         val curOriginals = linkedMapOf<String, String>()
@@ -248,7 +482,11 @@ object WikiDslParsers {
 
         for (rawLine in bodyText.lines()) {
             val line = rawLine.trim()
-            if (line.isBlank() || line == "__LYRICS__" || line.startsWith("[[分类:")) continue
+            if (line.isBlank() || BEHAVIOR_SWITCH_REGEX.matches(line)) continue
+            if (line.lowercase() in headerKeys || line.equals("xx", ignoreCase = true)) {
+                flushLine()
+                continue
+            }
 
             val kv = keyValueRegex.matchEntire(line)
             if (kv != null) {
@@ -272,13 +510,20 @@ object WikiDslParsers {
                     key in translationKeys -> {
                         if (value.isNotBlank()) curZh = value
                     }
+                    key in headerKeys -> {
+                        flushLine()
+                        val cleaned = cleanWikiMarkup(value)
+                        if (cleaned.isNotBlank()) {
+                            lines += LyricLine(originalText = cleaned, originalLang = "other", zh = cleaned)
+                        }
+                    }
                 }
             } else if (line == "---") {
                 flushLine()
                 if (lines.lastOrNull()?.isSeparator != true) {
                     lines += LyricLine(isSeparator = true)
                 }
-            } else if (!line.startsWith("{{") && !line.startsWith("}}")) {
+            } else if (!line.startsWith("{{") && !line.startsWith("}}") && !line.startsWith("|")) {
                 flushLine()
                 val cleaned = cleanWikiMarkup(line)
                 if (cleaned.isNotBlank()) {
@@ -340,15 +585,13 @@ object WikiDslParsers {
             }
         }
 
-        val cleaned = rawWikitext
-            .replace("__OMAKETXT__", "")
-            .replace(infoRegex, "")
-            .replace(Regex("""\[\[分类:[^\]]+\]\]"""), "")
+        val cleaned = preprocessDslText(rawWikitext.replace(infoRegex, ""))
 
         var currentHeading = "正文"
-        var currentLang = "zh"
+        var currentLang = "zh" // ja, zh, jaw, zhw
         val jaList = mutableListOf<String>()
         val zhList = mutableListOf<String>()
+        var pendingJaHeading = ""
 
         fun flushSection() {
             if (jaList.isNotEmpty() || zhList.isNotEmpty()) {
@@ -364,26 +607,68 @@ object WikiDslParsers {
 
         for (rawLine in cleaned.lines()) {
             val line = rawLine.trim()
-            if (line.isBlank()) continue
+            if (line.isBlank() || BEHAVIOR_SWITCH_REGEX.matches(line)) continue
+            val lower = line.lowercase()
             when {
                 line.startsWith("==") && line.endsWith("==") -> {
                     flushSection()
-                    currentHeading = line.trim('=').trim()
+                    pendingJaHeading = ""
+                    currentHeading = cleanWikiMarkup(line.trim('=').trim()).ifBlank { "正文" }
                 }
-                line.equals("ja", ignoreCase = true) || line.startsWith("ja:", ignoreCase = true) || line.startsWith("ja=", ignoreCase = true) -> {
+                lower == "xx" -> {
+                    flushSection()
+                }
+                lower == "jaw" || lower.startsWith("jaw:") || lower.startsWith("jaw=") ||
+                    lower == "jah" || lower.startsWith("jah:") || lower.startsWith("jah=") -> {
+                    flushSection()
+                    currentLang = "jaw"
+                    val rest = cleanWikiMarkup(line.drop(3).removePrefix(":").removePrefix("=").trim())
+                    if (rest.isNotBlank()) {
+                        pendingJaHeading = rest
+                        currentHeading = rest
+                    }
+                }
+                lower == "zhw" || lower.startsWith("zhw:") || lower.startsWith("zhw=") ||
+                    lower == "zhh" || lower.startsWith("zhh:") || lower.startsWith("zhh=") -> {
+                    currentLang = "zhw"
+                    val rest = cleanWikiMarkup(line.drop(3).removePrefix(":").removePrefix("=").trim())
+                    if (rest.isNotBlank()) {
+                        currentHeading = rest
+                        pendingJaHeading = ""
+                    }
+                }
+                lower == "ja" || lower.startsWith("ja:") || lower.startsWith("ja=") -> {
                     currentLang = "ja"
-                    val rest = line.drop(2).removePrefix(":").removePrefix("=").trim()
-                    if (rest.isNotBlank()) jaList += cleanWikiMarkup(rest)
+                    val rest = cleanWikiMarkup(line.drop(2).removePrefix(":").removePrefix("=").trim())
+                    if (rest.isNotBlank()) jaList += rest
                 }
-                line.equals("zh", ignoreCase = true) || line.startsWith("zh:", ignoreCase = true) || line.startsWith("zh=", ignoreCase = true) -> {
+                lower == "zh" || lower.startsWith("zh:") || lower.startsWith("zh=") -> {
                     currentLang = "zh"
-                    val rest = line.drop(2).removePrefix(":").removePrefix("=").trim()
-                    if (rest.isNotBlank()) zhList += cleanWikiMarkup(rest)
+                    val rest = cleanWikiMarkup(line.drop(2).removePrefix(":").removePrefix("=").trim())
+                    if (rest.isNotBlank()) zhList += rest
                 }
                 else -> {
+                    if (line.startsWith("{{") || line.startsWith("}}") || line.startsWith("|")) continue
                     val text = cleanWikiMarkup(line)
                     if (text.isNotBlank()) {
-                        if (currentLang == "ja") jaList += text else zhList += text
+                        when (currentLang) {
+                            "jaw" -> {
+                                pendingJaHeading = if (pendingJaHeading.isBlank()) text else "$pendingJaHeading $text"
+                                currentHeading = pendingJaHeading
+                            }
+                            "zhw" -> {
+                                currentHeading = if (pendingJaHeading.isNotBlank() && currentHeading == pendingJaHeading) {
+                                    text
+                                } else if (currentHeading == "正文") {
+                                    text
+                                } else {
+                                    "$currentHeading · $text"
+                                }
+                                pendingJaHeading = ""
+                            }
+                            "ja" -> jaList += text
+                            else -> zhList += text
+                        }
                     }
                 }
             }
@@ -392,9 +677,117 @@ object WikiDslParsers {
         return OmakeDocument(title = title, metadata = metadata, sections = sections)
     }
 
+    private fun findKeySeparator(line: String): Int {
+        val colon = line.indexOf(':')
+        val eq = line.indexOf('=')
+        return when {
+            colon in 1..12 && (eq !in 1..12 || colon < eq) -> colon
+            eq in 1..12 -> eq
+            else -> -1
+        }
+    }
+
+    /**
+     * Preprocesses raw MediaWiki DSL text before line-state-machine parsing:
+     * 1. Strips all MediaWiki behavior switches (`__NOTOC__`, `__TOC__`, `__OMAKE__`, etc.)
+     * 2. Strips balanced multi-line `{{...}}` template blocks (header boxes, navboxes, etc.)
+     * 3. Strips balanced `[[文件:...]]` / `[[File:...]]` / `[[分类:...]]` embeds
+     * 4. Strips `<ref>...</ref>` footnotes and unwraps `<nowiki>` tags
+     */
+    private fun preprocessDslText(raw: String): String {
+        val noRefs = raw
+            .replace("\r\n", "\n")
+            .replace(REF_TAG_REGEX, "")
+            .replace(NOWIKI_TAG_REGEX, "")
+        val noMultilineTemplates = stripMultilineTemplates(noRefs)
+        val noFilesOrCats = stripFileAndCategoryLinks(noMultilineTemplates)
+        return noFilesOrCats
+            .replace(BEHAVIOR_SWITCH_REGEX, "")
+            .replace(STRUCTURAL_TEMPLATE_REGEX, "")
+    }
+
+    private fun stripMultilineTemplates(input: String): String {
+        if (!input.contains("{{")) return input
+        val sb = StringBuilder(input.length)
+        var i = 0
+        val n = input.length
+        while (i < n) {
+            if (i + 1 < n && input[i] == '{' && input[i + 1] == '{') {
+                val start = i
+                var depth = 0
+                var j = i
+                var hasNewline = false
+                while (j < n) {
+                    if (j + 1 < n && input[j] == '{' && input[j + 1] == '{') {
+                        depth++
+                        j += 2
+                    } else if (j + 1 < n && input[j] == '}' && input[j + 1] == '}') {
+                        depth--
+                        j += 2
+                        if (depth == 0) break
+                    } else {
+                        if (input[j] == '\n' || input[j] == '\r') hasNewline = true
+                        j++
+                    }
+                }
+                if (depth == 0 && hasNewline) {
+                    i = j
+                } else {
+                    sb.append(input, start, j)
+                    i = j
+                }
+            } else {
+                sb.append(input[i])
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun stripFileAndCategoryLinks(input: String): String {
+        if (!input.contains("[[")) return input
+        val sb = StringBuilder(input.length)
+        var i = 0
+        val n = input.length
+        while (i < n) {
+            if (i + 1 < n && input[i] == '[' && input[i + 1] == '[') {
+                val start = i
+                var depth = 0
+                var j = i
+                while (j < n) {
+                    if (j + 1 < n && input[j] == '[' && input[j + 1] == '[') {
+                        depth++
+                        j += 2
+                    } else if (j + 1 < n && input[j] == ']' && input[j + 1] == ']') {
+                        depth--
+                        j += 2
+                        if (depth == 0) break
+                    } else {
+                        j++
+                    }
+                }
+                val content = input.substring(start + 2, (j - 2).coerceAtLeast(start + 2)).trimStart()
+                if (depth == 0 && FILE_OR_CAT_PREFIX_REGEX.containsMatchIn(content)) {
+                    i = j
+                } else {
+                    sb.append(input, start, j)
+                    i = j
+                }
+            } else {
+                sb.append(input[i])
+                i++
+            }
+        }
+        return sb.toString()
+    }
+
     private fun cleanWikiMarkup(raw: String): String {
-        return raw
-            .replace(Regex("""\{\{ruby\|([^|{}]+)\|([^|{}]+)\}\}""", RegexOption.IGNORE_CASE), "$1（$2）")
+        return stripFileAndCategoryLinks(raw)
+            .replace(BEHAVIOR_SWITCH_REGEX, "")
+            .replace(REF_TAG_REGEX, "")
+            .replace(NOWIKI_TAG_REGEX, "")
+            .replace(STRUCTURAL_TEMPLATE_REGEX, "")
+            .replace(Regex("""\{\{ruby(?:-[a-z]+)?\|([^|{}]+)\|([^|{}]+)\}\}""", RegexOption.IGNORE_CASE), "$1（$2）")
             .replace(Regex("""\{\{lang\|[^|{}]+\|([^{}]+)\}\}""", RegexOption.IGNORE_CASE), "$1")
             .replace(Regex("""\[https?://\S+\s+([^\]]+)\]"""), "$1")
             .replace(Regex("""\[\[(?:[^|\]]*\|)?([^\]]+)\]\]"""), "$1")
@@ -403,6 +796,13 @@ object WikiDslParsers {
             .replace(Regex("""'''?"""), "")
             .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
             .replace(Regex("""<[^>]+>"""), "")
+            .replace("&#45;", "-")
+            .replace("&#61;", "=")
+            .replace("&nbsp;", " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
             .trim()
     }
 }

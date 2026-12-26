@@ -1,7 +1,9 @@
 package cc.thbwiki.reader.data.parser.templates
 
+import cc.thbwiki.reader.data.directory.eventworks.EventWorksDirectoryPlugin
 import cc.thbwiki.reader.data.model.NavboxGroup
 import cc.thbwiki.reader.data.model.WikiBlock
+import cc.thbwiki.reader.data.model.WikiTargetRef
 import cc.thbwiki.reader.data.parser.templates.album.StaffListParser
 import cc.thbwiki.reader.data.parser.templates.categorytree.CategoryTreeParser
 import cc.thbwiki.reader.data.parser.templates.code.CodeBlockParser
@@ -9,6 +11,7 @@ import cc.thbwiki.reader.data.parser.templates.collapsible.CollapsibleParser
 import cc.thbwiki.reader.data.parser.templates.dialogue.DialogueCardParser
 import cc.thbwiki.reader.data.parser.templates.directory.CharacterDirectoryParser
 import cc.thbwiki.reader.data.parser.templates.disambiguation.DisambigHatnoteParser
+import cc.thbwiki.reader.data.parser.templates.flow.FlowDiscussionParser
 import cc.thbwiki.reader.data.parser.templates.media.MediaEmbedParser
 import cc.thbwiki.reader.data.parser.templates.multiimage.MultiImageParser
 import cc.thbwiki.reader.data.parser.templates.musicroom.MusicRoomCitationParser
@@ -20,8 +23,10 @@ import cc.thbwiki.reader.data.parser.templates.omikuji.OmikujiParser
 import cc.thbwiki.reader.data.parser.templates.poem.PoemParser
 import cc.thbwiki.reader.data.parser.templates.quote.QuoteTemplateParser
 import cc.thbwiki.reader.data.parser.templates.tabber.TabberParser
+import cc.thbwiki.reader.data.parser.templates.timeline.GraphicalTimelineParser
 import cc.thbwiki.reader.data.parser.templates.translationtable.TranslationTableParser
 import cc.thbwiki.reader.data.parser.templates.workcard.WorkCardParser
+import cc.thbwiki.reader.ui.components.plugins.SandboxWebGamePlugin
 import org.jsoup.nodes.Element
 
 /**
@@ -33,7 +38,8 @@ class BlockDispatchContext(
     val chartsById: Map<String, WikiBlock.StatChart>,
     val consumedChartIds: MutableSet<String>,
     val navboxesOut: MutableList<NavboxGroup>,
-    val resultBlocks: MutableList<WikiBlock>
+    val resultBlocks: MutableList<WikiBlock>,
+    val pagePlugins: Map<String, WikiBlock> = emptyMap()
 )
 
 /**
@@ -84,10 +90,15 @@ object BlockTemplateRegistry {
         ContractIgnoreBlockHandler,
         HiddenHeadingBlockHandler,
         ContractLayoutUnwrapBlockHandler,
+        PagePluginPlaceholderBlockHandler,
         StatChartBlockHandler,
         AgeGateBlockHandler,
+        SandboxWebGamePlugin.blockHandler,
+        EventWorksDirectoryPlugin.blockHandler,
+        FlowDiscussionBlockHandler,
         WebInteractiveFallbackBlockHandler,
         CharacterDirectoryBlockHandler,
+        GraphicalTimelineBlockHandler,
         WorkCardBlockHandler,
         NetaCardBlockHandler,
         MultiImageBlockHandler,
@@ -163,6 +174,20 @@ private object ContractLayoutUnwrapBlockHandler : BlockTemplateHandler {
         BlockDispatchOutcome.UnwrapChildren
 }
 
+private object PagePluginPlaceholderBlockHandler : BlockTemplateHandler {
+    override val id = "page_directory_plugin"
+    override val priority = 190
+
+    override fun matches(el: Element, ctx: BlockDispatchContext): Boolean =
+        ctx.pagePlugins.isNotEmpty() && el.hasAttr(PageDirectoryPluginRegistry.ATTR_PLACEHOLDER)
+
+    override fun parse(el: Element, ctx: BlockDispatchContext): BlockDispatchOutcome {
+        val key = el.attr(PageDirectoryPluginRegistry.ATTR_PLACEHOLDER)
+        val block = ctx.pagePlugins[key] ?: return BlockDispatchOutcome.Ignore
+        return BlockDispatchOutcome.Handled(listOf(block))
+    }
+}
+
 private object StatChartBlockHandler : BlockTemplateHandler {
     override val id = "stat_chart"
     override val priority = 180
@@ -227,24 +252,56 @@ private object WebInteractiveFallbackBlockHandler : BlockTemplateHandler {
     override val id = "web_interactive_fallback"
     override val priority = 172
 
-    override fun matches(el: Element, ctx: BlockDispatchContext): Boolean =
+    private fun isCalendarWidget(el: Element): Boolean =
         el.hasClass("app-calendar") ||
             el.hasClass(TemplateContract.CLASS_WIDGET_CALENDAR) ||
-            el.attr(TemplateContract.ATTR_FALLBACK).equals("web-interactive", ignoreCase = true) ||
             el.selectFirst("> .app-calendar") != null
 
+    /**
+     * Returns true when [el] exposes clickable internal wiki links carrying custom `#urlget`
+     * query parameters that are natively rendered & refreshed in-place by the client.
+     */
+    private fun hasNativeUrlGetLinks(el: Element, ctx: BlockDispatchContext): Boolean =
+        el.select("a[href]").any { anchor ->
+            val target = ctx.templateContext.extractWikiTarget(anchor) ?: return@any false
+            WikiTargetRef.parse(target).hasQueryParams
+        }
+
+    private fun hasAnyClickableWikiLink(el: Element, ctx: BlockDispatchContext): Boolean =
+        el.select("a[href]").any { anchor ->
+            ctx.templateContext.extractWikiTarget(anchor) != null
+        }
+
+    override fun matches(el: Element, ctx: BlockDispatchContext): Boolean {
+        if (isCalendarWidget(el)) return true
+
+        val explicitWebOnly = TemplateContract.isWebOnly(el)
+        val isLegacyFilterOnly = !explicitWebOnly && el.id().equals("filter", ignoreCase = true)
+        if (!explicitWebOnly && !isLegacyFilterOnly) return false
+
+        // Do not intercept `#urlget`-driven interactive panels (e.g. tag/event filter tables) that
+        // already work natively in-app via custom query parameter passthrough.
+        if (hasNativeUrlGetLinks(el, ctx)) return false
+
+        // Legacy `#filter` containers without `.template-web-only` / `data-thb-fallback` that still
+        // contain normal clickable wiki links (e.g. static filter tables) are excluded from Navbox
+        // via `TemplateContract.isExcludedFromNavbox`, and should render normally instead of being
+        // hidden behind a browser-only callout.
+        if (isLegacyFilterOnly && hasAnyClickableWikiLink(el, ctx)) return false
+
+        return true
+    }
+
     override fun parse(el: Element, ctx: BlockDispatchContext): BlockDispatchOutcome {
-        val isCalendar = el.hasClass("app-calendar") ||
-            el.hasClass(TemplateContract.CLASS_WIDGET_CALENDAR) ||
-            el.selectFirst("> .app-calendar") != null
-        val isFilter = TemplateContract.isExcludedFromNavbox(el)
+        if (isCalendarWidget(el)) {
+            return BlockDispatchOutcome.Handled(listOf(WikiBlock.ThbCalendar))
+        }
+        val isFilter = TemplateContract.isFilterWidget(el)
         val title = when {
-            isCalendar -> "网页交互日历"
             isFilter -> "网页交互筛选面板"
             else -> "网页交互组件"
         }
         val body = when {
-            isCalendar -> "此处为 THBWiki 动态活动日历（依赖网页端脚本渲染），请点击右上角菜单「在浏览器中打开」查看完整交互日历。"
             isFilter -> "此处为站内动态筛选面板，如需按标签交互筛选，请点击右上角菜单「在浏览器中打开」。"
             else -> "此处为依赖网页脚本运行的交互式组件，请点击右上角菜单「在浏览器中打开」体验完整功能。"
         }
@@ -270,6 +327,34 @@ private object CharacterDirectoryBlockHandler : BlockTemplateHandler {
     override fun parse(el: Element, ctx: BlockDispatchContext): BlockDispatchOutcome {
         val block = CharacterDirectoryParser.parse(el, ctx.templateContext)
         return BlockDispatchOutcome.Handled(listOfNotNull(block))
+    }
+}
+
+private object GraphicalTimelineBlockHandler : BlockTemplateHandler {
+    override val id = "graphical_timeline"
+    override val priority = 168
+
+    override fun matches(el: Element, ctx: BlockDispatchContext): Boolean =
+        GraphicalTimelineParser.matches(el)
+
+    override fun parse(el: Element, ctx: BlockDispatchContext): BlockDispatchOutcome {
+        val block = GraphicalTimelineParser.parse(el, ctx.templateContext)
+            ?: return BlockDispatchOutcome.Pass
+        return BlockDispatchOutcome.Handled(listOf(block))
+    }
+}
+
+private object FlowDiscussionBlockHandler : BlockTemplateHandler {
+    override val id = "flow_discussion"
+    override val priority = 174
+
+    override fun matches(el: Element, ctx: BlockDispatchContext): Boolean =
+        FlowDiscussionParser.matches(el)
+
+    override fun parse(el: Element, ctx: BlockDispatchContext): BlockDispatchOutcome {
+        val block = FlowDiscussionParser.parse(el, ctx.templateContext)
+            ?: return BlockDispatchOutcome.Pass
+        return BlockDispatchOutcome.Handled(listOf(block))
     }
 }
 
@@ -591,11 +676,15 @@ private object PoemBlockHandler : BlockTemplateHandler {
             return BlockDispatchOutcome.Handled(listOfNotNull(block))
         }
         val audioEl = el.selectFirst("audio[src], audio source[src]")
-        val block = if (audioEl != null) {
-            MediaEmbedParser.extractAudioTrack(audioEl, el)
-        } else {
-            PoemParser.parse(el, ctx.templateContext)
+        if (audioEl != null) {
+            return BlockDispatchOutcome.Handled(listOfNotNull(MediaEmbedParser.extractAudioTrack(audioEl, el)))
         }
+        // When `<div class="poem">` contains structured block children (lists, tables, headings, pre),
+        // fall through to standard block recursion so paragraphs and lists stay cleanly separated.
+        if (el.selectFirst("> ul, > ol, > dl, > table, > h1, > h2, > h3, > h4, > h5, > h6, > pre") != null) {
+            return BlockDispatchOutcome.Pass
+        }
+        val block = PoemParser.parse(el, ctx.templateContext)
         return BlockDispatchOutcome.Handled(listOfNotNull(block))
     }
 }

@@ -7,6 +7,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -17,6 +19,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.exponentialDecay
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
@@ -27,6 +30,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -34,8 +39,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,6 +58,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,21 +67,25 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.CompareArrows
 import androidx.compose.material.icons.automirrored.rounded.FormatListBulleted
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -82,6 +97,7 @@ import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Casino
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ConfirmationNumber
 import androidx.compose.material.icons.rounded.Devices
@@ -93,11 +109,11 @@ import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Festival
 import androidx.compose.material.icons.rounded.FormatSize
+import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LibraryMusic
@@ -105,10 +121,12 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.NorthEast
 import androidx.compose.material.icons.rounded.Numbers
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -128,34 +146,48 @@ import androidx.compose.material.icons.rounded.ViewSidebar
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.BottomSheetDefaults
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
+import androidx.compose.material3.toShape
 import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
 import androidx.compose.material3.adaptive.layout.AnimatedPane
 import androidx.compose.material3.adaptive.layout.SupportingPaneScaffold
 import androidx.compose.material3.adaptive.navigation.rememberSupportingPaneScaffoldNavigator
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -181,28 +213,38 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import kotlin.math.hypot
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cc.thbwiki.reader.data.auth.AuthSessionState
+import cc.thbwiki.reader.data.editor.ArticleEditRequest
+import cc.thbwiki.reader.data.model.ArticleRevisionSnapshot
 import cc.thbwiki.reader.data.model.BilingualEntry
 import cc.thbwiki.reader.data.model.CategoryMembersPage
 import cc.thbwiki.reader.data.model.CommentThreadNode
@@ -211,27 +253,57 @@ import cc.thbwiki.reader.data.model.buildCommentThreads
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.ListItemNode
 import cc.thbwiki.reader.data.model.NavboxGroup
+import cc.thbwiki.reader.data.model.RevisionDiffTarget
+import cc.thbwiki.reader.data.model.SmwFilterCondition
+import cc.thbwiki.reader.data.model.SmwOperator
+import cc.thbwiki.reader.data.model.SmwPivotRequest
+import cc.thbwiki.reader.data.model.SubjectSemanticProperty
+import cc.thbwiki.reader.data.model.UserProfileFormatters
 import cc.thbwiki.reader.data.model.WikiAnchorTarget
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiFootnote
 import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.data.model.WikiNamespace
+import cc.thbwiki.reader.data.model.WikiNamespaceMapper
+import cc.thbwiki.reader.data.model.WikiRevisionFormatters
 import cc.thbwiki.reader.data.model.WikiSection
+import cc.thbwiki.reader.data.model.WikiTalkPair
 import cc.thbwiki.reader.data.model.WikiTargetRef
+import cc.thbwiki.reader.data.model.WikiUserAccountKind
+import cc.thbwiki.reader.data.model.WikiUserIdentity
+import cc.thbwiki.reader.data.network.NetworkErrorFormatter
 import cc.thbwiki.reader.data.repository.LoadedArticle
 import cc.thbwiki.reader.data.repository.WikiRepository
+import cc.thbwiki.reader.data.settings.shouldMask
+import cc.thbwiki.reader.ui.components.ArticleHeroHeader
+import cc.thbwiki.reader.ui.components.ArticleInPageSearchBar
+import cc.thbwiki.reader.ui.components.AuthLoginSheet
 import cc.thbwiki.reader.ui.components.DialogueReaderContent
 import cc.thbwiki.reader.ui.components.ExpressiveCategoryChip
+import cc.thbwiki.reader.ui.components.ExpressiveExternalLinkChipGroup
 import cc.thbwiki.reader.ui.components.ExpressiveLoadingView
+import cc.thbwiki.reader.ui.components.ExternalLinkExtractor
+import cc.thbwiki.reader.ui.components.FLOW_THREAD_MAX_COMMENT_LENGTH
+import cc.thbwiki.reader.ui.components.FlowDiscussionComposerSheet
+import cc.thbwiki.reader.ui.components.FlowThreadCommentComposerBar
 import cc.thbwiki.reader.ui.components.FullscreenImageViewerDialog
 import cc.thbwiki.reader.ui.components.InlineAudioPlayerBar
+import cc.thbwiki.reader.ui.components.LocalContentRatingPolicy
+import cc.thbwiki.reader.ui.components.LocalRatedImageRevealController
 import cc.thbwiki.reader.ui.components.LyricsReaderContent
 import cc.thbwiki.reader.ui.components.NamespacePill
 import cc.thbwiki.reader.ui.components.OmakeReaderContent
+import cc.thbwiki.reader.ui.components.PageHistoryBottomSheet
+import cc.thbwiki.reader.ui.components.RatedImageRevealController
+import cc.thbwiki.reader.ui.components.safeNonNegativeDp
+import cc.thbwiki.reader.ui.components.RevisionDiffBottomSheet
 import cc.thbwiki.reader.ui.components.TouhouStarSectionHeader
 import cc.thbwiki.reader.ui.components.WikiBlockView
 import cc.thbwiki.reader.ui.components.WikiRichText
+import cc.thbwiki.reader.ui.components.expressivePressMotion
 import cc.thbwiki.reader.ui.components.rememberSmoothBottomSheetNestedScroll
+import cc.thbwiki.reader.ui.theme.LocalThbDarkTheme
+import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import cc.thbwiki.reader.ui.theme.ThemeColorSwatchRow
 import coil.compose.AsyncImage
 import dev.chrisbanes.haze.HazeStyle
@@ -258,7 +330,13 @@ internal data class CachedArticleSession(
     val extractedHeroSeed: Color?,
     val firstVisibleItemIndex: Int,
     val firstVisibleItemScrollOffset: Int,
-    val cachedAtMs: Long
+    val cachedAtMs: Long,
+    val commentsSheetOpen: Boolean = false,
+    val commentTabIndex: Int = 0,
+    val popularCommentsScrollIndex: Int = 0,
+    val popularCommentsScrollOffset: Int = 0,
+    val latestCommentsScrollIndex: Int = 0,
+    val latestCommentsScrollOffset: Int = 0
 )
 
 /**
@@ -282,6 +360,7 @@ internal object ArticleSessionCache {
         WikiTargetRef.parse(title).pageTitle.trim().replace(' ', '_')
 
     fun get(title: String): CachedArticleSession? = synchronized(lock) {
+        if (WikiTargetRef.parse(title).hasQueryParams) return null
         val key = normalizeKey(title)
         val entry = cache[key] ?: return null
         if (System.currentTimeMillis() - entry.cachedAtMs > TTL_MS) {
@@ -292,6 +371,7 @@ internal object ArticleSessionCache {
     }
 
     fun put(title: String, session: CachedArticleSession) = synchronized(lock) {
+        if (WikiTargetRef.parse(title).hasQueryParams) return
         cache[normalizeKey(title)] = session
     }
 
@@ -361,6 +441,18 @@ private sealed interface SectionFeedItem {
     ) : SectionFeedItem {
         override val key: String = "sec_${sectionIndex}_blk_$blockIndex"
         override val contentType: Any = block::class
+    }
+
+    data class TableChunk(
+        val sectionIndex: String,
+        val blockIndex: Int,
+        val chunkIndex: Int,
+        val tableKey: String,
+        val chunkTable: WikiBlock.DataTable,
+        val precomputedColumnWidthsDp: List<Float>
+    ) : SectionFeedItem {
+        override val key: String = "sec_${sectionIndex}_blk_${blockIndex}_tbl_$chunkIndex"
+        override val contentType: Any = "data_table_chunk"
     }
 }
 
@@ -537,6 +629,18 @@ private fun extractBlockSearchText(block: WikiBlock, sb: StringBuilder = StringB
                 }
             }
         }
+        is WikiBlock.LyricsTrackInfo -> {
+            sb.append(block.headerTitle).append(' ')
+            (block.primaryTracks + block.otherVersions).forEach { entry ->
+                sb.append(entry.titlePlain).append(' ').append(entry.duration).append(' ')
+                sb.append(entry.releaseDate).append(' ')
+                extractSpansSearchText(entry.albumSpans, sb)
+                entry.fields.forEach { f ->
+                    sb.append(f.label).append(' ')
+                    extractSpansSearchText(f.spans, sb)
+                }
+            }
+        }
         is WikiBlock.MusicRoomSection -> {
             block.tracks.forEach { t ->
                 sb.append(t.categoryText).append(' ').append(t.titleJa).append(' ')
@@ -623,6 +727,31 @@ private fun extractBlockSearchText(block: WikiBlock, sb: StringBuilder = StringB
             block.detailBlocks.forEach { extractBlockSearchText(it, sb) }
         }
         is WikiBlock.ScrollableImage -> sb.append(block.image.caption)
+        is WikiBlock.GraphicalTimeline -> {
+            sb.append(block.titlePlain).append(' ')
+            block.bars.forEach { if (it.labelPlain.isNotBlank()) sb.append(it.labelPlain).append(' ') }
+            block.legendItems.forEach { sb.append(it.labelPlain).append(' ') }
+            block.annotations.forEach { sb.append(it.plainText).append(' ') }
+            extractSpansSearchText(block.captionSpans, sb)
+        }
+        is WikiBlock.FlowDiscussion -> {
+            block.boardHeaderBlocks.forEach { extractBlockSearchText(it, sb) }
+            fun appendPost(post: cc.thbwiki.reader.data.model.FlowPostItem) {
+                sb.append(post.authorName).append(' ')
+                post.authorAchievementTitle?.let { sb.append(it).append(' ') }
+                post.moderationNote?.let { sb.append(it).append(' ') }
+                post.bodyBlocks.forEach { extractBlockSearchText(it, sb) }
+                post.replies.forEach(::appendPost)
+            }
+            block.topics.forEach { topic ->
+                sb.append(topic.title).append(' ')
+                topic.moderationNotice?.let { sb.append(it).append(' ') }
+                topic.summaryBlocks.forEach { extractBlockSearchText(it, sb) }
+                topic.posts.forEach(::appendPost)
+            }
+        }
+        is WikiBlock.ThbCalendar -> sb.append("日历 活动日程 ")
+        is WikiBlock.PluginBlock -> if (block.searchSummary.isNotBlank()) sb.append(block.searchSummary).append(' ')
         is WikiBlock.Divider -> Unit
     }
     return sb.toString()
@@ -654,7 +783,14 @@ fun ArticleScreen(
     onBreadcrumbClick: (Int) -> Unit = {},
     onBack: () -> Unit,
     onOpenArticle: (String) -> Unit,
+    onUpdateArticleInPlace: ((String) -> Unit)? = null,
+    onSwitchNamespacePeer: ((String) -> Unit)? = null,
+    onOpenUserProfile: (username: String, userId: Int) -> Unit = { _, _ -> },
     onPivotSemanticSearch: ((cc.thbwiki.reader.data.model.SmwPivotRequest) -> Unit)? = null,
+    onOpenEditor: ((ArticleEditRequest) -> Unit)? = null,
+    initialRevisionSnapshot: ArticleRevisionSnapshot? = null,
+    inPlaceReloadNonce: Int = 0,
+    externalRefreshNonce: Int = 0,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -662,7 +798,19 @@ fun ArticleScreen(
     val scope = rememberCoroutineScope()
     val parsedRequestRef = remember(title) { WikiTargetRef.parse(title) }
     val cleanRequestTitle = parsedRequestRef.pageTitle.ifBlank { title.trim() }
-    val cachedSession = remember(title) { ArticleSessionCache.get(title) }
+    val normalizedPageKey = remember(cleanRequestTitle) {
+        WikiTargetRef.normalizePageTitle(cleanRequestTitle).lowercase()
+    }
+    var activeRevisionSnapshot by remember(normalizedPageKey, initialRevisionSnapshot) {
+        mutableStateOf(initialRevisionSnapshot)
+    }
+    val cachedSession = remember(title, initialRevisionSnapshot) {
+        if (initialRevisionSnapshot == null && !parsedRequestRef.hasQueryParams) {
+            ArticleSessionCache.get(title)
+        } else {
+            null
+        }
+    }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = if (parsedRequestRef.fragment != null) 0 else (cachedSession?.firstVisibleItemIndex ?: 0),
         initialFirstVisibleItemScrollOffset = if (parsedRequestRef.fragment != null) 0 else (cachedSession?.firstVisibleItemScrollOffset ?: 0)
@@ -687,15 +835,23 @@ fun ArticleScreen(
     val headingWeightOffset by repository.preferences.headingWeightOffset.collectAsState(initial = 0)
     val bodyWeightOffset by repository.preferences.bodyWeightOffset.collectAsState(initial = 0)
     val immersiveThemeEnabled by repository.preferences.immersiveThemeEnabled.collectAsState(initial = false)
-    var extractedHeroSeed by remember(title) { mutableStateOf<Color?>(cachedSession?.extractedHeroSeed) }
+    val readingDisplayDefaults by repository.userSettings.readingDisplayDefaults.collectAsState()
+    val ratedImageRevealController = remember(normalizedPageKey) { RatedImageRevealController() }
+    var extractedHeroSeed by remember(normalizedPageKey) { mutableStateOf<Color?>(cachedSession?.extractedHeroSeed) }
 
-    var article by remember(title) { mutableStateOf<LoadedArticle?>(cachedSession?.article) }
+    var article by remember(normalizedPageKey) { mutableStateOf<LoadedArticle?>(cachedSession?.article) }
+    var loadedRouteTarget by remember(normalizedPageKey) {
+        mutableStateOf<String?>(if (cachedSession != null) title else null)
+    }
+    var handledInPlaceReloadNonce by remember(normalizedPageKey) { mutableIntStateOf(inPlaceReloadNonce) }
+    var isInPlaceQueryLoading by remember(normalizedPageKey) { mutableStateOf(false) }
+    var activeLoadJob by remember(normalizedPageKey) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var showSemanticSheet by remember { mutableStateOf(false) }
-    var isLoading by remember(title) { mutableStateOf(cachedSession == null) }
-    var errorMsg by remember(title) { mutableStateOf<String?>(null) }
+    var isLoading by remember(normalizedPageKey) { mutableStateOf(cachedSession == null) }
+    var errorMsg by remember(normalizedPageKey) { mutableStateOf<String?>(null) }
 
-    var revealedHeimuIds by remember(title) { mutableStateOf<Set<String>>(cachedSession?.revealedHeimuIds ?: emptySet()) }
-    var collapsedSectionIndices by remember(title) {
+    var revealedHeimuIds by remember(normalizedPageKey) { mutableStateOf<Set<String>>(cachedSession?.revealedHeimuIds ?: emptySet()) }
+    var collapsedSectionIndices by remember(normalizedPageKey) {
         mutableStateOf<Set<String>>(cachedSession?.collapsedSectionIndices ?: emptySet())
     }
 
@@ -706,31 +862,118 @@ fun ArticleScreen(
     var searchEntries by remember(title) { mutableStateOf<List<ArticleSearchEntry>>(emptyList()) }
     var pendingSearchScrollKey by remember(title) { mutableStateOf<String?>(null) }
 
-    // Inline FlowThread comments
-    var popularComments by remember(title) { mutableStateOf<List<FlowThreadComment>>(cachedSession?.popularComments ?: emptyList()) }
-    var latestComments by remember(title) { mutableStateOf<List<FlowThreadComment>>(cachedSession?.latestComments ?: emptyList()) }
-    var commentsLoaded by remember(title) { mutableStateOf(cachedSession?.commentsLoaded ?: false) }
-    var isLoadingComments by remember(title) { mutableStateOf(false) }
+    // Inline FlowThread comments & Step 1 interactive composer state
+    val authState by repository.auth.sessionState.collectAsState()
+    var popularComments by remember(normalizedPageKey) { mutableStateOf<List<FlowThreadComment>>(cachedSession?.popularComments ?: emptyList()) }
+    var latestComments by remember(normalizedPageKey) { mutableStateOf<List<FlowThreadComment>>(cachedSession?.latestComments ?: emptyList()) }
+    var commentsLoaded by remember(normalizedPageKey) { mutableStateOf(cachedSession?.commentsLoaded ?: false) }
+    var isLoadingComments by remember(normalizedPageKey) { mutableStateOf(false) }
+    var commentDraft by remember(title) { mutableStateOf("") }
+    var replyTargetComment by remember(title) { mutableStateOf<FlowThreadComment?>(null) }
+    var isSubmittingComment by remember(title) { mutableStateOf(false) }
+    var commentSubmitError by remember(title) { mutableStateOf<String?>(null) }
+    var showCommentLoginSheet by remember(title) { mutableStateOf(false) }
+    var reopenCommentsSheetAfterLogin by remember(title) { mutableStateOf(false) }
+    var pendingReplyAfterLogin by remember(title) { mutableStateOf<FlowThreadComment?>(null) }
+    val commentInputFocusRequester = remember(title) { FocusRequester() }
+
+    // Step 2 Native Wikitext Editor entry & auth-handoff state
+    var showEditScopeSheet by remember(title) { mutableStateOf(false) }
+    var showEditLoginSheet by remember(title) { mutableStateOf(false) }
+    var pendingEditAfterLogin by remember(title) { mutableStateOf<ArticleEditRequest?>(null) }
+    var handledExternalRefreshNonce by remember(title) { mutableIntStateOf(externalRefreshNonce) }
 
     // Category (NS 14) members & pagination
-    var categoryMembers by remember(title) { mutableStateOf<CategoryMembersPage?>(cachedSession?.categoryMembers) }
-    var isLoadingMoreCategory by remember(title) { mutableStateOf(false) }
+    var categoryMembers by remember(normalizedPageKey) { mutableStateOf<CategoryMembersPage?>(cachedSession?.categoryMembers) }
+    var isLoadingMoreCategory by remember(normalizedPageKey) { mutableStateOf(false) }
 
-    // Overlays
+    // Overlays (comments sheet open state, sort tab, and scroll positions are saveable across UserProfile visits)
     var viewerImage by remember { mutableStateOf<GalleryImage?>(null) }
+    val openArticleImage: (GalleryImage) -> Unit = { img ->
+        val masked = readingDisplayDefaults.contentRating.shouldMask(img.contentRating) &&
+            !ratedImageRevealController.isRevealed(img.thumbnailUrl) &&
+            !ratedImageRevealController.isRevealed(img.fullUrl)
+        if (masked) {
+            ratedImageRevealController.reveal(img.thumbnailUrl)
+            ratedImageRevealController.reveal(img.fullUrl)
+        } else {
+            viewerImage = img
+        }
+    }
     var activeFootnote by remember { mutableStateOf<WikiFootnote?>(null) }
     var showTocSheet by remember { mutableStateOf(false) }
-    var showCommentsSheet by remember { mutableStateOf(false) }
-    var commentTabIndex by rememberSaveable(title) { mutableIntStateOf(0) }
+    var showCommentsSheet by rememberSaveable(title) {
+        mutableStateOf(cachedSession?.commentsSheetOpen ?: false)
+    }
+    var commentTabIndex by rememberSaveable(title) {
+        mutableIntStateOf(cachedSession?.commentTabIndex ?: 0)
+    }
+    val popularCommentsListState = rememberSaveable(
+        title,
+        "comments_sheet_popular",
+        saver = LazyListState.Saver
+    ) {
+        LazyListState(
+            firstVisibleItemIndex = cachedSession?.popularCommentsScrollIndex ?: 0,
+            firstVisibleItemScrollOffset = cachedSession?.popularCommentsScrollOffset ?: 0
+        )
+    }
+    val latestCommentsListState = rememberSaveable(
+        title,
+        "comments_sheet_latest",
+        saver = LazyListState.Saver
+    ) {
+        LazyListState(
+            firstVisibleItemIndex = cachedSession?.latestCommentsScrollIndex ?: 0,
+            firstVisibleItemScrollOffset = cachedSession?.latestCommentsScrollOffset ?: 0
+        )
+    }
+    var expandedCommentThreadIds by rememberSaveable(title) {
+        mutableStateOf(emptyList<String>())
+    }
+    var openedProfileFromComments by remember(title) { mutableStateOf(false) }
     var showNavboxSheet by remember { mutableStateOf(false) }
     var showFontSheet by remember { mutableStateOf(false) }
+    var showHistorySheet by remember(title) { mutableStateOf(false) }
+    var activeDiffTarget by remember(title) { mutableStateOf<RevisionDiffTarget?>(null) }
+    var pendingFlowNewTopicAfterLogin by remember(title) { mutableStateOf(false) }
 
     val resolvedTitle = article?.summary?.title ?: cleanRequestTitle
+    val talkPair = remember(resolvedTitle) {
+        WikiNamespaceMapper.resolvePair(resolvedTitle)
+    }
+    val isSiteDiscussionBoard = remember(resolvedTitle) {
+        WikiNamespaceMapper.isSiteDiscussionBoard(resolvedTitle)
+    }
+    val isHistoricalSnapshot = activeRevisionSnapshot != null || article?.revisionSnapshot != null
+    val canShowHistoryEntry = remember(resolvedTitle, article?.isEmptyTalkPage) {
+        val nsId = WikiNamespaceMapper.resolveNamespaceId(resolvedTitle)
+        nsId >= 0 && nsId != 2600 && article?.isEmptyTalkPage != true
+    }
     val navboxes = article?.navboxes.orEmpty()
     val isDslArticle = article?.let {
         it.dialogueDoc != null || it.lyricsDoc != null || it.omakeDoc != null
     } == true
     val isFavorite by repository.observeIsFavorite(resolvedTitle).collectAsState(initial = false)
+    val watchedStates by repository.watchlist.watchedStates.collectAsState()
+    val loggedInUser = (authState as? AuthSessionState.LoggedIn)?.user
+    var isWatchUpdating by remember(normalizedPageKey) { mutableStateOf(false) }
+    val activeWatchTitle = resolvedTitle
+    val isCurrentArticleWatched = watchedStates[
+        cc.thbwiki.reader.data.watchlist.WatchlistRepository.normalizeTitleKey(activeWatchTitle)
+    ] == true
+
+    LaunchedEffect(loggedInUser?.userId) {
+        if (loggedInUser == null) {
+            repository.watchlist.clearCachedWatchStates()
+        }
+    }
+
+    LaunchedEffect(activeWatchTitle, loggedInUser?.userId, isHistoricalSnapshot) {
+        if (loggedInUser != null && !isHistoricalSnapshot && activeWatchTitle.isNotBlank()) {
+            runCatching { repository.watchlist.fetchWatchStatus(activeWatchTitle) }
+        }
+    }
     val showBackToTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 2 } }
     val showStickyBar by remember {
         derivedStateOf { listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 280 }
@@ -754,7 +997,10 @@ fun ArticleScreen(
     }
 
     fun saveSessionSnapshot() {
+        if (activeRevisionSnapshot != null) return
+        if (parsedRequestRef.hasQueryParams) return
         val data = article ?: return
+        if (data.revisionSnapshot != null || data.isEmptyTalkPage || data.activeQueryParams.isNotEmpty()) return
         ArticleSessionCache.put(
             title = title,
             session = CachedArticleSession(
@@ -768,21 +1014,168 @@ fun ArticleScreen(
                 extractedHeroSeed = extractedHeroSeed,
                 firstVisibleItemIndex = listState.firstVisibleItemIndex,
                 firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
-                cachedAtMs = System.currentTimeMillis()
+                cachedAtMs = System.currentTimeMillis(),
+                commentsSheetOpen = showCommentsSheet,
+                commentTabIndex = commentTabIndex,
+                popularCommentsScrollIndex = popularCommentsListState.firstVisibleItemIndex,
+                popularCommentsScrollOffset = popularCommentsListState.firstVisibleItemScrollOffset,
+                latestCommentsScrollIndex = latestCommentsListState.firstVisibleItemIndex,
+                latestCommentsScrollOffset = latestCommentsListState.firstVisibleItemScrollOffset
             )
         )
     }
 
+    fun reloadComments(pageId: Int, forceRefresh: Boolean = true) {
+        if (pageId <= 0 || isLoadingComments) return
+        scope.launch {
+            isLoadingComments = true
+            val (pop, posts) = repository.loadComments(pageId, forceRefresh = forceRefresh)
+            popularComments = pop
+            latestComments = posts
+            commentsLoaded = true
+            isLoadingComments = false
+            saveSessionSnapshot()
+        }
+    }
+
     fun loadCommentsIfNeeded(data: LoadedArticle) {
         if (!commentsLoaded && !isLoadingComments && data.summary.pageId > 0) {
-            scope.launch {
-                isLoadingComments = true
-                val (pop, posts) = repository.loadComments(data.summary.pageId)
-                popularComments = pop
-                latestComments = posts
-                commentsLoaded = true
-                isLoadingComments = false
-                saveSessionSnapshot()
+            reloadComments(data.summary.pageId, forceRefresh = false)
+        }
+    }
+
+    // StructuredDiscussions (`Extension:Flow`) interactive composer state
+    var flowComposerOpen by remember(title) { mutableStateOf(false) }
+    var flowComposerIsNewTopic by remember(title) { mutableStateOf(false) }
+    var flowReplyTopic by remember(title) { mutableStateOf<cc.thbwiki.reader.data.model.FlowTopicItem?>(null) }
+    var flowReplyPost by remember(title) { mutableStateOf<cc.thbwiki.reader.data.model.FlowPostItem?>(null) }
+    var flowTopicTitleDraft by remember(title) { mutableStateOf("") }
+    var flowBodyDraft by remember(title) { mutableStateOf("") }
+    var isSubmittingFlow by remember(title) { mutableStateOf(false) }
+    var flowSubmitError by remember(title) { mutableStateOf<String?>(null) }
+
+    // StructuredDiscussions (`Extension:Flow`) streaming pagination state
+    val primaryFlowBlock = remember(article) {
+        val data = article ?: return@remember null
+        data.leadBlocks.firstOrNull { it is WikiBlock.FlowDiscussion } as? WikiBlock.FlowDiscussion
+            ?: data.parsedSections.asSequence()
+                .flatMap { it.blocks.asSequence() }
+                .firstOrNull { it is WikiBlock.FlowDiscussion } as? WikiBlock.FlowDiscussion
+    }
+    var flowExtraTopics by remember(title, primaryFlowBlock) {
+        mutableStateOf<List<cc.thbwiki.reader.data.model.FlowTopicItem>>(emptyList())
+    }
+    var flowNextOffset by remember(title, primaryFlowBlock) {
+        mutableStateOf(primaryFlowBlock?.nextOffset)
+    }
+    var flowNextOffsetId by remember(title, primaryFlowBlock) {
+        mutableStateOf(primaryFlowBlock?.nextOffsetId)
+    }
+    var flowHasMoreTopics by remember(title, primaryFlowBlock) {
+        mutableStateOf(
+            primaryFlowBlock != null &&
+                !primaryFlowBlock.isSingleTopic &&
+                (!primaryFlowBlock.nextOffset.isNullOrBlank() || !primaryFlowBlock.nextOffsetId.isNullOrBlank())
+        )
+    }
+    var flowIsLoadingMore by remember(title, primaryFlowBlock) { mutableStateOf(false) }
+    var flowLoadMoreError by remember(title, primaryFlowBlock) { mutableStateOf<String?>(null) }
+
+    fun loadMoreFlowTopics() {
+        val flowBlock = primaryFlowBlock ?: return
+        if (flowIsLoadingMore || !flowHasMoreTopics) return
+        val boardPage = resolvedTitle.ifBlank { cleanRequestTitle }
+        scope.launch {
+            flowIsLoadingMore = true
+            flowLoadMoreError = null
+            val res = repository.loadMoreFlowTopics(
+                boardPage = boardPage,
+                offset = flowNextOffset,
+                offsetId = flowNextOffsetId,
+                sortBy = flowBlock.sortBy,
+                limit = 10
+            )
+            flowIsLoadingMore = false
+            res.onSuccess { page ->
+                val existingIds = HashSet<String>(flowBlock.topics.size + flowExtraTopics.size).apply {
+                    flowBlock.topics.forEach { add(it.topicId) }
+                    flowExtraTopics.forEach { add(it.topicId) }
+                }
+                val fresh = page.topics.filter { existingIds.add(it.topicId) }
+                if (fresh.isNotEmpty()) {
+                    flowExtraTopics = flowExtraTopics + fresh
+                }
+                flowNextOffset = page.nextOffset
+                flowNextOffsetId = page.nextOffsetId
+                flowHasMoreTopics = page.hasMore && fresh.isNotEmpty()
+            }.onFailure { err ->
+                flowLoadMoreError = err.message ?: "加载更多话题失败，请重试"
+            }
+        }
+    }
+
+    fun requestCommentLogin(pendingReply: FlowThreadComment? = null) {
+        pendingReplyAfterLogin = pendingReply
+        if (showCommentsSheet) {
+            reopenCommentsSheetAfterLogin = true
+            showCommentsSheet = false
+        }
+        showCommentLoginSheet = true
+    }
+
+    fun handleReplyCommentClick(target: FlowThreadComment) {
+        if (authState !is AuthSessionState.LoggedIn) {
+            requestCommentLogin(pendingReply = target)
+            return
+        }
+        replyTargetComment = target
+        commentSubmitError = null
+        runCatching { commentInputFocusRequester.requestFocus() }
+    }
+
+    fun submitFlowThreadComment() {
+        val pageId = article?.summary?.pageId ?: 0
+        if (pageId <= 0 || isSubmittingComment) return
+        val trimmed = commentDraft.trim()
+        if (trimmed.isEmpty()) {
+            commentSubmitError = "评论内容不能为空"
+            return
+        }
+        if (commentDraft.length > FLOW_THREAD_MAX_COMMENT_LENGTH) {
+            commentSubmitError = "评论字数超出上限（最多 $FLOW_THREAD_MAX_COMMENT_LENGTH 字）"
+            return
+        }
+        if (authState !is AuthSessionState.LoggedIn) {
+            requestCommentLogin(pendingReply = replyTargetComment)
+            return
+        }
+        val activeReply = replyTargetComment
+        scope.launch {
+            isSubmittingComment = true
+            commentSubmitError = null
+            val result = repository.postComment(
+                pageId = pageId,
+                content = trimmed,
+                parentPostId = activeReply?.id
+            )
+            result.onSuccess {
+                commentDraft = ""
+                replyTargetComment = null
+                isSubmittingComment = false
+                // Switch to Latest tab so the user immediately sees the newly published post/reply
+                if (popularComments.isNotEmpty() || latestComments.isNotEmpty()) {
+                    commentTabIndex = 1
+                }
+                Toast.makeText(
+                    context,
+                    if (activeReply != null) "回复已发表" else "评论已发表",
+                    Toast.LENGTH_SHORT
+                ).show()
+                reloadComments(pageId, forceRefresh = true)
+            }.onFailure { err ->
+                // Preserve user's draft & replyTarget intact for effortless retry
+                commentSubmitError = NetworkErrorFormatter.format(err, "评论").toCompactMessage()
+                isSubmittingComment = false
             }
         }
     }
@@ -826,54 +1219,253 @@ fun ArticleScreen(
         return topSecs.firstOrNull()
     }
 
-    fun loadArticle(forceRefresh: Boolean = false) {
-        if (forceRefresh) {
-            ArticleSessionCache.remove(title)
-            repository.evictArticleCache(title)
+    fun loadArticle(
+        forceRefresh: Boolean = false,
+        keepExistingContent: Boolean = false
+    ) {
+        val targetSnapshot = activeRevisionSnapshot
+        if (targetSnapshot != null) {
+            activeLoadJob?.cancel()
+            activeLoadJob = scope.launch {
+                isLoading = true
+                isInPlaceQueryLoading = false
+                errorMsg = null
+                collapsedSectionIndices = emptySet()
+                searchEntries = emptyList()
+                runCatching {
+                    repository.loadArticleRevision(
+                        oldId = targetSnapshot.revId,
+                        fallbackTitle = cleanRequestTitle,
+                        suppliedSnapshot = targetSnapshot
+                    )
+                }.onSuccess { data ->
+                    article = data
+                    loadedRouteTarget = title
+                    categoryMembers = null
+                    data.revisionSnapshot?.let { enriched -> activeRevisionSnapshot = enriched }
+                    isLoading = false
+                }.onFailure { e ->
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    val friendly = NetworkErrorFormatter.format(e, "历史修订 #${targetSnapshot.revId}")
+                    errorMsg = "${friendly.title}\n${friendly.reason}\n${friendly.hint}"
+                    isLoading = false
+                }
+            }
+            return
         }
-        scope.launch {
-            isLoading = true
-            errorMsg = null
-            collapsedSectionIndices = emptySet()
+
+        val requestTitleSnapshot = title
+        val requestRefSnapshot = parsedRequestRef
+        val preserveVisible = keepExistingContent && article != null
+
+        if (forceRefresh && !requestRefSnapshot.hasQueryParams) {
+            ArticleSessionCache.remove(requestTitleSnapshot)
+            repository.evictArticleCache(requestTitleSnapshot)
+        }
+        activeLoadJob?.cancel()
+        activeLoadJob = scope.launch {
+            if (preserveVisible) {
+                isInPlaceQueryLoading = true
+            } else {
+                isLoading = true
+                isInPlaceQueryLoading = false
+                errorMsg = null
+                collapsedSectionIndices = emptySet()
+                popularComments = emptyList()
+                latestComments = emptyList()
+                commentsLoaded = false
+            }
             searchEntries = emptyList()
-            popularComments = emptyList()
-            latestComments = emptyList()
-            commentsLoaded = false
             runCatching {
-                repository.loadArticle(title, forceRefresh = forceRefresh)
+                repository.loadArticle(
+                    rawTitle = requestTitleSnapshot,
+                    forceRefresh = forceRefresh || requestRefSnapshot.hasQueryParams,
+                    extraQueryParams = requestRefSnapshot.queryParams
+                )
             }.onSuccess { data ->
                 article = data
+                loadedRouteTarget = requestTitleSnapshot
                 categoryMembers = data.categoryMembers
                 isLoading = false
-                val targetAnchor = parsedRequestRef.fragment ?: data.initialAnchor
+                isInPlaceQueryLoading = false
+                errorMsg = null
+                val targetAnchor = requestRefSnapshot.fragment ?: data.initialAnchor
                 if (!targetAnchor.isNullOrBlank()) {
                     pendingScrollTarget = PendingScrollTarget(anchor = targetAnchor, title = targetAnchor)
                 }
-                saveSessionSnapshot()
-                loadCommentsIfNeeded(data)
+                if (!requestRefSnapshot.hasQueryParams) {
+                    saveSessionSnapshot()
+                }
+                if (!data.isEmptyTalkPage && !preserveVisible) {
+                    loadCommentsIfNeeded(data)
+                }
             }.onFailure { e ->
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 val friendly = cc.thbwiki.reader.data.network.NetworkErrorFormatter.format(e, "词条「$cleanRequestTitle」")
-                errorMsg = "${friendly.title}\n${friendly.reason}\n${friendly.hint}"
-                isLoading = false
+                isInPlaceQueryLoading = false
+                if (preserveVisible) {
+                    snackbarHostState.showSnackbar("状态刷新失败：${friendly.reason}")
+                } else {
+                    errorMsg = "${friendly.title}\n${friendly.reason}\n${friendly.hint}"
+                    isLoading = false
+                }
             }
         }
     }
 
-    LaunchedEffect(title) {
+    fun previewHistoricalRevision(snapshot: ArticleRevisionSnapshot) {
+        saveSessionSnapshot()
+        activeRevisionSnapshot = snapshot
+        scope.launch { listState.scrollToItem(0, 0) }
+    }
+
+    fun returnToLatestVersion() {
+        activeRevisionSnapshot = null
+        scope.launch { listState.scrollToItem(0, 0) }
+    }
+
+    fun openFlowReplyComposer(
+        topic: cc.thbwiki.reader.data.model.FlowTopicItem,
+        post: cc.thbwiki.reader.data.model.FlowPostItem?
+    ) {
+        if (authState !is AuthSessionState.LoggedIn) {
+            requestCommentLogin(null)
+            return
+        }
+        flowComposerIsNewTopic = false
+        flowReplyTopic = topic
+        flowReplyPost = post
+        flowSubmitError = null
+        flowComposerOpen = true
+    }
+
+    fun openFlowNewTopicComposer() {
+        if (authState !is AuthSessionState.LoggedIn) {
+            pendingFlowNewTopicAfterLogin = true
+            requestCommentLogin(null)
+            return
+        }
+        flowComposerIsNewTopic = true
+        flowReplyTopic = null
+        flowReplyPost = null
+        flowSubmitError = null
+        flowComposerOpen = true
+    }
+
+    fun submitFlowComposer() {
+        if (isSubmittingFlow) return
+        val body = flowBodyDraft.trim()
+        if (body.isEmpty()) {
+            flowSubmitError = "内容不能为空"
+            return
+        }
+        if (flowComposerIsNewTopic && flowTopicTitleDraft.trim().isEmpty()) {
+            flowSubmitError = "请输入话题标题"
+            return
+        }
+        if (authState !is AuthSessionState.LoggedIn) {
+            flowComposerOpen = false
+            requestCommentLogin(null)
+            return
+        }
+        scope.launch {
+            isSubmittingFlow = true
+            flowSubmitError = null
+            val res = if (flowComposerIsNewTopic) {
+                val boardPage = resolvedTitle.ifBlank { cleanRequestTitle }
+                repository.createFlowTopic(
+                    boardPage = boardPage,
+                    topicTitle = flowTopicTitleDraft.trim(),
+                    content = body
+                )
+            } else {
+                val targetTopic = flowReplyTopic
+                val topicPage = targetTopic?.topicPageTarget
+                    ?.takeIf { it.isNotBlank() }
+                    ?: resolvedTitle.ifBlank { cleanRequestTitle }
+                val replyToId = flowReplyPost?.postId
+                    ?.takeIf { it.isNotBlank() }
+                    ?: targetTopic?.topicId
+                    ?: ""
+                if (replyToId.isBlank()) {
+                    Result.failure(IllegalStateException("无法定位回复目标 ID"))
+                } else {
+                    repository.postFlowReply(
+                        topicPage = topicPage,
+                        replyToId = replyToId,
+                        content = body
+                    )
+                }
+            }
+            isSubmittingFlow = false
+            res.onSuccess {
+                val wasNew = flowComposerIsNewTopic
+                flowComposerOpen = false
+                flowTopicTitleDraft = ""
+                flowBodyDraft = ""
+                flowSubmitError = null
+                snackbarHostState.showSnackbar(if (wasNew) "新话题已发布" else "回复已发布")
+                loadArticle(forceRefresh = true)
+            }.onFailure { err ->
+                flowSubmitError = err.message ?: "提交失败，请稍后重试"
+            }
+        }
+    }
+
+    LaunchedEffect(title, activeRevisionSnapshot?.revId, inPlaceReloadNonce) {
+        val targetRevId = activeRevisionSnapshot?.revId
         val restored = article
-        if (restored == null) {
-            loadArticle()
+        val reloadNonceChanged = inPlaceReloadNonce != handledInPlaceReloadNonce
+        if (reloadNonceChanged) {
+            handledInPlaceReloadNonce = inPlaceReloadNonce
+        }
+        if (targetRevId != null) {
+            if (restored?.revisionSnapshot?.revId != targetRevId) {
+                loadArticle()
+            }
+        } else if (restored == null || restored.revisionSnapshot != null) {
+            val cachedLive = if (!parsedRequestRef.hasQueryParams) ArticleSessionCache.get(title) else null
+            if (cachedLive != null) {
+                article = cachedLive.article
+                loadedRouteTarget = title
+                categoryMembers = cachedLive.categoryMembers
+                popularComments = cachedLive.popularComments
+                latestComments = cachedLive.latestComments
+                commentsLoaded = cachedLive.commentsLoaded
+                isLoading = false
+                isInPlaceQueryLoading = false
+                errorMsg = null
+                loadCommentsIfNeeded(cachedLive.article)
+            } else {
+                loadArticle(forceRefresh = parsedRequestRef.hasQueryParams)
+            }
+        } else if (loadedRouteTarget != title || reloadNonceChanged) {
+            // Same-page `#urlget` parameter change (or explicit in-place refresh): preserve visible content
+            // and stream fresh dynamic HTML in-place without flashing a full-screen skeleton.
+            loadArticle(
+                forceRefresh = parsedRequestRef.hasQueryParams || reloadNonceChanged,
+                keepExistingContent = true
+            )
         } else {
             // Restored instantly from bounded LRU session cache; only load comments if not yet fetched
             val targetAnchor = parsedRequestRef.fragment ?: restored.initialAnchor
             if (!targetAnchor.isNullOrBlank()) {
                 pendingScrollTarget = PendingScrollTarget(anchor = targetAnchor, title = targetAnchor)
             }
-            loadCommentsIfNeeded(restored)
+            if (!restored.isEmptyTalkPage) {
+                loadCommentsIfNeeded(restored)
+            }
         }
     }
 
-    androidx.compose.runtime.DisposableEffect(title) {
+    LaunchedEffect(externalRefreshNonce) {
+        if (externalRefreshNonce > handledExternalRefreshNonce) {
+            handledExternalRefreshNonce = externalRefreshNonce
+            loadArticle(forceRefresh = true)
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(normalizedPageKey) {
         onDispose {
             saveSessionSnapshot()
         }
@@ -881,17 +1473,25 @@ fun ArticleScreen(
 
     fun copyShortUrl() {
         val summary = article?.summary ?: return
-        val url = summary.shortUrl ?: cc.thbwiki.reader.data.network.ThbWikiSiteConfig.articleUrl(summary.title)
+        val url = if (parsedRequestRef.hasQueryParams) {
+            cc.thbwiki.reader.data.network.ThbWikiSiteConfig.articleUrl(summary.title, parsedRequestRef.queryParams)
+        } else {
+            summary.shortUrl ?: cc.thbwiki.reader.data.network.ThbWikiSiteConfig.articleUrl(summary.title)
+        }
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        cm?.setPrimaryClip(ClipData.newPlainText("THBWiki 短网址", url))
+        cm?.setPrimaryClip(ClipData.newPlainText("THBWiki 网址", url))
         scope.launch {
-            snackbarHostState.showSnackbar("已复制短网址：$url")
+            snackbarHostState.showSnackbar("已复制网址：$url")
         }
     }
 
     fun shareCurrentArticle() {
         val summary = article?.summary ?: return
-        val shareUrl = summary.shortUrl ?: cc.thbwiki.reader.data.network.ThbWikiSiteConfig.articleUrl(summary.title)
+        val shareUrl = if (parsedRequestRef.hasQueryParams) {
+            cc.thbwiki.reader.data.network.ThbWikiSiteConfig.articleUrl(summary.title, parsedRequestRef.queryParams)
+        } else {
+            summary.shortUrl ?: cc.thbwiki.reader.data.network.ThbWikiSiteConfig.articleUrl(summary.title)
+        }
         val shareText = "${summary.displayTitle}\n$shareUrl"
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
@@ -902,9 +1502,7 @@ fun ArticleScreen(
     }
 
     fun openExternalUrl(url: String) {
-        runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-        }
+        cc.thbwiki.reader.ui.navigation.ExternalBrowserLauncher.openInExternalBrowser(context, url)
     }
 
     fun downloadFile(url: String, displayName: String) {
@@ -941,6 +1539,41 @@ fun ArticleScreen(
         data.sections.ifEmpty { data.parsedSections.map { it.section } }
     }
 
+    val editableNumericSections = remember(tocSections) {
+        tocSections.filter { it.index.toIntOrNull()?.let { n -> n > 0 } == true }
+    }
+
+    val isSandboxPage = remember(resolvedTitle) {
+        isSandboxArticleTitle(resolvedTitle)
+    }
+
+    fun requestOpenEditor(section: String? = null, sectionTitle: String? = null) {
+        val data = article ?: return
+        val callback = onOpenEditor ?: return
+        val req = ArticleEditRequest(
+            title = data.summary.title,
+            displayTitle = data.summary.displayTitle,
+            section = section,
+            sectionTitle = sectionTitle,
+            availableSections = editableNumericSections
+        )
+        if (authState !is AuthSessionState.LoggedIn) {
+            pendingEditAfterLogin = req
+            showEditLoginSheet = true
+        } else {
+            callback(req)
+        }
+    }
+
+    fun handleTopEditAction() {
+        if (onOpenEditor == null || article == null) return
+        if (!isDslArticle && editableNumericSections.isNotEmpty()) {
+            showEditScopeSheet = true
+        } else {
+            requestOpenEditor(section = null, sectionTitle = null)
+        }
+    }
+
     val sectionFeedItems = remember(article, collapsedSectionIndices) {
         val parsedSections = article?.parsedSections.orEmpty()
         buildList {
@@ -956,9 +1589,95 @@ fun ArticleScreen(
                 )
                 if (!isCollapsed) {
                     parsedSec.blocks.forEachIndexed { blkIdx, blk ->
-                        add(SectionFeedItem.Block(sec.index, blkIdx, blk))
+                        if (blk is WikiBlock.DataTable &&
+                            cc.thbwiki.reader.ui.components.templates.DataTableChunkSplitter.shouldSplit(blk)
+                        ) {
+                            val precomputedWidths = cc.thbwiki.reader.ui.components.templates.DataTableColumnLayoutCalculator
+                                .estimateNaturalColumnWidthsDp(blk)
+                            val tableKey = "sec_${sec.index}_blk_$blkIdx"
+                            val chunks = cc.thbwiki.reader.ui.components.templates.DataTableChunkSplitter
+                                .splitForLazyFeed(blk)
+                            chunks.forEachIndexed { chunkIdx, chunkTable ->
+                                add(
+                                    SectionFeedItem.TableChunk(
+                                        sectionIndex = sec.index,
+                                        blockIndex = blkIdx,
+                                        chunkIndex = chunkIdx,
+                                        tableKey = tableKey,
+                                        chunkTable = chunkTable,
+                                        precomputedColumnWidthsDp = precomputedWidths
+                                    )
+                                )
+                            }
+                        } else {
+                            add(SectionFeedItem.Block(sec.index, blkIdx, blk))
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    // Track current reading position -> active TOC chapter/subsection index (zero scroll jitter)
+    val feedKeyToTocIndex = remember(tocSections, sectionFeedItems) {
+        if (tocSections.isEmpty() || sectionFeedItems.isEmpty()) return@remember emptyMap<String, Int>()
+        val map = LinkedHashMap<String, Int>(sectionFeedItems.size)
+        var currentTocIdx = -1
+        for (feedItem in sectionFeedItems) {
+            when (feedItem) {
+                is SectionFeedItem.Header -> {
+                    val matched = tocSections.indexOfFirst { sec ->
+                        (sec.index.isNotBlank() && sec.index == feedItem.section.index) ||
+                            (sec.anchor.isNotBlank() && sec.anchor == feedItem.section.anchor) ||
+                            sec.title.equals(feedItem.section.title, ignoreCase = true)
+                    }
+                    if (matched >= 0) currentTocIdx = matched
+                }
+                is SectionFeedItem.Block -> {
+                    val blk = feedItem.block
+                    if (blk is WikiBlock.Heading && blk.text.isNotBlank()) {
+                        val searchStart = (currentTocIdx + 1).coerceAtLeast(0)
+                        val matchedForward = (searchStart until tocSections.size).firstOrNull { i ->
+                            val sec = tocSections[i]
+                            (blk.anchor.isNotBlank() && sec.anchor.equals(blk.anchor, ignoreCase = true)) ||
+                                sec.title.trim().equals(blk.text.trim(), ignoreCase = true)
+                        }
+                        if (matchedForward != null) {
+                            currentTocIdx = matchedForward
+                        }
+                    }
+                }
+                is SectionFeedItem.TableChunk -> Unit
+            }
+            if (currentTocIdx >= 0) {
+                map[feedItem.key] = currentTocIdx
+            }
+        }
+        map
+    }
+
+    val readingLineOffsetPx = with(LocalDensity.current) { 96.dp.roundToPx() }
+    val activeTocIndex by remember(feedKeyToTocIndex, readingLineOffsetPx) {
+        derivedStateOf {
+            if (feedKeyToTocIndex.isEmpty()) return@derivedStateOf null
+            val visible = listState.layoutInfo.visibleItemsInfo
+            if (visible.isEmpty()) return@derivedStateOf null
+            var lastCrossedTocIdx: Int? = null
+            var firstVisibleTocIdx: Int? = null
+            for (info in visible) {
+                val keyStr = info.key as? String ?: continue
+                val tocIdx = feedKeyToTocIndex[keyStr] ?: continue
+                if (firstVisibleTocIdx == null) firstVisibleTocIdx = tocIdx
+                if (info.offset <= readingLineOffsetPx) {
+                    lastCrossedTocIdx = tocIdx
+                }
+            }
+            if (lastCrossedTocIdx != null) {
+                lastCrossedTocIdx
+            } else {
+                // If user hasn't scrolled past any section yet (still in hero/lead), return null
+                val firstVisibleKey = visible.firstOrNull()?.key as? String
+                if (firstVisibleKey != null && firstVisibleKey in feedKeyToTocIndex) firstVisibleTocIdx else null
             }
         }
     }
@@ -1159,17 +1878,31 @@ fun ArticleScreen(
     val showBreadcrumbBar = !isBreadcrumbDismissed && displayBreadcrumbs.size >= 2
 
     fun handleWikiLinkClick(rawTarget: String) {
-        val ref = WikiTargetRef.parse(rawTarget)
-        val samePage = ref.isSamePageAnchor || (
-            !ref.fragment.isNullOrBlank() && (
-                ref.pageTitle.equals(resolvedTitle, ignoreCase = true) ||
-                    ref.pageTitle.equals(cleanRequestTitle, ignoreCase = true)
-                )
+        when (
+            val action = cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter.resolveInArticleNavigation(
+                currentCleanTitle = cleanRequestTitle,
+                currentResolvedTitle = resolvedTitle,
+                currentQueryParams = parsedRequestRef.queryParams,
+                rawTarget = rawTarget
             )
-        if (samePage && !ref.fragment.isNullOrBlank()) {
-            scrollToAnchor(ref.fragment)
-        } else {
-            onOpenArticle(rawTarget)
+        ) {
+            is cc.thbwiki.reader.ui.navigation.InArticleNavigationAction.ScrollToAnchor -> {
+                scrollToAnchor(action.fragment)
+            }
+            is cc.thbwiki.reader.ui.navigation.InArticleNavigationAction.ReplaceInPlace -> {
+                val targetStr = action.routeTarget
+                if (onUpdateArticleInPlace != null) {
+                    onUpdateArticleInPlace(targetStr)
+                } else {
+                    onOpenArticle(targetStr)
+                }
+            }
+            is cc.thbwiki.reader.ui.navigation.InArticleNavigationAction.OpenUserProfile -> {
+                onOpenUserProfile(action.username, 0)
+            }
+            is cc.thbwiki.reader.ui.navigation.InArticleNavigationAction.OpenArticle -> {
+                onOpenArticle(action.routeTarget)
+            }
         }
     }
 
@@ -1185,6 +1918,8 @@ fun ArticleScreen(
         val normAnchor = target.anchor?.takeIf { it.isNotBlank() }?.let(WikiTargetRef::normalizeAnchor)
         val normTitle = target.title?.takeIf { it.isNotBlank() }?.let(WikiTargetRef::normalizeAnchor)
         val leadPrefix = 1 +
+            (if (data.revisionSnapshot != null) 1 else 0) +
+            (if (isSandboxPage && onOpenEditor != null && !isHistoricalSnapshot) 1 else 0) +
             (if (data.randomSourceCategory != null) 1 else 0) +
             (if (data.smwProperties.isNotEmpty()) 1 else 0)
         val sectionPrefix = leadPrefix + data.leadBlocks.size
@@ -1352,6 +2087,8 @@ fun ArticleScreen(
         val targetKey = pendingSearchScrollKey ?: return@LaunchedEffect
         val data = article ?: return@LaunchedEffect
         val leadPrefix = 1 +
+            (if (data.revisionSnapshot != null) 1 else 0) +
+            (if (isSandboxPage && onOpenEditor != null && !isHistoricalSnapshot) 1 else 0) +
             (if (data.randomSourceCategory != null) 1 else 0) +
             (if (data.smwProperties.isNotEmpty()) 1 else 0)
         val sectionPrefix = leadPrefix + data.leadBlocks.size
@@ -1384,13 +2121,20 @@ fun ArticleScreen(
         }
     }
 
-    val heroImageForPalette = remember(article) {
-        val url = article?.summary?.thumbnailUrl
-        if (!url.isNullOrBlank() && !isAudioFilePath(url)) url else null
+    val heroImageForPalette = remember(article, readingDisplayDefaults.contentRating) {
+        val summary = article?.summary ?: return@remember null
+        val url = summary.thumbnailUrl
+        if (readingDisplayDefaults.contentRating.shouldMask(summary.thumbnailContentRating)) {
+            null
+        } else if (!url.isNullOrBlank() && !isAudioFilePath(url)) {
+            url
+        } else {
+            null
+        }
     }
 
-    LaunchedEffect(immersiveThemeEnabled, heroImageForPalette) {
-        if (!immersiveThemeEnabled || heroImageForPalette == null) {
+    LaunchedEffect(heroImageForPalette) {
+        if (heroImageForPalette == null) {
             extractedHeroSeed = null
             return@LaunchedEffect
         }
@@ -1462,9 +2206,9 @@ fun ArticleScreen(
         }
     }
 
-    // Track whether the first-load editorial reveal has already played for this article title
-    var revealedArticleTitle by remember(title) {
-        mutableStateOf<String?>(if (cachedSession != null) title else null)
+    // Track whether the first-load editorial reveal has already played for this article page
+    var revealedArticleTitle by remember(normalizedPageKey) {
+        mutableStateOf<String?>(if (cachedSession != null) normalizedPageKey else null)
     }
 
     val adaptive = cc.thbwiki.reader.ui.theme.rememberThbAdaptiveMetrics()
@@ -1478,13 +2222,43 @@ fun ArticleScreen(
         supportingNavigator.scaffoldDirective
     }
 
+    val tableScrollStates = remember(normalizedPageKey) {
+        mutableMapOf<String, androidx.compose.foundation.ScrollState>()
+    }
+    val onToggleHeimuStable: (String) -> Unit = remember(normalizedPageKey) {
+        { id ->
+            revealedHeimuIds = if (id in revealedHeimuIds) {
+                revealedHeimuIds - id
+            } else {
+                revealedHeimuIds + id
+            }
+        }
+    }
+    val onRedLinkClickStable: (String) -> Unit = remember(normalizedPageKey) {
+        { target ->
+            scope.launch {
+                snackbarHostState.showSnackbar("词条「$target」尚未在 THBWiki 创建")
+            }
+        }
+    }
+    val onExternalLinkClickStable: (String) -> Unit = remember(normalizedPageKey) {
+        { url -> openExternalUrl(url) }
+    }
+
+    val reduceMotion = LocalThbReduceMotion.current
+
     cc.thbwiki.reader.ui.theme.ThbImmersiveArticleTheme(
         seedColor = if (immersiveThemeEnabled) extractedHeroSeed else null
+    ) {
+    Box(modifier = modifier.fillMaxSize()) {
+    CompositionLocalProvider(
+        LocalContentRatingPolicy provides readingDisplayDefaults.contentRating,
+        LocalRatedImageRevealController provides ratedImageRevealController
     ) {
     SupportingPaneScaffold(
         directive = effectiveDirective,
         value = supportingNavigator.scaffoldValue,
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         mainPane = {
             AnimatedPane {
     Box(
@@ -1573,11 +2347,11 @@ fun ArticleScreen(
 
             2 -> {
                 val data = article ?: return@Box
-                val shouldAnimateEntrance = revealedArticleTitle != title
-                LaunchedEffect(title) {
-                    if (revealedArticleTitle != title) {
+                val shouldAnimateEntrance = revealedArticleTitle != normalizedPageKey
+                LaunchedEffect(normalizedPageKey) {
+                    if (revealedArticleTitle != normalizedPageKey) {
                         delay(520)
-                        revealedArticleTitle = title
+                        revealedArticleTitle = normalizedPageKey
                     }
                 }
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -1602,35 +2376,203 @@ fun ArticleScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                    // 1. Seamless Edge-to-Edge Ceremonial Hero (Google Arts & Culture style, zero TopAppBar seam)
+                    // 1. Seamless Edge-to-Edge MD3E Expressive Editorial Hero Header
                     item(key = "hero_header") {
-                        ArticleEntranceReveal(
-                            key = "hero_$title",
-                            animate = shouldAnimateEntrance,
-                            delayMs = 0,
-                            slidePx = 28f
-                        ) {
-                            ArticleTitleHeader(
-                                data = data,
-                                isFavorite = isFavorite,
-                                onParentClick = onOpenArticle,
-                                onToggleFavorite = {
-                                    scope.launch {
-                                        repository.toggleFavorite(data.summary, isFavorite)
-                                        snackbarHostState.showSnackbar(
-                                            if (isFavorite) "已从收藏夹移除" else "已加入收藏夹"
-                                        )
+                        val heroParallaxPx = with(density) { 260.dp.toPx() }
+                        ArticleHeroHeader(
+                            data = data,
+                            isFavorite = isFavorite,
+                            heroSeedColor = extractedHeroSeed,
+                            animateEntrance = shouldAnimateEntrance,
+                            scrollProgressProvider = {
+                                if (listState.firstVisibleItemIndex > 0) {
+                                    1f
+                                } else {
+                                    (listState.firstVisibleItemScrollOffset / heroParallaxPx).coerceIn(0f, 1f)
+                                }
+                            },
+                            onParentClick = onOpenArticle,
+                            onToggleFavorite = {
+                                scope.launch {
+                                    repository.toggleFavorite(data.summary, isFavorite)
+                                    snackbarHostState.showSnackbar(
+                                        if (isFavorite) "已从收藏夹移除" else "已加入收藏夹"
+                                    )
+                                }
+                            },
+                            isWatched = isCurrentArticleWatched,
+                            isWatchUpdating = isWatchUpdating,
+                            onToggleWatch = if (!isHistoricalSnapshot && !data.isEmptyTalkPage) {
+                                {
+                                    if (loggedInUser == null) {
+                                        scope.launch {
+                                            val result = snackbarHostState.showSnackbar(
+                                                message = "请先登录 THBWiki 账号后再监视词条",
+                                                actionLabel = "登录",
+                                                duration = SnackbarDuration.Short
+                                            )
+                                            if (result == SnackbarResult.ActionPerformed) {
+                                                pendingEditAfterLogin = null
+                                                showEditLoginSheet = true
+                                            }
+                                        }
+                                    } else if (!isWatchUpdating) {
+                                        val targetTitle = data.summary.title.ifBlank { activeWatchTitle }
+                                        val previousWatched = isCurrentArticleWatched
+                                        val desiredWatched = !previousWatched
+                                        isWatchUpdating = true
+                                        repository.watchlist.recordLocalWatchState(targetTitle, desiredWatched)
+                                        scope.launch {
+                                            try {
+                                                if (desiredWatched) {
+                                                    repository.watchlist.watchTitles(listOf(targetTitle))
+                                                } else {
+                                                    repository.watchlist.unwatchTitles(listOf(targetTitle))
+                                                }
+                                                snackbarHostState.showSnackbar(
+                                                    if (desiredWatched) "已加入监视列表" else "已取消监视"
+                                                )
+                                            } catch (e: Throwable) {
+                                                repository.watchlist.recordLocalWatchState(targetTitle, previousWatched)
+                                                val friendly = cc.thbwiki.reader.data.network.NetworkErrorFormatter
+                                                    .format(e, if (desiredWatched) "监视词条" else "取消监视")
+                                                snackbarHostState.showSnackbar(friendly.toCompactMessage())
+                                            } finally {
+                                                isWatchUpdating = false
+                                            }
+                                        }
                                     }
-                                },
-                                onShareClick = { shareCurrentArticle() },
-                                onSemanticClick = if (onPivotSemanticSearch != null) {
-                                    { showSemanticSheet = true }
-                                } else null,
-                                onDownloadFile = { url, name -> downloadFile(url, name) },
-                                onImageClick = { viewerImage = it }
-                            )
-                        }
+                                }
+                            } else null,
+                            onShareClick = { shareCurrentArticle() },
+                            onEditClick = if (onOpenEditor != null && !isHistoricalSnapshot && !data.isEmptyTalkPage) {
+                                { handleTopEditAction() }
+                            } else null,
+                            onPropertiesClick = if (onPivotSemanticSearch != null) {
+                                { showSemanticSheet = true }
+                            } else null,
+                            talkPair = talkPair,
+                            isSiteDiscussionBoard = isSiteDiscussionBoard,
+                            isHistoricalSnapshot = isHistoricalSnapshot,
+                            onSwitchTalkPeer = { peerTitle ->
+                                saveSessionSnapshot()
+                                if (onSwitchNamespacePeer != null) {
+                                    onSwitchNamespacePeer(peerTitle)
+                                } else {
+                                    onOpenArticle(peerTitle)
+                                }
+                            },
+                            onHistoryClick = if (canShowHistoryEntry) {
+                                { showHistorySheet = true }
+                            } else null,
+                            onDownloadFile = { url, name -> downloadFile(url, name) },
+                            onImageClick = openArticleImage
+                        )
                     }
+
+                        // 1.15 Restrained MD3E Historical Revision Snapshot Banner (when previewing `oldid`)
+                        data.revisionSnapshot?.let { snapshot ->
+                            item(key = "revision_snapshot_banner_${snapshot.revId}") {
+                                ArticleRevisionSnapshotBanner(
+                                    snapshot = snapshot,
+                                    onReturnToLatest = { returnToLatestVersion() },
+                                    onInspectDiff = { activeDiffTarget = snapshot.toDiffTarget() },
+                                    onOpenHistory = { showHistorySheet = true },
+                                    onOpenUserProfile = onOpenUserProfile,
+                                    modifier = Modifier.padding(horizontal = 20.dp)
+                                )
+                            }
+                        }
+
+                        // 1.25 Prominent MD3E Sandbox Editing Guide Banner on 沙盒 pages
+                        if (isSandboxPage && onOpenEditor != null && !isHistoricalSnapshot) {
+                            item(key = "sandbox_edit_guide_${data.summary.title}") {
+                                Surface(
+                                    shape = RoundedCornerShape(24.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f),
+                                    border = BorderStroke(
+                                        0.8.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f)
+                                    ),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 20.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(40.dp)
+                                                    .clip(MaterialShapes.SoftBurst.toShape())
+                                                    .background(MaterialTheme.colorScheme.primary),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.EditNote,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                                    modifier = Modifier.size(21.dp)
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = "沙盒编辑体验区",
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
+                                                Text(
+                                                    text = "支持语法高亮、实时预览与改动对比，放心在此练习编辑",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Button(
+                                                onClick = { requestOpenEditor(section = null, sectionTitle = null) },
+                                                shape = CircleShape,
+                                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.EditNote,
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(17.dp)
+                                                )
+                                                Spacer(Modifier.width(5.dp))
+                                                Text(
+                                                    text = "编辑整页",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                                )
+                                            }
+                                            if (editableNumericSections.isNotEmpty()) {
+                                                FilledTonalButton(
+                                                    onClick = { showEditScopeSheet = true },
+                                                    shape = CircleShape,
+                                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "按小节编辑",
+                                                        style = MaterialTheme.typography.labelLarge
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         // 1.5 Generic MD3E Random-Draw Banner (e.g. 特殊:分类内随机/幻存神签角色页)
                         if (data.randomSourceCategory != null) {
@@ -1705,15 +2647,41 @@ fun ArticleScreen(
                                     ArticleFactInfoList(
                                         properties = data.smwProperties,
                                         onExternalLinkClick = { openExternalUrl(it) },
+                                        onWikiLinkClick = { handleWikiLinkClick(it) },
                                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                                     )
                                 }
                             }
                         }
 
-                        // 3. Content Body (DSL reader when DSL markers exist; otherwise full HTML AST)
+                        // 3. Content Body (Empty Talk state, DSL reader when DSL markers exist, or full HTML AST)
                         // (TOC lives in the bottom HorizontalFloatingToolbar sheet, keeping the body clean)
                         when {
+                            data.isEmptyTalkPage -> {
+                                item(key = "empty_talk_page_${data.summary.title}") {
+                                    EmptyTalkPageCard(
+                                        talkTitle = data.summary.title,
+                                        talkPair = talkPair,
+                                        isFlowDefault = data.isFlowDefaultTalkNamespace,
+                                        isLoggedIn = authState is AuthSessionState.LoggedIn,
+                                        canCreateWikitext = onOpenEditor != null,
+                                        onStartFlowTopic = { openFlowNewTopicComposer() },
+                                        onCreateWikitextTalk = {
+                                            requestOpenEditor(section = null, sectionTitle = null)
+                                        },
+                                        onReturnToSubject = {
+                                            val subject = talkPair?.subjectTitle ?: return@EmptyTalkPageCard
+                                            if (onSwitchNamespacePeer != null) {
+                                                onSwitchNamespacePeer(subject)
+                                            } else {
+                                                onOpenArticle(subject)
+                                            }
+                                        },
+                                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
+
                             data.dialogueDoc != null -> {
                                 item(key = "dsl_dialogue") {
                                     Box(modifier = Modifier.padding(horizontal = 18.dp)) {
@@ -1769,22 +2737,20 @@ fun ArticleScreen(
                                             block = block,
                                             fontScale = fontScale,
                                             revealedHeimuIds = revealedHeimuIds,
-                                            onToggleHeimu = { id ->
-                                                revealedHeimuIds = if (id in revealedHeimuIds) {
-                                                    revealedHeimuIds - id
-                                                } else {
-                                                    revealedHeimuIds + id
-                                                }
-                                            },
+                                            onToggleHeimu = onToggleHeimuStable,
                                             onWikiLinkClick = ::handleWikiLinkClick,
-                                            onRedLinkClick = { target ->
-                                                scope.launch {
-                                                    snackbarHostState.showSnackbar("词条「$target」尚未在 THBWiki 创建")
-                                                }
-                                            },
-                                            onExternalLinkClick = { openExternalUrl(it) },
+                                            onRedLinkClick = onRedLinkClickStable,
+                                            onExternalLinkClick = onExternalLinkClickStable,
                                             onFootnoteClick = ::handleFootnoteClick,
-                                            onImageClick = { viewerImage = it }
+                                            onImageClick = openArticleImage,
+                                            onUserProfileClick = onOpenUserProfile,
+                                            onFlowReplyClick = ::openFlowReplyComposer,
+                                            onFlowNewTopicClick = ::openFlowNewTopicComposer,
+                                            flowExtraTopics = flowExtraTopics,
+                                            flowHasMoreTopics = flowHasMoreTopics,
+                                            flowIsLoadingMore = flowIsLoadingMore,
+                                            flowLoadMoreError = flowLoadMoreError,
+                                            onFlowLoadMoreClick = ::loadMoreFlowTopics
                                         )
                                     }
                                 }
@@ -1840,8 +2806,46 @@ fun ArticleScreen(
                                                     ) {
                                                         TouhouStarSectionHeader(
                                                             title = feedItem.section.title,
+                                                            titleSpans = feedItem.section.titleSpans,
+                                                            fontScale = fontScale,
+                                                            revealedHeimuIds = revealedHeimuIds,
+                                                            onToggleHeimu = { id ->
+                                                                revealedHeimuIds = if (id in revealedHeimuIds) {
+                                                                    revealedHeimuIds - id
+                                                                } else {
+                                                                    revealedHeimuIds + id
+                                                                }
+                                                            },
+                                                            onWikiLinkClick = ::handleWikiLinkClick,
+                                                            onRedLinkClick = { target ->
+                                                                scope.launch {
+                                                                    snackbarHostState.showSnackbar("词条「$target」尚未在 THBWiki 创建")
+                                                                }
+                                                            },
+                                                            onExternalLinkClick = { openExternalUrl(it) },
+                                                            onFootnoteClick = ::handleFootnoteClick,
                                                             modifier = Modifier.weight(1f)
                                                         )
+                                                        if (onOpenEditor != null && !isHistoricalSnapshot && feedItem.section.index.toIntOrNull()?.let { it > 0 } == true) {
+                                                            IconButton(
+                                                                onClick = {
+                                                                    requestOpenEditor(
+                                                                        section = feedItem.section.index,
+                                                                        sectionTitle = feedItem.section.title
+                                                                    )
+                                                                },
+                                                                modifier = Modifier
+                                                                    .padding(bottom = 2.dp)
+                                                                    .size(32.dp)
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.EditNote,
+                                                                    contentDescription = "编辑「${feedItem.section.title}」章节",
+                                                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                            }
+                                                        }
                                                         if (feedItem.isCollapsed) {
                                                             Surface(
                                                                 shape = CircleShape,
@@ -1867,7 +2871,54 @@ fun ArticleScreen(
                                                         )
                                                     }
                                                 } else {
-                                                    TouhouStarSectionHeader(title = feedItem.section.title)
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        verticalAlignment = Alignment.Bottom,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        TouhouStarSectionHeader(
+                                                            title = feedItem.section.title,
+                                                            titleSpans = feedItem.section.titleSpans,
+                                                            fontScale = fontScale,
+                                                            revealedHeimuIds = revealedHeimuIds,
+                                                            onToggleHeimu = { id ->
+                                                                revealedHeimuIds = if (id in revealedHeimuIds) {
+                                                                    revealedHeimuIds - id
+                                                                } else {
+                                                                    revealedHeimuIds + id
+                                                                }
+                                                            },
+                                                            onWikiLinkClick = ::handleWikiLinkClick,
+                                                            onRedLinkClick = { target ->
+                                                                scope.launch {
+                                                                    snackbarHostState.showSnackbar("词条「$target」尚未在 THBWiki 创建")
+                                                                }
+                                                            },
+                                                            onExternalLinkClick = { openExternalUrl(it) },
+                                                            onFootnoteClick = ::handleFootnoteClick,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        if (onOpenEditor != null && !isHistoricalSnapshot && feedItem.section.index.toIntOrNull()?.let { it > 0 } == true) {
+                                                            IconButton(
+                                                                onClick = {
+                                                                    requestOpenEditor(
+                                                                        section = feedItem.section.index,
+                                                                        sectionTitle = feedItem.section.title
+                                                                    )
+                                                                },
+                                                                modifier = Modifier
+                                                                    .padding(bottom = 2.dp)
+                                                                    .size(32.dp)
+                                                            ) {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.EditNote,
+                                                                    contentDescription = "编辑「${feedItem.section.title}」章节",
+                                                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.78f),
+                                                                    modifier = Modifier.size(18.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                    }
                                                 }
                                             }
 
@@ -1876,22 +2927,41 @@ fun ArticleScreen(
                                                     block = feedItem.block,
                                                     fontScale = fontScale,
                                                     revealedHeimuIds = revealedHeimuIds,
-                                                    onToggleHeimu = { id ->
-                                                        revealedHeimuIds = if (id in revealedHeimuIds) {
-                                                            revealedHeimuIds - id
-                                                        } else {
-                                                            revealedHeimuIds + id
-                                                        }
-                                                    },
+                                                    onToggleHeimu = onToggleHeimuStable,
                                                     onWikiLinkClick = ::handleWikiLinkClick,
-                                                    onRedLinkClick = { target ->
-                                                        scope.launch {
-                                                            snackbarHostState.showSnackbar("词条「$target」尚未在 THBWiki 创建")
-                                                        }
-                                                    },
-                                                    onExternalLinkClick = { openExternalUrl(it) },
+                                                    onRedLinkClick = onRedLinkClickStable,
+                                                    onExternalLinkClick = onExternalLinkClickStable,
                                                     onFootnoteClick = ::handleFootnoteClick,
-                                                    onImageClick = { viewerImage = it }
+                                                    onImageClick = openArticleImage,
+                                                    onUserProfileClick = onOpenUserProfile,
+                                                    onFlowReplyClick = ::openFlowReplyComposer,
+                                                    onFlowNewTopicClick = ::openFlowNewTopicComposer,
+                                                    flowExtraTopics = flowExtraTopics,
+                                                    flowHasMoreTopics = flowHasMoreTopics,
+                                                    flowIsLoadingMore = flowIsLoadingMore,
+                                                    flowLoadMoreError = flowLoadMoreError,
+                                                    onFlowLoadMoreClick = ::loadMoreFlowTopics
+                                                )
+                                            }
+
+                                            is SectionFeedItem.TableChunk -> {
+                                                val sharedScroll = remember(feedItem.tableKey) {
+                                                    tableScrollStates.getOrPut(feedItem.tableKey) {
+                                                        androidx.compose.foundation.ScrollState(0)
+                                                    }
+                                                }
+                                                cc.thbwiki.reader.ui.components.templates.DataTableEditorialBlock(
+                                                    table = feedItem.chunkTable,
+                                                    fontScale = fontScale,
+                                                    revealedHeimuIds = revealedHeimuIds,
+                                                    onToggleHeimu = onToggleHeimuStable,
+                                                    onWikiLinkClick = ::handleWikiLinkClick,
+                                                    onRedLinkClick = onRedLinkClickStable,
+                                                    onExternalLinkClick = onExternalLinkClickStable,
+                                                    onFootnoteClick = ::handleFootnoteClick,
+                                                    onImageClick = openArticleImage,
+                                                    precomputedColumnWidthsDp = feedItem.precomputedColumnWidthsDp,
+                                                    sharedScrollState = sharedScroll
                                                 )
                                             }
                                         }
@@ -1934,8 +3004,14 @@ fun ArticleScreen(
                             }
                         }
 
-                        // 5. Expressive Larger Categories Strip (tight vertical row spacing)
-                        if (data.summary.categories.isNotEmpty()) {
+                        // 5. Expressive Larger Categories Strip (visible + optional hidden categories)
+                        val visibleCategories = data.summary.categories
+                        val visibleHiddenCategories = if (readingDisplayDefaults.showHiddenCategories) {
+                            data.summary.hiddenCategories
+                        } else {
+                            emptyList()
+                        }
+                        if (visibleCategories.isNotEmpty() || visibleHiddenCategories.isNotEmpty()) {
                             item(key = "categories_footer") {
                                 Column(
                                     modifier = Modifier
@@ -1947,22 +3023,53 @@ fun ArticleScreen(
                                         thickness = 0.5.dp,
                                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                                     )
-                                    Text(
-                                        text = "分类",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.padding(top = 4.dp)
-                                    )
-                                    FlowRow(
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                                        verticalArrangement = Arrangement.spacedBy(7.dp)
-                                    ) {
-                                        data.summary.categories.take(16).forEachIndexed { idx, cat ->
-                                            ExpressiveCategoryChip(
-                                                label = cat,
-                                                useSecondary = idx % 2 == 0,
-                                                onClick = { onOpenArticle("分类:$cat") }
-                                            )
+                                    if (visibleCategories.isNotEmpty()) {
+                                        Text(
+                                            text = "分类",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                                        ) {
+                                            visibleCategories.take(16).forEachIndexed { idx, cat ->
+                                                ExpressiveCategoryChip(
+                                                    label = cat,
+                                                    useSecondary = idx % 2 == 0,
+                                                    onClick = { onOpenArticle("分类:$cat") }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (visibleHiddenCategories.isNotEmpty()) {
+                                        Text(
+                                            text = "隐藏分类",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(top = 4.dp)
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                            verticalArrangement = Arrangement.spacedBy(7.dp)
+                                        ) {
+                                            visibleHiddenCategories.take(16).forEach { cat ->
+                                                Surface(
+                                                    onClick = { onOpenArticle("分类:$cat") },
+                                                    shape = CircleShape,
+                                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                                ) {
+                                                    Text(
+                                                        text = cat,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -2180,6 +3287,24 @@ fun ArticleScreen(
             }
         }
 
+        // Subtle top-edge MD3E wavy progress bar during same-page `#urlget` in-place query refreshes
+        AnimatedVisibility(
+            visible = isInPlaceQueryLoading,
+            enter = if (reduceMotion) fadeIn(snap()) else fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()),
+            exit = if (reduceMotion) fadeOut(snap()) else fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+        ) {
+            androidx.compose.material3.LinearWavyProgressIndicator(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.primary,
+                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+                amplitude = if (reduceMotion) 0f else 1f,
+                wavelength = 24.dp
+            )
+        }
+
         // Sticky translucent top bar fades in smoothly only after scrolling past the hero
         AnimatedVisibility(
             visible = showStickyBar && article != null && !showSearchBar,
@@ -2200,13 +3325,44 @@ fun ArticleScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = article?.summary?.displayTitle ?: title,
+                        text = article?.summary?.displayTitle ?: cleanRequestTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
+                    article?.revisionSnapshot?.let { snap ->
+                        Surface(
+                            onClick = { returnToLatestVersion() },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            modifier = Modifier.padding(end = 4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Restore,
+                                    contentDescription = "返回最新版本",
+                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "#${snap.revId}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                                    ),
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
                     if (showDualPane) {
                         IconButton(onClick = { isSupportingPaneOpen = !isSupportingPaneOpen }) {
                             Icon(
@@ -2282,6 +3438,15 @@ fun ArticleScreen(
                             }
                         }
                     }
+                    if (onOpenEditor != null && !isHistoricalSnapshot && article?.isEmptyTalkPage != true) {
+                        IconButton(onClick = { handleTopEditAction() }) {
+                            Icon(
+                                imageVector = Icons.Rounded.EditNote,
+                                contentDescription = "编辑词条",
+                                tint = if (isSandboxPage) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
                     IconButton(onClick = { shareCurrentArticle() }) {
                         Icon(
                             imageVector = Icons.Rounded.Share,
@@ -2293,143 +3458,65 @@ fun ArticleScreen(
             }
         }
 
-        // Floating Circular Back Button (Google Arts & Culture style — never cuts the hero!)
-        Surface(
-            onClick = onBack,
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-            shadowElevation = 4.dp,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        // Floating Circular Back Button (auto-hides when in-page search takes over the full top bar)
+        AnimatedVisibility(
+            visible = !showSearchBar,
+            enter = if (reduceMotion) {
+                fadeIn(snap())
+            } else {
+                fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    scaleIn(MaterialTheme.motionScheme.fastSpatialSpec(), initialScale = 0.82f)
+            },
+            exit = if (reduceMotion) {
+                fadeOut(snap())
+            } else {
+                fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                    scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.82f)
+            },
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .statusBarsPadding()
                 .padding(start = 14.dp, top = 8.dp)
-                .size(42.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "返回",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(20.dp)
-                )
+            Surface(
+                onClick = onBack,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                shadowElevation = 4.dp,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                modifier = Modifier.size(42.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                        contentDescription = "返回",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
-        // Floating In-Page Search Bar (full-page instant search across all sections)
-        AnimatedVisibility(
+        // Full-width MD3E Floating In-Page Search Capsule (takes over entire top bar with integrated back button)
+        ArticleInPageSearchBar(
             visible = showSearchBar && article != null,
-            enter = fadeIn(tween(180)) + expandVertically(expandFrom = Alignment.Top),
-            exit = fadeOut(tween(140)) + shrinkVertically(shrinkTowards = Alignment.Top),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(start = 64.dp, end = 14.dp, top = 6.dp)
-        ) {
-            val searchFocusRequester = remember { FocusRequester() }
-            LaunchedEffect(showSearchBar) {
-                if (showSearchBar) {
-                    runCatching { searchFocusRequester.requestFocus() }
-                }
-            }
-            Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.97f),
-                shadowElevation = 6.dp,
-                border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "页内搜索…",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(searchFocusRequester)
-                        )
-                    }
-                    if (trimmedSearchQuery.isNotEmpty()) {
-                        Text(
-                            text = if (searchHits.isEmpty()) "0/0" else "${safeSearchHitIdx + 1}/${searchHits.size}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (searchHits.isEmpty()) {
-                                MaterialTheme.colorScheme.error
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            }
-                        )
-                        IconButton(
-                            onClick = { navigateSearchHit(-1) },
-                            enabled = searchHits.isNotEmpty(),
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowUp,
-                                contentDescription = "上一个匹配",
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { navigateSearchHit(1) },
-                            enabled = searchHits.isNotEmpty(),
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "下一个匹配",
-                                modifier = Modifier.size(19.dp)
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = {
-                            showSearchBar = false
-                            searchQuery = ""
-                            activeSearchHitIndex = 0
-                        },
-                        modifier = Modifier.size(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "关闭页内搜索",
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
+            query = searchQuery,
+            onQueryChange = { searchQuery = it },
+            currentHitIndex = safeSearchHitIdx,
+            totalHits = searchHits.size,
+            onPreviousHit = { navigateSearchHit(-1) },
+            onNextHit = { navigateSearchHit(1) },
+            onClearQuery = {
+                searchQuery = ""
+                activeSearchHitIndex = 0
+            },
+            onClose = {
+                showSearchBar = false
+                searchQuery = ""
+                activeSearchHitIndex = 0
+            },
+            modifier = Modifier.align(Alignment.TopCenter)
+        )
 
         // Draggable Mini Floating Action Button for Link Open Mode (detached from TopBar)
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -2535,7 +3622,7 @@ fun ArticleScreen(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = fabContainerColor,
-                    shadowElevation = dragShadow,
+                    shadowElevation = safeNonNegativeDp(dragShadow),
                     modifier = Modifier
                         .size(fabSizeDp)
                         .graphicsLayer {
@@ -2722,7 +3809,7 @@ fun ArticleScreen(
         )
 
         if (showSemanticSheet && onPivotSemanticSearch != null) {
-            cc.thbwiki.reader.ui.components.ArticleSemanticSheet(
+            ArticlePropertiesBottomSheet(
                 articleTitle = article?.summary?.title ?: cleanRequestTitle,
                 repository = repository,
                 onDismiss = { showSemanticSheet = false },
@@ -2740,6 +3827,7 @@ fun ArticleScreen(
                 AnimatedPane {
                     ArticleSupportingPane(
                         title = title,
+                        pageId = article?.summary?.pageId ?: 0,
                         tocSections = tocSections,
                         navboxes = navboxes,
                         breadcrumbs = if (showBreadcrumbBar) displayBreadcrumbs else emptyList(),
@@ -2752,23 +3840,62 @@ fun ArticleScreen(
                         isLoadingComments = isLoadingComments,
                         commentTabIndex = commentTabIndex,
                         onCommentTabIndexChange = { commentTabIndex = it },
+                        authState = authState,
+                        commentDraft = commentDraft,
+                        onCommentDraftChange = { commentDraft = it },
+                        replyTarget = replyTargetComment,
+                        onCancelReply = { replyTargetComment = null },
+                        isSubmittingComment = isSubmittingComment,
+                        commentSubmitError = commentSubmitError,
+                        onDismissCommentError = { commentSubmitError = null },
+                        onSubmitComment = ::submitFlowThreadComment,
+                        onReplyComment = ::handleReplyCommentClick,
+                        onRequestCommentLogin = { requestCommentLogin(null) },
+                        onRefreshComments = {
+                            article?.summary?.pageId?.let { pid -> reloadComments(pid, forceRefresh = true) }
+                        },
+                        commentInputFocusRequester = commentInputFocusRequester,
                         activeTab = activeSupportingTab,
                         onActiveTabChange = { activeSupportingTab = it },
                         onSectionClick = { index, anchor, secTitle ->
                             scrollToSection(index, anchor, secTitle)
                         },
                         onOpenArticle = onOpenArticle,
+                        onOpenUserProfile = onOpenUserProfile,
                         onClosePane = { isSupportingPaneOpen = false }
                     )
                 }
             }
         }
     )
+    }
 
     // --- Overlays & Bottom Sheets ---
 
     viewerImage?.let { img ->
         FullscreenImageViewerDialog(image = img, onDismiss = { viewerImage = null })
+    }
+
+    if (flowComposerOpen) {
+        val targetSubtitle = if (flowComposerIsNewTopic) {
+            "发布到「${resolvedTitle.ifBlank { cleanRequestTitle }}」"
+        } else if (flowReplyPost != null) {
+            "回复 @${flowReplyPost!!.authorName} · ${flowReplyTopic?.title.orEmpty()}"
+        } else {
+            "回复话题「${flowReplyTopic?.title.orEmpty()}」"
+        }
+        FlowDiscussionComposerSheet(
+            isNewTopic = flowComposerIsNewTopic,
+            targetSubtitle = targetSubtitle,
+            topicTitleDraft = flowTopicTitleDraft,
+            onTopicTitleChange = { flowTopicTitleDraft = it },
+            bodyDraft = flowBodyDraft,
+            onBodyChange = { flowBodyDraft = it },
+            isSubmitting = isSubmittingFlow,
+            errorMessage = flowSubmitError,
+            onDismiss = { flowComposerOpen = false },
+            onSubmit = ::submitFlowComposer
+        )
     }
 
     activeFootnote?.let { fn ->
@@ -2824,6 +3951,14 @@ fun ArticleScreen(
 
     if (showTocSheet && tocSections.isNotEmpty()) {
         val minTocLevel = tocSections.minOfOrNull { it.level } ?: 1
+        val currentTocIdx = activeTocIndex
+        val activeSection = currentTocIdx?.let { tocSections.getOrNull(it) }
+        val tocListState = rememberLazyListState()
+        LaunchedEffect(showTocSheet, currentTocIdx) {
+            if (showTocSheet && currentTocIdx != null && currentTocIdx in tocSections.indices) {
+                tocListState.scrollToItem((currentTocIdx - 2).coerceAtLeast(0))
+            }
+        }
         ModalBottomSheet(onDismissRequest = { showTocSheet = false }) {
             Column(
                 modifier = Modifier
@@ -2831,13 +3966,49 @@ fun ArticleScreen(
                     .padding(horizontal = 20.dp)
                     .navigationBarsPadding()
             ) {
-                Text(
-                    text = "章节目录",
-                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "章节目录",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Surface(
+                        shape = CircleShape,
+                        color = if (activeSection != null) {
+                            MaterialTheme.colorScheme.secondaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        }
+                    ) {
+                        Text(
+                            text = if (activeSection != null) {
+                                val num = activeSection.number.ifBlank { "${(currentTocIdx ?: 0) + 1}" }
+                                "正在阅读 · $num ${activeSection.title}"
+                            } else {
+                                "正在阅读 · 导语"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (activeSection != null) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .widthIn(max = 188.dp)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 LazyColumn(
+                    state = tocListState,
                     modifier = Modifier.nestedScroll(rememberSmoothBottomSheetNestedScroll()),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     contentPadding = PaddingValues(bottom = 24.dp)
@@ -2845,10 +4016,20 @@ fun ArticleScreen(
                     itemsIndexed(tocSections) { idx, sec ->
                         val depth = (sec.level - minTocLevel).coerceIn(0, 3)
                         val isTop = depth == 0
+                        val isActive = idx == currentTocIdx
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
+                                .then(
+                                    if (isActive) {
+                                        Modifier.background(
+                                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f)
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                                 .clickable {
                                     showTocSheet = false
                                     scrollToSection(sec.index, sec.anchor, sec.title)
@@ -2862,34 +4043,75 @@ fun ArticleScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            if (isActive) {
+                                Box(
+                                    modifier = Modifier
+                                        .width(3.dp)
+                                        .height(18.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
                             Text(
                                 text = sec.number.ifBlank { "${idx + 1}" },
-                                style = if (isTop) {
+                                style = if (isTop || isActive) {
                                     MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                                 } else {
                                     MaterialTheme.typography.labelMedium
                                 },
-                                color = if (isTop) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.tertiary
+                                color = when {
+                                    isActive -> MaterialTheme.colorScheme.primary
+                                    isTop -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.tertiary
                                 }
                             )
                             Text(
                                 text = sec.title,
-                                style = if (isTop) {
-                                    MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+                                style = if (isTop || isActive) {
+                                    MaterialTheme.typography.bodyLarge.copy(
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold
+                                    )
                                 } else {
                                     MaterialTheme.typography.bodyMedium
                                 },
-                                color = if (isTop) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                color = when {
+                                    isActive -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    isTop -> MaterialTheme.colorScheme.onSurface
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
                                 maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
+                            if (isActive) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.primary
+                                ) {
+                                    Text(
+                                        text = "当前",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (onOpenEditor != null && sec.index.toIntOrNull()?.let { it > 0 } == true) {
+                                IconButton(
+                                    onClick = {
+                                        showTocSheet = false
+                                        requestOpenEditor(section = sec.index, sectionTitle = sec.title)
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.EditNote,
+                                        contentDescription = "编辑「${sec.title}」",
+                                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.8f),
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                     item {
@@ -3006,111 +4228,244 @@ fun ArticleScreen(
         }
     }
 
-    if (showCommentsSheet) {
-        ModalBottomSheet(onDismissRequest = { showCommentsSheet = false }) {
+    // In-pane MD3E Comments Bottom Sheet (stays mounted inside ArticleScreen's layer so navigating to
+    // UserProfileScreen places UserProfileScreen cleanly above it without auto-dismissing the drawer,
+    // and returning restores the exact open drawer, sort tab, and scroll position).
+    ArticleCommentsBottomSheet(
+        visible = showCommentsSheet,
+        pageId = article?.summary?.pageId ?: 0,
+        popularComments = popularComments,
+        latestComments = latestComments,
+        isLoadingComments = isLoadingComments,
+        commentTabIndex = commentTabIndex,
+        onCommentTabIndexChange = { commentTabIndex = it },
+        popularListState = popularCommentsListState,
+        latestListState = latestCommentsListState,
+        expandedThreadIds = expandedCommentThreadIds.toSet(),
+        onToggleThreadExpand = { threadId ->
+            expandedCommentThreadIds = if (threadId in expandedCommentThreadIds) {
+                expandedCommentThreadIds - threadId
+            } else {
+                expandedCommentThreadIds + threadId
+            }
+        },
+        authState = authState,
+        commentDraft = commentDraft,
+        onCommentDraftChange = { commentDraft = it },
+        replyTarget = replyTargetComment,
+        onCancelReply = { replyTargetComment = null },
+        isSubmittingComment = isSubmittingComment,
+        commentSubmitError = commentSubmitError,
+        onDismissCommentError = { commentSubmitError = null },
+        onSubmitComment = ::submitFlowThreadComment,
+        onReplyComment = ::handleReplyCommentClick,
+        onRequestCommentLogin = { requestCommentLogin(null) },
+        onRefreshComments = {
+            article?.summary?.pageId?.let { pid -> reloadComments(pid, forceRefresh = true) }
+        },
+        onUserClick = { targetUsername, targetUserId ->
+            openedProfileFromComments = true
+            saveSessionSnapshot()
+            onOpenUserProfile(targetUsername, targetUserId)
+        },
+        openedProfileFromComments = openedProfileFromComments,
+        onResumeFromProfile = { openedProfileFromComments = false },
+        commentInputFocusRequester = commentInputFocusRequester,
+        onDismiss = { if (!isSubmittingComment) showCommentsSheet = false }
+    )
+
+    if (showHistorySheet && article != null) {
+        PageHistoryBottomSheet(
+            articleTitle = resolvedTitle,
+            displayTitle = article?.summary?.displayTitle ?: resolvedTitle,
+            activePreviewRevId = article?.revisionSnapshot?.revId ?: activeRevisionSnapshot?.revId,
+            repository = repository,
+            onDismiss = { showHistorySheet = false },
+            onInspectDiff = { rev ->
+                showHistorySheet = false
+                activeDiffTarget = rev.toDiffTarget()
+            },
+            onPreviewRevision = { snap ->
+                showHistorySheet = false
+                previewHistoricalRevision(snap)
+            },
+            onReturnToLatest = {
+                showHistorySheet = false
+                returnToLatestVersion()
+            },
+            onOpenUserProfile = { username, userId ->
+                showHistorySheet = false
+                onOpenUserProfile(username, userId)
+            }
+        )
+    }
+
+    activeDiffTarget?.let { diffTarget ->
+        val currentSnapshotRevId = article?.revisionSnapshot?.revId ?: activeRevisionSnapshot?.revId
+        val viewingThisRev = currentSnapshotRevId != null && currentSnapshotRevId == diffTarget.revId
+        RevisionDiffBottomSheet(
+            target = diffTarget,
+            extraApi = repository.extraApi,
+            onDismiss = { activeDiffTarget = null },
+            onOpenArticle = null,
+            onPreviewRevision = { snap ->
+                activeDiffTarget = null
+                previewHistoricalRevision(snap)
+            },
+            onOpenUserProfile = { username, userId ->
+                activeDiffTarget = null
+                onOpenUserProfile(username, userId)
+            },
+            isAlreadyPreviewingThisRevision = viewingThisRev,
+            onReturnToLatest = if (viewingThisRev) {
+                {
+                    activeDiffTarget = null
+                    returnToLatestVersion()
+                }
+            } else null,
+            onBrowserLaunchFailed = {
+                scope.launch { snackbarHostState.showSnackbar("未找到可用的外部浏览器") }
+            }
+        )
+    }
+
+    if (showCommentLoginSheet) {
+        val pendingTarget = pendingReplyAfterLogin
+        val openFlowTopicAfter = pendingFlowNewTopicAfterLogin
+        AuthLoginSheet(
+            authRepository = repository.auth,
+            contextHint = when {
+                openFlowTopicAfter -> "登录 THBWiki 账号后即可在讨论页发起新话题"
+                pendingTarget != null -> "登录后即可回复 @${pendingTarget.username} 的评论"
+                else -> "登录 THBWiki 账号后即可在评论区或讨论页参与交流"
+            },
+            onLoginSuccess = { user ->
+                if (pendingTarget != null) {
+                    replyTargetComment = pendingTarget
+                }
+                pendingReplyAfterLogin = null
+                Toast.makeText(context, "已登录为 ${user.username}", Toast.LENGTH_SHORT).show()
+                if (openFlowTopicAfter) {
+                    pendingFlowNewTopicAfterLogin = false
+                    flowComposerIsNewTopic = true
+                    flowReplyTopic = null
+                    flowReplyPost = null
+                    flowSubmitError = null
+                    flowComposerOpen = true
+                }
+            },
+            onDismiss = {
+                showCommentLoginSheet = false
+                pendingFlowNewTopicAfterLogin = false
+                if (reopenCommentsSheetAfterLogin) {
+                    reopenCommentsSheetAfterLogin = false
+                    showCommentsSheet = true
+                }
+            }
+        )
+    }
+
+    if (showEditScopeSheet && onOpenEditor != null && article != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showEditScopeSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp)
                     .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
+                Text(
+                    text = "选择编辑范围",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "可编辑整页内容，或选择指定小节快速修改",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp, bottom = 12.dp)
+                )
+                val editOptions = remember(editableNumericSections) {
+                    buildList {
+                        add(Triple<String?, String?, String>(null, null, "编辑整页内容"))
+                        add(Triple<String?, String?, String>("0", "导语", "编辑开头导语"))
+                        editableNumericSections.forEach { sec ->
+                            add(Triple<String?, String?, String>(sec.index, sec.title, "${sec.number.ifBlank { sec.index }} ${sec.title}"))
+                        }
+                    }
+                }
+                LazyColumn(
+                    modifier = Modifier.nestedScroll(rememberSmoothBottomSheetNestedScroll()),
+                    verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+                    contentPadding = PaddingValues(bottom = 24.dp)
                 ) {
-                    Text(
-                        text = "访客评论",
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (popularComments.isNotEmpty() && latestComments.isNotEmpty()) {
-                        val tabs = listOf("热门", "最新")
-                        SingleChoiceSegmentedButtonRow {
-                            tabs.forEachIndexed { idx, label ->
-                                SegmentedButton(
-                                    selected = commentTabIndex == idx,
-                                    onClick = { commentTabIndex = idx },
-                                    shape = SegmentedButtonDefaults.itemShape(idx, tabs.size),
-                                    label = {
-                                        Text(
-                                            text = label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-
-                val showingPopular = when {
-                    popularComments.isEmpty() -> false
-                    latestComments.isEmpty() -> true
-                    else -> commentTabIndex == 0
-                }
-                val shownThreads = remember(popularComments, latestComments, showingPopular) {
-                    if (showingPopular) {
-                        buildCommentThreads(popularComments, extraRepliesPool = latestComments)
-                    } else {
-                        buildCommentThreads(latestComments)
-                    }
-                }
-                var expandedThreadIds by remember(title, showingPopular) {
-                    mutableStateOf(emptySet<String>())
-                }
-
-                when {
-                    isLoadingComments -> {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 36.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            LoadingIndicator(color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                    shownThreads.isEmpty() -> {
-                        Text(
-                            text = "暂无评论",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 28.dp)
-                        )
-                    }
-                    else -> {
-                        LazyColumn(
-                            modifier = Modifier.nestedScroll(rememberSmoothBottomSheetNestedScroll()),
-                            contentPadding = PaddingValues(bottom = 28.dp)
-                        ) {
-                            itemsIndexed(shownThreads, key = { idx, t -> "${t.comment.id}_$idx" }) { idx, thread ->
-                                if (idx > 0) {
-                                    HorizontalDivider(
-                                        thickness = 0.6.dp,
-                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
-                                    )
+                    itemsIndexed(editOptions) { idx, (secIdx, secTitle, label) ->
+                        SegmentedListItem(
+                            onClick = {
+                                showEditScopeSheet = false
+                                requestOpenEditor(section = secIdx, sectionTitle = secTitle)
+                            },
+                            shapes = ListItemDefaults.segmentedShapes(idx, editOptions.size),
+                            colors = ListItemDefaults.segmentedColors(
+                                containerColor = if (secIdx == null) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
                                 }
-                                val isExpanded = thread.comment.id in expandedThreadIds
-                                CommentThreadItem(
-                                    thread = thread,
-                                    isExpanded = isExpanded,
-                                    onToggleExpand = {
-                                        expandedThreadIds = if (isExpanded) {
-                                            expandedThreadIds - thread.comment.id
-                                        } else {
-                                            expandedThreadIds + thread.comment.id
-                                        }
-                                    }
+                            ),
+                            leadingContent = {
+                                Icon(
+                                    imageVector = if (secIdx == null) Icons.Rounded.AutoAwesome else Icons.Rounded.EditNote,
+                                    contentDescription = null,
+                                    tint = if (secIdx == null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            },
+                            content = {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = if (secIdx == null) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                        }
+                        )
                     }
                 }
             }
         }
+    }
+
+    if (showEditLoginSheet) {
+        val pendingReq = pendingEditAfterLogin
+        AuthLoginSheet(
+            authRepository = repository.auth,
+            contextHint = when {
+                pendingReq == null -> "登录 THBWiki 账号后即可编辑词条内容"
+                pendingReq.isFullPage -> "登录后将自动进入「${pendingReq.displayTitle}」整页编辑器"
+                else -> "登录后将自动进入「${pendingReq.sectionTitle ?: "小节 #${pendingReq.section}"}」编辑器"
+            },
+            onLoginSuccess = { user ->
+                val target = pendingEditAfterLogin
+                pendingEditAfterLogin = null
+                Toast.makeText(context, "已登录为 ${user.username}", Toast.LENGTH_SHORT).show()
+                if (target != null) {
+                    onOpenEditor?.invoke(target)
+                }
+            },
+            onDismiss = {
+                showEditLoginSheet = false
+                pendingEditAfterLogin = null
+            }
+        )
     }
 
     if (showFontSheet) {
@@ -3176,319 +4531,702 @@ fun ArticleScreen(
         }
     }
     }
+    }
 }
 
+/**
+ * In-pane Material 3 Expressive comments bottom sheet.
+ *
+ * Rendered inside [ArticleScreen]'s own layer (rather than a separate top-level Dialog window) so
+ * pushing [UserProfileScreen] onto the navigation stack layers cleanly above the open sheet without
+ * closing it, preserving the exact sort tab and scroll position on return.
+ */
 @Composable
-private fun ArticleTitleHeader(
-    data: LoadedArticle,
-    isFavorite: Boolean,
-    onParentClick: (String) -> Unit,
-    onToggleFavorite: () -> Unit,
-    onShareClick: () -> Unit,
-    onSemanticClick: (() -> Unit)? = null,
-    onDownloadFile: (String, String) -> Unit,
-    onImageClick: (GalleryImage) -> Unit
+private fun ArticleCommentsBottomSheet(
+    visible: Boolean,
+    pageId: Int,
+    popularComments: List<FlowThreadComment>,
+    latestComments: List<FlowThreadComment>,
+    isLoadingComments: Boolean,
+    commentTabIndex: Int,
+    onCommentTabIndexChange: (Int) -> Unit,
+    popularListState: LazyListState,
+    latestListState: LazyListState,
+    expandedThreadIds: Set<String>,
+    onToggleThreadExpand: (String) -> Unit,
+    authState: AuthSessionState,
+    commentDraft: String,
+    onCommentDraftChange: (String) -> Unit,
+    replyTarget: FlowThreadComment?,
+    onCancelReply: () -> Unit,
+    isSubmittingComment: Boolean,
+    commentSubmitError: String?,
+    onDismissCommentError: () -> Unit,
+    onSubmitComment: () -> Unit,
+    onReplyComment: (FlowThreadComment) -> Unit,
+    onRequestCommentLogin: () -> Unit,
+    onRefreshComments: () -> Unit,
+    onUserClick: (username: String, userId: Int) -> Unit,
+    openedProfileFromComments: Boolean,
+    onResumeFromProfile: () -> Unit,
+    commentInputFocusRequester: FocusRequester,
+    onDismiss: () -> Unit
 ) {
-    val summary = data.summary
-    val parentPage = remember(summary.title) {
-        if (summary.title.contains("/")) summary.title.substringBeforeLast("/") else null
-    }
-    val isFilePage = data.namespace.id == 6 ||
-        summary.title.startsWith("文件:") ||
-        summary.title.startsWith("File:", ignoreCase = true)
-    val fileDownloadUrl = if (isFilePage) {
-        summary.originalImageUrl ?: summary.thumbnailUrl
-    } else null
-    val isAudio = isAudioFilePath(summary.title) || isAudioFilePath(fileDownloadUrl)
-    val showArtwork = !summary.thumbnailUrl.isNullOrBlank() && !isAudio && !isAudioFilePath(summary.thumbnailUrl)
-    val cleanFileName = summary.title.removePrefix("文件:").removePrefix("File:").trim()
-    val isShortTagDesc = summary.description.isNotBlank() &&
-        summary.description.length <= 14 &&
-        !summary.description.any { it in "。！？，.!?,;；|" }
+    val reduceMotion = LocalThbReduceMotion.current
+    val motionScheme = MaterialTheme.motionScheme
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 120.dp.toPx() }
 
-    val primary = MaterialTheme.colorScheme.primary
-    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
-    val tertiaryContainer = MaterialTheme.colorScheme.tertiaryContainer
-    val bg = MaterialTheme.colorScheme.background
+    val sheetOffsetY = remember { Animatable(0f) }
+    var unoccludedWidthPx by remember { mutableFloatStateOf(0f) }
+    var sawRecedeUnderProfile by remember { mutableStateOf(false) }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            sheetOffsetY.snapTo(0f)
+        }
+    }
+
+    // Intercept system back only when the comments sheet is active on the foreground ArticleScreen
+    BackHandler(enabled = visible && !openedProfileFromComments) {
+        if (!isSubmittingComment) onDismiss()
+    }
+
+    val showingPopular = when {
+        popularComments.isEmpty() -> false
+        latestComments.isEmpty() -> true
+        else -> commentTabIndex == 0
+    }
+    val activeListState = if (showingPopular) popularListState else latestListState
+
+    val settleOrDismiss: (Float) -> Unit = { velocityY ->
+        scope.launch {
+            val shouldDismiss = !isSubmittingComment &&
+                (sheetOffsetY.value > dismissThresholdPx || velocityY > 900f)
+            if (shouldDismiss) {
+                onDismiss()
+            } else {
+                if (reduceMotion) {
+                    sheetOffsetY.snapTo(0f)
+                } else {
+                    sheetOffsetY.animateTo(
+                        targetValue = 0f,
+                        animationSpec = motionScheme.fastSpatialSpec()
+                    )
+                }
+            }
+        }
+    }
+
+    val sheetNestedScroll = remember(activeListState, isSubmittingComment) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val dy = available.y
+                if (dy < 0f && sheetOffsetY.value > 0f) {
+                    val consumed = dy.coerceAtLeast(-sheetOffsetY.value)
+                    scope.launch { sheetOffsetY.snapTo((sheetOffsetY.value + consumed).coerceAtLeast(0f)) }
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                val dy = available.y
+                val atTop = activeListState.firstVisibleItemIndex == 0 &&
+                    activeListState.firstVisibleItemScrollOffset == 0
+                if (source == NestedScrollSource.UserInput && dy > 0f && atTop) {
+                    scope.launch { sheetOffsetY.snapTo((sheetOffsetY.value + dy).coerceAtLeast(0f)) }
+                    return Offset(0f, dy)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                if (sheetOffsetY.value > 0f) {
+                    settleOrDismiss(available.y)
+                    return available
+                }
+                return Velocity.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                if (sheetOffsetY.value > 0f) {
+                    settleOrDismiss(available.y)
+                }
+                return Velocity.Zero
+            }
+        }
+    }
+
+    val headerDragState = rememberDraggableState { delta ->
+        scope.launch {
+            sheetOffsetY.snapTo((sheetOffsetY.value + delta).coerceAtLeast(0f))
+        }
+    }
 
     Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .background(
-                Brush.verticalGradient(
-                    0.0f to primaryContainer.copy(alpha = 0.62f),
-                    0.55f to tertiaryContainer.copy(alpha = 0.24f),
-                    1.0f to bg
-                )
-            )
-    ) {
-        // Subtle atmospheric backdrop art behind the exhibition card
-        if (showArtwork) {
-            AsyncImage(
-                model = summary.thumbnailUrl,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .matchParentSize()
-                    .alpha(0.11f)
-            )
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Transparent,
-                            0.68f to bg.copy(alpha = 0.72f),
-                            1.0f to bg
-                        )
-                    )
-            )
-        } else {
-            Canvas(modifier = Modifier.matchParentSize()) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(primary.copy(alpha = 0.16f), Color.Transparent),
-                        center = Offset(size.width * 0.85f, size.height * 0.22f),
-                        radius = size.width * 0.58f
-                    ),
-                    radius = size.width * 0.58f,
-                    center = Offset(size.width * 0.85f, size.height * 0.22f)
-                )
-            }
-        }
-
-        // Ceremonial Floating Exhibition Card (Google Arts & Culture style)
-        Surface(
-            shape = RoundedCornerShape(30.dp),
-            color = bg.copy(alpha = 0.96f),
-            shadowElevation = 3.dp,
-            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 18.dp, end = 18.dp, top = 56.dp, bottom = 10.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(18.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // Framed artwork window when raster thumbnail exists
-                if (showArtwork && !summary.thumbnailUrl.isNullOrBlank()) {
-                    val full = summary.originalImageUrl ?: summary.thumbnailUrl
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(196.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .clickable {
-                                onImageClick(
-                                    GalleryImage(
-                                        thumbnailUrl = summary.thumbnailUrl,
-                                        fullUrl = full,
-                                        caption = summary.displayTitle
-                                    )
-                                )
-                            }
-                    ) {
-                        AsyncImage(
-                            model = summary.thumbnailUrl,
-                            contentDescription = summary.displayTitle,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                val w = coords.boundsInWindow().width
+                if (!openedProfileFromComments && w > 0f) {
+                    unoccludedWidthPx = w
+                    sawRecedeUnderProfile = false
+                } else if (openedProfileFromComments && unoccludedWidthPx > 0f) {
+                    if (w < unoccludedWidthPx * 0.985f) {
+                        sawRecedeUnderProfile = true
+                    } else if (sawRecedeUnderProfile && w >= unoccludedWidthPx * 0.995f) {
+                        sawRecedeUnderProfile = false
+                        onResumeFromProfile()
                     }
                 }
-
-                // High-weight Google Sans + Noto Sans SC title
-                Text(
-                    text = summary.displayTitle,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 34.sp
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center
-                )
-
-                // Parent breadcrumb / namespace / short tag badge / redirect subtitle
-                if (parentPage != null || !summary.redirectedFrom.isNullOrBlank() || data.namespace.id != 0 || isShortTagDesc) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (data.namespace.id != 0) {
-                            NamespacePill(data.namespace.id)
-                        }
-                        if (isShortTagDesc) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.secondaryContainer
-                            ) {
-                                Text(
-                                    text = summary.description,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                )
-                            }
-                        }
-                        if (parentPage != null) {
-                            Surface(
-                                onClick = { onParentClick(parentPage) },
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 6.dp, end = 11.dp, top = 4.dp, bottom = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                                        contentDescription = null,
-                                        tint = primary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = parentPage,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = primary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+            }
+    ) {
+        // Scrim overlay
+        AnimatedVisibility(
+            visible = visible,
+            enter = if (reduceMotion) fadeIn(snap()) else fadeIn(motionScheme.fastEffectsSpec()),
+            exit = if (reduceMotion) fadeOut(snap()) else fadeOut(motionScheme.fastEffectsSpec()),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(BottomSheetDefaults.ScrimColor)
+                    .pointerInput(openedProfileFromComments) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent(PointerEventPass.Initial)
+                                if (openedProfileFromComments) {
+                                    sawRecedeUnderProfile = false
+                                    onResumeFromProfile()
                                 }
                             }
                         }
                     }
-                    if (!summary.redirectedFrom.isNullOrBlank()) {
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { if (!isSubmittingComment) onDismiss() }
+                    )
+            )
+        }
+
+        // Bottom Sheet Panel
+        AnimatedVisibility(
+            visible = visible,
+            enter = if (reduceMotion) {
+                fadeIn(snap())
+            } else {
+                slideInVertically(
+                    animationSpec = motionScheme.defaultSpatialSpec<IntOffset>(),
+                    initialOffsetY = { it }
+                ) + fadeIn(motionScheme.fastEffectsSpec())
+            },
+            exit = if (reduceMotion) {
+                fadeOut(snap())
+            } else {
+                slideOutVertically(
+                    animationSpec = motionScheme.fastSpatialSpec<IntOffset>(),
+                    targetOffsetY = { it }
+                ) + fadeOut(motionScheme.fastEffectsSpec())
+            },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                val maxSheetHeight = (maxHeight * 0.88f).coerceAtLeast(320.dp)
+                Surface(
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    color = BottomSheetDefaults.ContainerColor,
+                    tonalElevation = 1.dp,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = maxSheetHeight)
+                        .graphicsLayer {
+                            translationY = sheetOffsetY.value
+                        }
+                        .pointerInput(openedProfileFromComments) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    awaitPointerEvent(PointerEventPass.Initial)
+                                    if (openedProfileFromComments) {
+                                        sawRecedeUnderProfile = false
+                                        onResumeFromProfile()
+                                    }
+                                }
+                            }
+                        }
+                        .nestedScroll(sheetNestedScroll)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .imePadding()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 20.dp)
+                    ) {
+                        // Draggable sheet handle + header bar
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .draggable(
+                                    state = headerDragState,
+                                    orientation = Orientation.Vertical,
+                                    onDragStopped = { velocity -> settleOrDismiss(velocity) }
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            BottomSheetDefaults.DragHandle()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "访客评论",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (pageId > 0) {
+                                    IconButton(
+                                        onClick = onRefreshComments,
+                                        enabled = !isLoadingComments && !isSubmittingComment,
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "刷新评论列表",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                                if (popularComments.isNotEmpty() && latestComments.isNotEmpty()) {
+                                    val tabs = listOf("热门", "最新")
+                                    SingleChoiceSegmentedButtonRow {
+                                        tabs.forEachIndexed { idx, label ->
+                                            SegmentedButton(
+                                                selected = commentTabIndex == idx,
+                                                onClick = { onCommentTabIndexChange(idx) },
+                                                shape = SegmentedButtonDefaults.itemShape(idx, tabs.size),
+                                                label = {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { if (!isSubmittingComment) onDismiss() },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "收起评论区",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+
+                        val shownThreads = remember(popularComments, latestComments, showingPopular) {
+                            if (showingPopular) {
+                                buildCommentThreads(popularComments, extraRepliesPool = latestComments)
+                            } else {
+                                buildCommentThreads(latestComments)
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                        ) {
+                            when {
+                                isLoadingComments -> {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 36.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        LoadingIndicator(color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                                shownThreads.isEmpty() -> {
+                                    Text(
+                                        text = "暂无评论，来发表第一条讨论吧",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(vertical = 24.dp)
+                                    )
+                                }
+                                else -> {
+                                    LazyColumn(
+                                        state = activeListState,
+                                        contentPadding = PaddingValues(bottom = 12.dp)
+                                    ) {
+                                        itemsIndexed(
+                                            items = shownThreads,
+                                            key = { idx, t -> "${t.comment.id}_$idx" }
+                                        ) { idx, thread ->
+                                            if (idx > 0) {
+                                                HorizontalDivider(
+                                                    thickness = 0.6.dp,
+                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                                )
+                                            }
+                                            val isExpanded = thread.comment.id in expandedThreadIds
+                                            CommentThreadItem(
+                                                thread = thread,
+                                                isExpanded = isExpanded,
+                                                onToggleExpand = { onToggleThreadExpand(thread.comment.id) },
+                                                onUserClick = onUserClick,
+                                                onReplyClick = onReplyComment
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalDivider(
+                            thickness = 0.6.dp,
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+
+                        FlowThreadCommentComposerBar(
+                            pageId = pageId,
+                            authState = authState,
+                            draftText = commentDraft,
+                            onDraftChange = onCommentDraftChange,
+                            replyTarget = replyTarget,
+                            onCancelReply = onCancelReply,
+                            isSubmitting = isSubmittingComment,
+                            submitError = commentSubmitError,
+                            onDismissError = onDismissCommentError,
+                            onSubmit = onSubmitComment,
+                            onRequestLogin = onRequestCommentLogin,
+                            inputFocusRequester = commentInputFocusRequester,
+                            modifier = Modifier.padding(bottom = 14.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Clean, jargon-free MD3E article attribute browser & similar-article filter bottom sheet.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ArticlePropertiesBottomSheet(
+    articleTitle: String,
+    repository: WikiRepository,
+    onDismiss: () -> Unit,
+    onPivotSearch: (SmwPivotRequest) -> Unit
+) {
+    val reduceMotion = LocalThbReduceMotion.current
+    val motionScheme = MaterialTheme.motionScheme
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var isLoading by remember(articleTitle) { mutableStateOf(true) }
+    var properties by remember(articleTitle) { mutableStateOf<List<SubjectSemanticProperty>>(emptyList()) }
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var selectedPairs by remember { mutableStateOf<Set<Pair<String, String>>>(emptySet()) }
+
+    LaunchedEffect(articleTitle) {
+        isLoading = true
+        properties = repository.fetchSubjectSemanticProperties(articleTitle)
+        isLoading = false
+    }
+
+    val isEmptyState = !isLoading && properties.isEmpty()
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "词条属性",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (!isEmptyState) {
                         Text(
-                            text = "重定向自 ${summary.redirectedFrom}",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = if (multiSelectMode) {
+                                "勾选多个属性组合查找同类词条"
+                            } else {
+                                "点按属性查找同类词条"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (properties.isNotEmpty()) {
+                    FilterChip(
+                        selected = multiSelectMode,
+                        onClick = {
+                            multiSelectMode = !multiSelectMode
+                            if (!multiSelectMode) selectedPairs = emptySet()
+                        },
+                        label = {
+                            Text(
+                                text = "多选",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+            when {
+                isLoading -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            LoadingIndicator(color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = "正在加载词条属性…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
+                properties.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 36.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "暂无可筛选属性",
+                            style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                // Minimalist Bookmark + Share (+ Download for File pages!) pill buttons
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        onClick = onToggleFavorite,
-                        shape = CircleShape,
-                        color = if (isFavorite) MaterialTheme.colorScheme.primaryContainer else bg,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isFavorite) primary.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outlineVariant
-                        ),
+                else -> {
+                    Column(
                         modifier = Modifier
-                            .width(60.dp)
-                            .height(42.dp)
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isFavorite) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                                contentDescription = "收藏",
-                                tint = if (isFavorite) primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                    Surface(
-                        onClick = onShareClick,
-                        shape = CircleShape,
-                        color = bg,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .width(60.dp)
-                            .height(42.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Share,
-                                contentDescription = "分享",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                    if (onSemanticClick != null) {
-                        Surface(
-                            onClick = onSemanticClick,
-                            shape = CircleShape,
-                            color = bg,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier
-                                .width(60.dp)
-                                .height(42.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = "语义属性与同类反查",
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-                    }
-                    if (!fileDownloadUrl.isNullOrBlank()) {
-                        Surface(
-                            onClick = { onDownloadFile(fileDownloadUrl, cleanFileName) },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.height(42.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = "下载文件",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                        properties.forEach { entry ->
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Text(
-                                    text = "下载文件",
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onPrimary
+                                    text = entry.property,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    entry.values.forEach { value ->
+                                        val pair = entry.property to value
+                                        val isSelected = pair in selectedPairs
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                            },
+                                            border = if (isSelected) {
+                                                BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                                            } else null,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable {
+                                                    if (multiSelectMode) {
+                                                        selectedPairs = if (isSelected) {
+                                                            selectedPairs - pair
+                                                        } else {
+                                                            selectedPairs + pair
+                                                        }
+                                                    } else {
+                                                        onDismiss()
+                                                        onPivotSearch(
+                                                            SmwPivotRequest(
+                                                                sourceTitle = articleTitle,
+                                                                conditions = listOf(
+                                                                    SmwFilterCondition(
+                                                                        property = entry.property,
+                                                                        operator = SmwOperator.EQUALS,
+                                                                        value = value,
+                                                                        values = listOf(value)
+                                                                    )
+                                                                )
+                                                            )
+                                                        )
+                                                    }
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 7.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
+                                                if (multiSelectMode && isSelected) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                                Text(
+                                                    text = value,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = if (isSelected) {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onSurface
+                                                    },
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                if (!multiSelectMode) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.NorthEast,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
+            }
 
-                // Inline native audio player for audio File: pages (e.g. 文件:hr13 06.mp3)
-                if (isAudio && !fileDownloadUrl.isNullOrBlank()) {
-                    InlineAudioPlayerBar(
-                        track = WikiBlock.AudioTrack(
-                            title = cleanFileName,
-                            subtitle = summary.description,
-                            fileName = cleanFileName,
-                            audioUrl = fileDownloadUrl
+            AnimatedVisibility(
+                visible = multiSelectMode && selectedPairs.isNotEmpty(),
+                enter = if (reduceMotion) {
+                    fadeIn(snap())
+                } else {
+                    fadeIn(motionScheme.fastEffectsSpec()) +
+                        expandVertically(animationSpec = motionScheme.fastSpatialSpec<IntSize>())
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(snap())
+                } else {
+                    fadeOut(motionScheme.fastEffectsSpec()) +
+                        shrinkVertically(animationSpec = motionScheme.fastSpatialSpec<IntSize>())
+                }
+            ) {
+                Column(modifier = Modifier.padding(top = 6.dp, bottom = 16.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    Spacer(Modifier.height(10.dp))
+                    Button(
+                        onClick = {
+                            val grouped = selectedPairs.groupBy({ it.first }, { it.second })
+                            val conditions = grouped.map { (prop, vals) ->
+                                SmwFilterCondition(
+                                    property = prop,
+                                    operator = SmwOperator.EQUALS,
+                                    value = vals.first(),
+                                    values = vals
+                                )
+                            }
+                            onDismiss()
+                            onPivotSearch(
+                                SmwPivotRequest(
+                                    sourceTitle = articleTitle,
+                                    conditions = conditions
+                                )
+                            )
+                        },
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
                         )
-                    )
+                        Spacer(Modifier.width(6.dp))
+                        Text("查找同类词条（${selectedPairs.size} 项属性）")
+                    }
                 }
+            }
 
-                // Full sentence Lead Description (skip when already shown as a short tag badge)
-                if (summary.description.isNotBlank() && !isShortTagDesc) {
-                    Text(
-                        text = summary.description,
-                        style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 23.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+            if (!multiSelectMode || selectedPairs.isEmpty()) {
+                Spacer(Modifier.height(14.dp))
             }
         }
     }
+}
+
+private fun isSandboxArticleTitle(title: String): Boolean {
+    val normalized = title.trim().replace('_', ' ')
+    return normalized.equals("沙盒", ignoreCase = true) ||
+        normalized.equals("THBWiki:沙盒", ignoreCase = true) ||
+        normalized.endsWith("/沙盒", ignoreCase = true) ||
+        normalized.endsWith(":沙盒", ignoreCase = true)
 }
 
 private fun isAudioFilePath(text: String?): Boolean {
@@ -3655,6 +5393,7 @@ private fun CategoryMembersSection(
 private fun ArticleFactInfoList(
     properties: List<cc.thbwiki.reader.data.model.SmwProperty>,
     onExternalLinkClick: (String) -> Unit,
+    onWikiLinkClick: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     // Filter out internal/raw SMW noise (e.g., #6## file refs, 0 duration, search keys)
@@ -3701,70 +5440,93 @@ private fun ArticleFactInfoList(
     @Composable
     fun FactInfoRow(prop: cc.thbwiki.reader.data.model.SmwProperty) {
         val icon = semanticSmwIconForKey(prop.key)
-        val joined = prop.values.joinToString(" · ")
-        val extractedUrl = remember(joined) {
-            Regex("https?://\\S+").find(joined)?.value
+        val linkExtract = remember(prop.values) {
+            ExternalLinkExtractor.extractFromValues(prop.values)
         }
-        val displayText = remember(joined, extractedUrl) {
-            if (extractedUrl != null) {
-                val labelPart = joined.replace(extractedUrl, "").trim().trim('·', '-', ' ')
-                if (labelPart.isNotBlank()) "$labelPart ↗" else extractedUrl.removePrefix("https://").removePrefix("http://")
-            } else {
-                joined
-            }
-        }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(
-                    if (extractedUrl != null) {
-                        Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { onExternalLinkClick(extractedUrl) }
-                            .padding(vertical = 2.dp)
-                    } else {
-                        Modifier
-                    }
-                ),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            val useTertiaryIcon = prop.key.contains("日期") ||
-                prop.key.contains("时间") ||
-                prop.key.contains("时长") ||
-                prop.key.contains("数") ||
-                prop.key.contains("曲") ||
-                prop.key.contains("链接") ||
-                prop.key.contains("官网") ||
-                extractedUrl != null
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (useTertiaryIcon) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(20.dp)
-            )
+        val joined = remember(prop.values) { prop.values.joinToString(" · ") }
+        val useTertiaryIcon = prop.key.contains("日期") ||
+            prop.key.contains("时间") ||
+            prop.key.contains("时长") ||
+            prop.key.contains("数") ||
+            prop.key.contains("曲") ||
+            prop.key.contains("链接") ||
+            prop.key.contains("官网") ||
+            linkExtract.hasLinks
+
+        if (linkExtract.hasLinks) {
             Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = prop.key,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = MaterialTheme.colorScheme.secondary
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (useTertiaryIcon) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(20.dp)
                 )
-                Text(
-                    text = displayText,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = if (extractedUrl != null) FontWeight.SemiBold else FontWeight.Normal
-                    ),
-                    color = if (extractedUrl != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = prop.key,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    if (linkExtract.remainingText.isNotBlank()) {
+                        Text(
+                            text = linkExtract.remainingText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    ExpressiveExternalLinkChipGroup(
+                        links = linkExtract.links,
+                        onExternalLinkClick = onExternalLinkClick,
+                        onWikiLinkClick = onWikiLinkClick
+                    )
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = if (useTertiaryIcon) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
                 )
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = prop.key,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Bold
+                        ),
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Text(
+                        text = joined,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -3887,7 +5649,9 @@ private fun semanticSmwIconForKey(key: String): androidx.compose.ui.graphics.vec
 private fun CommentThreadItem(
     thread: CommentThreadNode,
     isExpanded: Boolean,
-    onToggleExpand: () -> Unit
+    onToggleExpand: () -> Unit,
+    onUserClick: (username: String, userId: Int) -> Unit,
+    onReplyClick: (FlowThreadComment) -> Unit
 ) {
     val allReplies = remember(thread) { thread.flattenReplies() }
     val previewLimit = 3
@@ -3906,14 +5670,18 @@ private fun CommentThreadItem(
         CommentNodeRow(
             node = thread,
             isRoot = true,
-            replyCount = thread.totalReplyCount
+            replyCount = thread.totalReplyCount,
+            onUserClick = onUserClick,
+            onReplyClick = onReplyClick
         )
 
         visibleReplies.forEach { reply ->
             CommentNodeRow(
                 node = reply,
                 isRoot = false,
-                replyCount = 0
+                replyCount = 0,
+                onUserClick = onUserClick,
+                onReplyClick = onReplyClick
             )
         }
 
@@ -3951,7 +5719,9 @@ private fun CommentThreadItem(
 private fun CommentNodeRow(
     node: CommentThreadNode,
     isRoot: Boolean,
-    replyCount: Int
+    replyCount: Int,
+    onUserClick: (username: String, userId: Int) -> Unit,
+    onReplyClick: (FlowThreadComment) -> Unit
 ) {
     val comment = node.comment
     val dateStr = remember(comment.timestamp) {
@@ -3961,6 +5731,25 @@ private fun CommentNodeRow(
         }
     }
 
+    val accountKind = remember(comment.username, comment.userId) {
+        WikiUserIdentity.classifyInitial(comment.username, comment.userId)
+    }
+    val isGuestOrIp = comment.userId <= 0 ||
+        accountKind == WikiUserAccountKind.IP_ADDRESS ||
+        accountKind == WikiUserAccountKind.ANONYMOUS_GUEST
+    val guestBadgeLabel = when {
+        accountKind == WikiUserAccountKind.IP_ADDRESS -> "IP"
+        isGuestOrIp -> "访客"
+        else -> null
+    }
+    val profileA11yLabel = when {
+        accountKind == WikiUserAccountKind.IP_ADDRESS -> "查看 IP 访客 ${comment.username} 的贡献与主页"
+        isGuestOrIp -> "查看匿名访客 ${comment.username} 的主页说明"
+        else -> "查看用户 ${comment.username} 的个人主页"
+    }
+
+    val avatarInteraction = remember(comment.id) { MutableInteractionSource() }
+    val nameInteraction = remember(comment.id) { MutableInteractionSource() }
     val visualDepth = node.depth.coerceAtMost(3)
     val startIndent = when (visualDepth) {
         0 -> 0.dp
@@ -3969,13 +5758,16 @@ private fun CommentNodeRow(
         else -> 62.dp
     }
     val guideColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-    val avatarSize = if (isRoot) 34.dp else 24.dp
+    val avatarSize = if (isRoot) 36.dp else 26.dp
+    val avatarShape = if (isGuestOrIp) RoundedCornerShape(10.dp) else CircleShape
     val avatarBg = when {
+        isGuestOrIp -> MaterialTheme.colorScheme.surfaceContainerHigh
         isRoot -> MaterialTheme.colorScheme.primaryContainer
         visualDepth == 1 -> MaterialTheme.colorScheme.secondaryContainer
         else -> MaterialTheme.colorScheme.tertiaryContainer
     }
     val avatarFg = when {
+        isGuestOrIp -> MaterialTheme.colorScheme.onSurfaceVariant
         isRoot -> MaterialTheme.colorScheme.onPrimaryContainer
         visualDepth == 1 -> MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.onTertiaryContainer
@@ -4015,9 +5807,35 @@ private fun CommentNodeRow(
         ) {
             Box(
                 modifier = Modifier
+                    .expressivePressMotion(avatarInteraction, pressedScale = 0.91f)
                     .size(avatarSize)
-                    .clip(CircleShape)
-                    .background(avatarBg),
+                    .clip(avatarShape)
+                    .background(avatarBg)
+                    .then(
+                        if (!isGuestOrIp) {
+                            Modifier.border(
+                                width = 0.75.dp,
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
+                                shape = avatarShape
+                            )
+                        } else {
+                            Modifier.border(
+                                width = 0.75.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant,
+                                shape = avatarShape
+                            )
+                        }
+                    )
+                    .clickable(
+                        interactionSource = avatarInteraction,
+                        indication = ripple(bounded = true),
+                        role = Role.Button,
+                        onClickLabel = profileA11yLabel,
+                        onClick = { onUserClick(comment.username, comment.userId) }
+                    )
+                    .semantics {
+                        contentDescription = profileA11yLabel
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -4026,14 +5844,16 @@ private fun CommentNodeRow(
                     color = avatarFg,
                     fontWeight = FontWeight.Bold
                 )
-                AsyncImage(
-                    model = comment.avatarUrl,
-                    contentDescription = comment.username,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
+                if (!isGuestOrIp) {
+                    AsyncImage(
+                        model = comment.avatarUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
-            Spacer(Modifier.width(if (isRoot) 12.dp else 8.dp))
+            Spacer(Modifier.width(if (isRoot) 10.dp else 8.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -4041,28 +5861,85 @@ private fun CommentNodeRow(
                 ) {
                     Row(
                         modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = comment.username,
-                            style = if (isRoot) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (node.depth >= 2 && !node.replyToUsername.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .expressivePressMotion(nameInteraction, pressedScale = 0.965f)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(
+                                    interactionSource = nameInteraction,
+                                    indication = ripple(bounded = true),
+                                    role = Role.Button,
+                                    onClickLabel = profileA11yLabel,
+                                    onClick = { onUserClick(comment.username, comment.userId) }
+                                )
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = profileA11yLabel
+                                }
+                                .padding(horizontal = 4.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
                             Text(
-                                text = " ▸ ",
+                                text = comment.username,
+                                style = if (isRoot) MaterialTheme.typography.labelLarge else MaterialTheme.typography.labelMedium,
+                                color = if (isGuestOrIp) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (isGuestOrIp) FontWeight.Medium else FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (guestBadgeLabel != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                                ) {
+                                    Text(
+                                        text = guestBadgeLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (node.depth >= 2 && !node.replyToUsername.isNullOrBlank()) {
+                            val replyTargetName = node.replyToUsername
+                            val replyTargetInteraction = remember(comment.id, replyTargetName) { MutableInteractionSource() }
+                            val replyTargetA11y = "查看用户 $replyTargetName 的个人主页"
+                            Text(
+                                text = "▸",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "@${node.replyToUsername}",
+                                text = "@$replyTargetName",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .expressivePressMotion(replyTargetInteraction, pressedScale = 0.965f)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(
+                                        interactionSource = replyTargetInteraction,
+                                        indication = ripple(bounded = true),
+                                        role = Role.Button,
+                                        onClickLabel = replyTargetA11y,
+                                        onClick = { onUserClick(replyTargetName, 0) }
+                                    )
+                                    .semantics {
+                                        contentDescription = replyTargetA11y
+                                    }
+                                    .padding(horizontal = 3.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -4089,26 +5966,58 @@ private fun CommentNodeRow(
                     color = MaterialTheme.colorScheme.onSurface,
                     lineHeight = 20.sp
                 )
-                if (dateStr.isNotBlank() || (isRoot && replyCount > 0)) {
-                    Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (dateStr.isNotBlank()) {
+                        Text(
+                            text = dateStr,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (isRoot && replyCount > 0) {
+                        Text(
+                            text = "$replyCount 条回复",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    val replyActionInteraction = remember(comment.id) { MutableInteractionSource() }
+                    val replyA11y = "回复 ${comment.username} 的评论"
                     Row(
+                        modifier = Modifier
+                            .expressivePressMotion(replyActionInteraction, pressedScale = 0.94f)
+                            .clip(CircleShape)
+                            .clickable(
+                                interactionSource = replyActionInteraction,
+                                indication = ripple(bounded = true),
+                                role = Role.Button,
+                                onClickLabel = replyA11y,
+                                onClick = { onReplyClick(comment) }
+                            )
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = replyA11y
+                            }
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        if (dateStr.isNotBlank()) {
-                            Text(
-                                text = dateStr,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (isRoot && replyCount > 0) {
-                            Text(
-                                text = "$replyCount 条回复",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Reply,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = "回复",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             }
@@ -4124,6 +6033,7 @@ private fun CommentNodeRow(
 @Composable
 private fun ArticleSupportingPane(
     title: String,
+    pageId: Int,
     tocSections: List<WikiSection>,
     navboxes: List<NavboxGroup>,
     breadcrumbs: List<BreadcrumbUiItem>,
@@ -4133,10 +6043,24 @@ private fun ArticleSupportingPane(
     isLoadingComments: Boolean,
     commentTabIndex: Int,
     onCommentTabIndexChange: (Int) -> Unit,
+    authState: AuthSessionState,
+    commentDraft: String,
+    onCommentDraftChange: (String) -> Unit,
+    replyTarget: FlowThreadComment?,
+    onCancelReply: () -> Unit,
+    isSubmittingComment: Boolean,
+    commentSubmitError: String?,
+    onDismissCommentError: () -> Unit,
+    onSubmitComment: () -> Unit,
+    onReplyComment: (FlowThreadComment) -> Unit,
+    onRequestCommentLogin: () -> Unit,
+    onRefreshComments: () -> Unit,
+    commentInputFocusRequester: FocusRequester,
     activeTab: Int,
     onActiveTabChange: (Int) -> Unit,
     onSectionClick: (index: String, anchor: String, title: String) -> Unit,
     onOpenArticle: (String) -> Unit,
+    onOpenUserProfile: (username: String, userId: Int) -> Unit,
     onClosePane: () -> Unit
 ) {
     val totalComments = latestComments.size.coerceAtLeast(popularComments.size)
@@ -4347,99 +6271,161 @@ private fun ArticleSupportingPane(
                     }
 
                     else -> {
-                        if (popularComments.isNotEmpty() && latestComments.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .imePadding()
+                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.End
                             ) {
-                                val subTabs = listOf("热门", "最新")
-                                SingleChoiceSegmentedButtonRow {
-                                    subTabs.forEachIndexed { idx, label ->
-                                        SegmentedButton(
-                                            selected = commentTabIndex == idx,
-                                            onClick = { onCommentTabIndexChange(idx) },
-                                            shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size),
-                                            label = {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
-                                            }
+                                if (pageId > 0) {
+                                    IconButton(
+                                        onClick = onRefreshComments,
+                                        enabled = !isLoadingComments && !isSubmittingComment,
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "刷新评论列表",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
                                         )
                                     }
+                                    Spacer(Modifier.width(4.dp))
                                 }
-                            }
-                        }
-
-                        val showingPopular = when {
-                            popularComments.isEmpty() -> false
-                            latestComments.isEmpty() -> true
-                            else -> commentTabIndex == 0
-                        }
-                        val shownThreads = remember(popularComments, latestComments, showingPopular) {
-                            if (showingPopular) {
-                                buildCommentThreads(popularComments, extraRepliesPool = latestComments)
-                            } else {
-                                buildCommentThreads(latestComments)
-                            }
-                        }
-                        var expandedThreadIds by remember(title, showingPopular) {
-                            mutableStateOf(emptySet<String>())
-                        }
-
-                        when {
-                            isLoadingComments -> {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 36.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    LoadingIndicator(color = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                            shownThreads.isEmpty() -> {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 32.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "暂无访客评论",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            else -> {
-                                LazyColumn(contentPadding = PaddingValues(bottom = 24.dp)) {
-                                    itemsIndexed(shownThreads, key = { idx, t -> "${t.comment.id}_$idx" }) { idx, thread ->
-                                        if (idx > 0) {
-                                            HorizontalDivider(
-                                                thickness = 0.6.dp,
-                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                if (popularComments.isNotEmpty() && latestComments.isNotEmpty()) {
+                                    val subTabs = listOf("热门", "最新")
+                                    SingleChoiceSegmentedButtonRow {
+                                        subTabs.forEachIndexed { idx, label ->
+                                            SegmentedButton(
+                                                selected = commentTabIndex == idx,
+                                                onClick = { onCommentTabIndexChange(idx) },
+                                                shape = SegmentedButtonDefaults.itemShape(idx, subTabs.size),
+                                                label = {
+                                                    Text(
+                                                        text = label,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
                                             )
                                         }
-                                        val isExpanded = thread.comment.id in expandedThreadIds
-                                        CommentThreadItem(
-                                            thread = thread,
-                                            isExpanded = isExpanded,
-                                            onToggleExpand = {
-                                                expandedThreadIds = if (isExpanded) {
-                                                    expandedThreadIds - thread.comment.id
-                                                } else {
-                                                    expandedThreadIds + thread.comment.id
-                                                }
-                                            }
-                                        )
                                     }
                                 }
                             }
+
+                            val showingPopular = when {
+                                popularComments.isEmpty() -> false
+                                latestComments.isEmpty() -> true
+                                else -> commentTabIndex == 0
+                            }
+                            val shownThreads = remember(popularComments, latestComments, showingPopular) {
+                                if (showingPopular) {
+                                    buildCommentThreads(popularComments, extraRepliesPool = latestComments)
+                                } else {
+                                    buildCommentThreads(latestComments)
+                                }
+                            }
+                            val supportingCommentsListState = rememberSaveable(
+                                title,
+                                "supporting_comments",
+                                showingPopular,
+                                saver = LazyListState.Saver
+                            ) {
+                                LazyListState()
+                            }
+                            var expandedThreadIds by rememberSaveable(title, showingPopular) {
+                                mutableStateOf(emptyList<String>())
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                            ) {
+                                when {
+                                    isLoadingComments -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 36.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            LoadingIndicator(color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                    shownThreads.isEmpty() -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 32.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "暂无访客评论，来发表第一条讨论吧",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    else -> {
+                                        LazyColumn(
+                                            state = supportingCommentsListState,
+                                            contentPadding = PaddingValues(bottom = 12.dp)
+                                        ) {
+                                            itemsIndexed(shownThreads, key = { idx, t -> "${t.comment.id}_$idx" }) { idx, thread ->
+                                                if (idx > 0) {
+                                                    HorizontalDivider(
+                                                        thickness = 0.6.dp,
+                                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                                                    )
+                                                }
+                                                val isExpanded = thread.comment.id in expandedThreadIds
+                                                CommentThreadItem(
+                                                    thread = thread,
+                                                    isExpanded = isExpanded,
+                                                    onToggleExpand = {
+                                                        expandedThreadIds = if (isExpanded) {
+                                                            expandedThreadIds - thread.comment.id
+                                                        } else {
+                                                            expandedThreadIds + thread.comment.id
+                                                        }
+                                                    },
+                                                    onUserClick = onOpenUserProfile,
+                                                    onReplyClick = onReplyComment
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalDivider(
+                                thickness = 0.6.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+
+                            FlowThreadCommentComposerBar(
+                                pageId = pageId,
+                                authState = authState,
+                                draftText = commentDraft,
+                                onDraftChange = onCommentDraftChange,
+                                replyTarget = replyTarget,
+                                onCancelReply = onCancelReply,
+                                isSubmitting = isSubmittingComment,
+                                submitError = commentSubmitError,
+                                onDismissError = onDismissCommentError,
+                                onSubmit = onSubmitComment,
+                                onRequestLogin = onRequestCommentLogin,
+                                inputFocusRequester = commentInputFocusRequester
+                            )
                         }
                     }
                 }
@@ -4569,6 +6555,339 @@ private fun ArticleBreadcrumbTrail(
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
                 modifier = Modifier.size(if (compact) 15.dp else 16.dp)
             )
+        }
+    }
+}
+
+/**
+ * Restrained MD3E historical snapshot notice banner rendered above the body when `ArticleScreen`
+ * previews a specific `oldid` revision via `action=parse&oldid=<revid>`.
+ */
+@Composable
+private fun ArticleRevisionSnapshotBanner(
+    snapshot: ArticleRevisionSnapshot,
+    onReturnToLatest: () -> Unit,
+    onInspectDiff: () -> Unit,
+    onOpenHistory: () -> Unit,
+    onOpenUserProfile: (username: String, userId: Int) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDark = LocalThbDarkTheme.current
+    val cs = MaterialTheme.colorScheme
+    val fullTime = remember(snapshot.timestampIso) {
+        WikiRevisionFormatters.formatCstFullDateTime(snapshot.timestampIso)
+    }
+    val parsedComment = remember(snapshot.comment) {
+        UserProfileFormatters.parseEditComment(snapshot.comment)
+    }
+    val signedSizeDiff = remember(snapshot.sizeDiff) {
+        snapshot.sizeDiff?.let { d -> if (d > 0) "+$d 字节" else "$d 字节" }
+    }
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = cs.tertiaryContainer.copy(alpha = if (isDark) 0.36f else 0.56f),
+        border = BorderStroke(0.8.dp, cs.tertiary.copy(alpha = 0.30f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(MaterialShapes.Cookie6Sided.toShape())
+                        .background(cs.tertiary),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = cs.onTertiary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "历史快照 · 修订 #${snapshot.revId}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = cs.onTertiaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (signedSizeDiff != null) {
+                            Surface(
+                                shape = CircleShape,
+                                color = cs.surface.copy(alpha = if (isDark) 0.34f else 0.72f)
+                            ) {
+                                Text(
+                                    text = signedSizeDiff,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = cs.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (snapshot.user.isNotBlank()) {
+                            Surface(
+                                onClick = { onOpenUserProfile(snapshot.user, snapshot.userId) },
+                                shape = CircleShape,
+                                color = cs.surface.copy(alpha = if (isDark) 0.34f else 0.78f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Person,
+                                        contentDescription = null,
+                                        tint = cs.tertiary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        text = snapshot.user,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = cs.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        if (fullTime.isNotBlank()) {
+                            Text(
+                                text = fullTime,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onTertiaryContainer.copy(alpha = 0.82f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            val (commentSection, commentBody) = parsedComment
+            val summaryLine = buildString {
+                if (!commentSection.isNullOrBlank()) {
+                    append("/* $commentSection */")
+                    if (commentBody.isNotBlank()) append(" ")
+                }
+                append(commentBody)
+            }.trim()
+            if (summaryLine.isNotBlank()) {
+                Text(
+                    text = summaryLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onTertiaryContainer.copy(alpha = 0.88f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onReturnToLatest,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Restore,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "返回最新版本",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onInspectDiff,
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.CompareArrows,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "查看此版 Diff",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1
+                    )
+                }
+                FilledTonalIconButton(
+                    onClick = onOpenHistory,
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = "切换其他历史版本",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Calm MD3E empty state for non-existent (`missingtitle`) talk pages, offering a direct native
+ * path to initiate the first Flow topic or create a Wikitext talk page without jarring errors.
+ */
+@Composable
+private fun EmptyTalkPageCard(
+    talkTitle: String,
+    talkPair: WikiTalkPair?,
+    isFlowDefault: Boolean,
+    isLoggedIn: Boolean,
+    canCreateWikitext: Boolean,
+    onStartFlowTopic: () -> Unit,
+    onCreateWikitextTalk: () -> Unit,
+    onReturnToSubject: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val cs = MaterialTheme.colorScheme
+    val subjectLabel = talkPair?.subjectTitle?.ifBlank { talkTitle } ?: talkTitle
+
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = cs.surfaceContainerLow,
+        border = BorderStroke(0.7.dp, cs.outlineVariant.copy(alpha = 0.55f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(58.dp)
+                    .clip(MaterialShapes.SoftBurst.toShape())
+                    .background(cs.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Forum,
+                    contentDescription = null,
+                    tint = cs.onPrimaryContainer,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+
+            Text(
+                text = "还没有讨论话题",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                color = cs.onSurface,
+                textAlign = TextAlign.Center
+            )
+
+            Text(
+                text = if (isFlowDefault) {
+                    "「$subjectLabel」的讨论页尚未开启任何话题。你可以围绕词条内容、资料来源或排版细节发起第一条讨论。"
+                } else {
+                    "「$talkTitle」尚未创建。你可以创建传统维基语法讨论页，或返回正文继续阅读。"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = cs.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(Modifier.height(2.dp))
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                if (isFlowDefault) {
+                    Button(
+                        onClick = onStartFlowTopic,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 11.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AddComment,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = if (isLoggedIn) "发起第一个话题" else "登录并参与讨论",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                } else if (canCreateWikitext) {
+                    Button(
+                        onClick = onCreateWikitextTalk,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 11.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.EditNote,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = if (isLoggedIn) "创建讨论页" else "登录并创建讨论页",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+
+                if (talkPair != null) {
+                    FilledTonalButton(
+                        onClick = onReturnToSubject,
+                        shape = CircleShape,
+                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 9.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "返回${talkPair.subjectLabel}",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                    }
+                }
+            }
         }
     }
 }

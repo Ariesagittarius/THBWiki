@@ -1,7 +1,8 @@
 package cc.thbwiki.reader.ui.components.templates
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,20 +14,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -34,12 +42,14 @@ import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.AlbumTrackField
 import cc.thbwiki.reader.data.model.AlbumTrackItem
 import cc.thbwiki.reader.data.model.WikiBlock
+import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.ui.components.WikiRichText
+import cc.thbwiki.reader.ui.components.WikiSegmentedItemContainer
+import cc.thbwiki.reader.ui.components.expressivePressMotion
 
 /**
- * Material 3 Expressive native tracklist card for THBWiki `table.musicTable`
- * (`模板:专辑曲目列表`, `模板:官方CD曲目列表`, `模板:视频节目列表`), replacing cramped
- * horizontal-scroll tables on mobile with clean scannable track cards.
+ * Material 3 Expressive segmented native tracklist for THBWiki `table.musicTable`
+ * (`模板:专辑曲目列表`, `模板:官方CD曲目列表`, `模板:视频节目列表`).
  */
 @Composable
 fun AlbumTracklistCard(
@@ -53,66 +63,66 @@ fun AlbumTracklistCard(
     onFootnoteClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 4.dp),
-        shape = RoundedCornerShape(22.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.42f))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Album,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = tracklist.title.ifBlank { "曲目列表" },
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Album,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(18.dp)
-                )
                 Text(
-                    text = tracklist.title.ifBlank { "曲目列表" },
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
+                    text = "${tracklist.tracks.size} 曲",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                 )
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f)
-                ) {
-                    Text(
-                        text = "${tracklist.tracks.size} 曲",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                    )
-                }
             }
+        }
 
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
+        ) {
             tracklist.tracks.forEachIndexed { idx, track ->
-                if (idx > 0) {
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f),
-                        thickness = 0.5.dp
+                WikiSegmentedItemContainer(
+                    index = idx,
+                    count = tracklist.tracks.size,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ) {
+                    AlbumTrackRow(
+                        index = idx,
+                        track = track,
+                        fontScale = fontScale,
+                        revealedHeimuIds = revealedHeimuIds,
+                        onToggleHeimu = onToggleHeimu,
+                        onWikiLinkClick = onWikiLinkClick,
+                        onRedLinkClick = onRedLinkClick,
+                        onExternalLinkClick = onExternalLinkClick,
+                        onFootnoteClick = onFootnoteClick
                     )
                 }
-                AlbumTrackRow(
-                    index = idx,
-                    track = track,
-                    fontScale = fontScale,
-                    revealedHeimuIds = revealedHeimuIds,
-                    onToggleHeimu = onToggleHeimu,
-                    onWikiLinkClick = onWikiLinkClick,
-                    onRedLinkClick = onRedLinkClick,
-                    onExternalLinkClick = onExternalLinkClick,
-                    onFootnoteClick = onFootnoteClick
-                )
             }
         }
     }
@@ -144,11 +154,7 @@ private fun AlbumTrackRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .background(
-                if (index % 2 == 1) MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.4f)
-                else MaterialTheme.colorScheme.surfaceContainerLowest
-            )
-            .padding(horizontal = 13.dp, vertical = 11.dp),
+            .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Row(
@@ -159,7 +165,7 @@ private fun AlbumTrackRow(
             Box(
                 modifier = Modifier
                     .widthIn(min = 32.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(MaterialTheme.shapes.extraSmall)
                     .background(badgeBg)
                     .padding(horizontal = 7.dp, vertical = 4.dp),
                 contentAlignment = Alignment.Center
@@ -174,10 +180,18 @@ private fun AlbumTrackRow(
                 )
             }
 
+            val inlineTitleActions = remember(track.titleSpans, track.searchActions) {
+                (track.searchActions + track.titleSpans.filterIsInstance<WikiInlineSpan.SearchAction>())
+                    .distinctBy { it.url }
+            }
+            val cleanTitleSpans = remember(track.titleSpans) {
+                track.titleSpans.filterNot { it is WikiInlineSpan.SearchAction }
+            }
+
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                if (track.titleSpans.isNotEmpty()) {
+                if (cleanTitleSpans.isNotEmpty()) {
                     WikiRichText(
-                        spans = track.titleSpans,
+                        spans = cleanTitleSpans,
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -199,30 +213,43 @@ private fun AlbumTrackRow(
                 }
             }
 
-            if (track.duration.isNotBlank()) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f)
+            if (inlineTitleActions.isNotEmpty() || track.duration.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Schedule,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(11.dp)
+                    inlineTitleActions.forEach { action ->
+                        SimilarTrackTonalIconButton(
+                            action = action,
+                            onClick = { onExternalLinkClick(action.url) }
                         )
-                        Text(
-                            text = track.duration,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    }
+                    if (track.duration.isNotBlank()) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.8f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                                Text(
+                                    text = track.duration,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 11.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -237,14 +264,14 @@ private fun AlbumTrackRow(
             ) {
                 if (kindTag.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = badgeBg.copy(alpha = 0.6f)
+                        shape = CircleShape,
+                        color = badgeBg.copy(alpha = 0.65f)
                     ) {
                         Text(
                             text = kindTag,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                             color = badgeFg,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
                 }
@@ -277,6 +304,27 @@ private fun AlbumTrackFieldRow(
     onExternalLinkClick: (String) -> Unit,
     onFootnoteClick: (String) -> Unit
 ) {
+    val trailingActions = remember(field.searchActions, field.spans, field.ogTracks, field.sources) {
+        (field.searchActions +
+            field.spans.filterIsInstance<WikiInlineSpan.SearchAction>() +
+            field.ogTracks.flatten().filterIsInstance<WikiInlineSpan.SearchAction>() +
+            field.sources.flatten().filterIsInstance<WikiInlineSpan.SearchAction>())
+            .distinctBy { it.url }
+    }
+    val cleanFieldSpans = remember(field.spans) {
+        field.spans.filterNot { it is WikiInlineSpan.SearchAction }
+    }
+    val cleanOgTracks = remember(field.ogTracks) {
+        field.ogTracks.mapNotNull { og ->
+            og.filterNot { it is WikiInlineSpan.SearchAction }.takeIf { it.isNotEmpty() }
+        }
+    }
+    val cleanSources = remember(field.sources) {
+        field.sources.mapNotNull { src ->
+            src.filterNot { it is WikiInlineSpan.SearchAction }.takeIf { it.isNotEmpty() }
+        }
+    }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Top,
@@ -294,9 +342,9 @@ private fun AlbumTrackFieldRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (field.spans.isNotEmpty()) {
+            if (cleanFieldSpans.isNotEmpty()) {
                 WikiRichText(
-                    spans = field.spans,
+                    spans = cleanFieldSpans,
                     style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurface),
                     fontScale = fontScale * 0.94f,
                     revealedHeimuIds = revealedHeimuIds,
@@ -307,9 +355,9 @@ private fun AlbumTrackFieldRow(
                     onFootnoteClick = onFootnoteClick
                 )
             }
-            if (field.ogTracks.isNotEmpty()) {
+            if (cleanOgTracks.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    field.ogTracks.forEach { ogSpans ->
+                    cleanOgTracks.forEach { ogSpans ->
                         Row(
                             verticalAlignment = Alignment.Top,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -338,15 +386,15 @@ private fun AlbumTrackFieldRow(
                     }
                 }
             }
-            if (field.sources.isNotEmpty()) {
+            if (cleanSources.isNotEmpty()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    field.sources.forEach { srcSpans ->
+                    cleanSources.forEach { srcSpans ->
                         Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f)
                         ) {
                             Box(modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)) {
                                 WikiRichText(
@@ -368,5 +416,84 @@ private fun AlbumTrackFieldRow(
                 }
             }
         }
+        if (trailingActions.isNotEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                trailingActions.forEach { action ->
+                    TrackFieldSearchMicroButton(
+                        action = action,
+                        onClick = { onExternalLinkClick(action.url) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SimilarTrackTonalIconButton(
+    action: WikiInlineSpan.SearchAction,
+    onClick: () -> Unit
+) {
+    val label = action.label.ifBlank { "搜索相似同人曲" }
+    val interaction = remember(action.url) { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .size(26.dp)
+            .expressivePressMotion(interaction, pressedScale = 0.92f)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.76f))
+            .semantics {
+                role = Role.Button
+                contentDescription = label
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(bounded = true, radius = 13.dp),
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.TravelExplore,
+            contentDescription = label,
+            tint = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier.size(14.dp)
+        )
+    }
+}
+
+@Composable
+private fun TrackFieldSearchMicroButton(
+    action: WikiInlineSpan.SearchAction,
+    onClick: () -> Unit
+) {
+    val label = action.label.ifBlank { "流通检索" }
+    val interaction = remember(action.url) { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .expressivePressMotion(interaction, pressedScale = 0.92f)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f))
+            .semantics {
+                role = Role.Button
+                contentDescription = label
+            }
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(bounded = true, radius = 11.dp),
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Search,
+            contentDescription = label,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+            modifier = Modifier.size(13.dp)
+        )
     }
 }

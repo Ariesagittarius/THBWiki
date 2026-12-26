@@ -1,17 +1,18 @@
 ﻿package cc.thbwiki.reader.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -20,29 +21,31 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PlayCircle
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.LoadingIndicator
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
+import androidx.compose.material3.SplitButtonDefaults
+import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -53,7 +56,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +64,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.MusicRoomTrack
 import cc.thbwiki.reader.data.model.WikiBlock
+import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 
 /**
  * Museum-grade Google Arts & Culture + Material 3 Expressive renderer for THBWiki Music Room
@@ -141,111 +145,81 @@ fun MusicRoomSectionBlock(
                 }
 
                 if (hasAnyJaComment) {
-                    SingleChoiceSegmentedButtonRow {
-                        SegmentedButton(
-                            selected = showJapanese,
-                            onClick = { showJapanese = true },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                            icon = {},
-                            label = {
-                                Text(
-                                    text = "中日对照",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        )
-                        SegmentedButton(
-                            selected = !showJapanese,
-                            onClick = { showJapanese = false },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                            icon = {},
-                            label = {
-                                Text(
-                                    text = "仅中译",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        )
-                    }
+                    WikiConnectedModeGroup(
+                        options = listOf("中日对照", "仅中译"),
+                        selectedIndex = if (showJapanese) 0 else 1,
+                        onSelect = { showJapanese = (it == 0) },
+                        compact = true
+                    )
                 }
             }
 
             if (playlist.size > 1) {
+                val reduceMotion = LocalThbReduceMotion.current
+                val menuArrowRotation by animateFloatAsState(
+                    targetValue = if (strategyMenuExpanded) 180f else 0f,
+                    animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+                    label = "musicRoomSplitArrow"
+                )
+                val splitColors = if (isThisPlaylistPlaying) {
+                    ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
+                } else {
+                    ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    itemVerticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        onClick = {
-                            if (isThisPlaylistPlaying) {
-                                InlineAudioController.toggleCurrentPlayPause()
-                            } else {
-                                InlineAudioController.playAllFromStart(playlist)
-                            }
-                        },
-                        shape = CircleShape,
-                        color = if (isThisPlaylistPlaying) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer
-                        }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isThisPlaylistPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayCircle,
-                                contentDescription = null,
-                                tint = if (isThisPlaylistPlaying) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                },
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = if (isThisPlaylistPlaying) "暂停连播" else "连播全辑",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = if (isThisPlaylistPlaying) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                }
-                            )
-                        }
-                    }
-
                     Box {
-                        Surface(
-                            onClick = { strategyMenuExpanded = true },
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    imageVector = playbackModeIcon(playback.playbackMode),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = playback.playbackMode.label,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                        SplitButtonLayout(
+                            leadingButton = {
+                                SplitButtonDefaults.TonalLeadingButton(
+                                    onClick = {
+                                        if (isThisPlaylistPlaying) {
+                                            InlineAudioController.toggleCurrentPlayPause()
+                                        } else {
+                                            InlineAudioController.playAllFromStart(playlist)
+                                        }
+                                    },
+                                    colors = splitColors
+                                ) {
+                                    Icon(
+                                        imageVector = if (isThisPlaylistPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isThisPlaylistPlaying) "暂停连播" else "连播全辑",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            },
+                            trailingButton = {
+                                SplitButtonDefaults.TonalTrailingButton(
+                                    checked = strategyMenuExpanded,
+                                    onCheckedChange = { strategyMenuExpanded = it },
+                                    colors = splitColors
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "选择播放模式",
+                                        modifier = Modifier
+                                            .size(SplitButtonDefaults.TrailingIconSize)
+                                            .rotate(menuArrowRotation)
+                                    )
+                                }
                             }
-                        }
+                        )
 
                         DropdownMenu(
                             expanded = strategyMenuExpanded,
@@ -283,6 +257,29 @@ fun MusicRoomSectionBlock(
                                     }
                                 )
                             }
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = playbackModeIcon(playback.playbackMode),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = playback.playbackMode.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -328,13 +325,14 @@ private fun MusicRoomTrackCard(
     val durationMs = if (isActive) playback.durationMs else 0
     val errorText = if (isActive) playback.error else null
 
+    val reduceMotion = LocalThbReduceMotion.current
     val cardContainerColor by animateColorAsState(
         targetValue = if (isActive) {
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
         } else {
             MaterialTheme.colorScheme.surfaceContainerLowest
         },
-        animationSpec = tween(260),
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "musicRoomCardBg"
     )
     val cardBorderColor by animateColorAsState(
@@ -343,13 +341,15 @@ private fun MusicRoomTrackCard(
         } else {
             MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
         },
-        animationSpec = tween(260),
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "musicRoomCardBorder"
     )
 
+    val cookieShape = MaterialShapes.Cookie4Sided.toShape()
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.large,
         color = cardContainerColor,
         border = BorderStroke(if (isActive) 1.1.dp else 0.7.dp, cardBorderColor)
     ) {
@@ -366,7 +366,7 @@ private fun MusicRoomTrackCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(10.dp),
+                    shape = if (isPlaying) cookieShape else MaterialTheme.shapes.extraSmall,
                     color = if (isActive) {
                         MaterialTheme.colorScheme.primary
                     } else {
@@ -374,7 +374,10 @@ private fun MusicRoomTrackCard(
                     }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        modifier = Modifier.padding(
+                            horizontal = if (isPlaying) 10.dp else 8.dp,
+                            vertical = if (isPlaying) 5.dp else 3.dp
+                        ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
@@ -543,7 +546,7 @@ private fun MusicRoomTrackCard(
             if (!audioUrl.isNullOrBlank()) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(18.dp),
+                    shape = MaterialTheme.shapes.medium,
                     color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
                     Column(
@@ -555,7 +558,9 @@ private fun MusicRoomTrackCard(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FilledTonalIconButton(
+                            ExpressivePlayPauseButton(
+                                isPlaying = isPlaying,
+                                isBuffering = isBuffering,
                                 onClick = {
                                     InlineAudioController.togglePlay(
                                         url = audioUrl,
@@ -565,34 +570,9 @@ private fun MusicRoomTrackCard(
                                         queue = playlist
                                     )
                                 },
-                                shape = CircleShape,
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = if (isPlaying) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    },
-                                    contentColor = if (isPlaying) {
-                                        MaterialTheme.colorScheme.onPrimary
-                                    } else {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    }
-                                ),
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                if (isBuffering) {
-                                    LoadingIndicator(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                                        contentDescription = if (isPlaying) "暂停" else "播放",
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
+                                buttonSize = 40.dp,
+                                iconSize = 22.dp
+                            )
 
                             Spacer(Modifier.width(10.dp))
 
@@ -637,14 +617,17 @@ private fun MusicRoomTrackCard(
                             }
                         }
 
-                        if (isActive && durationMs > 0) {
-                            Slider(
-                                value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                                onValueChange = { InlineAudioController.seekTo(audioUrl, it.toInt()) },
-                                valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(26.dp)
+                        AnimatedVisibility(
+                            visible = isActive && durationMs > 0,
+                            enter = wikiExpandTransition(),
+                            exit = wikiCollapseTransition()
+                        ) {
+                            ExpressiveWavyAudioProgressBar(
+                                positionMs = positionMs,
+                                durationMs = durationMs,
+                                isPlaying = isPlaying,
+                                onSeek = { InlineAudioController.seekTo(audioUrl, it) },
+                                modifier = Modifier.padding(top = 6.dp)
                             )
                         }
                     }
@@ -698,47 +681,64 @@ private fun MusicRoomTrackCard(
             }
 
             // 4. ZUN Liner Notes (Bilingual Editorial Block)
-            val hasJa = showJapanese && track.commentJa.isNotBlank()
+            val hasJaRaw = track.commentJa.isNotBlank()
+            val hasJa = showJapanese && hasJaRaw
             val hasZh = track.commentZh.isNotBlank()
             if (hasJa || hasZh) {
+                val railColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)
                 Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(
+                            animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec()
+                        ),
+                    shape = MaterialTheme.shapes.small,
                     color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.65f)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(3.dp)
-                                .fillMaxHeight()
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.48f))
-                        )
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (hasJa) {
-                                Text(
-                                    text = track.commentJa,
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = (13 * fontScale).sp,
-                                        lineHeight = (20 * fontScale).sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            .drawBehind {
+                                val barX = 12.dp.toPx()
+                                val vPad = 10.dp.toPx()
+                                val barW = 3.dp.toPx()
+                                val barH = (size.height - vPad * 2f).coerceAtLeast(0f)
+                                if (barH > 0f) {
+                                    val radius = barW / 2f
+                                    drawRoundRect(
+                                        color = railColor,
+                                        topLeft = Offset(barX, vPad),
+                                        size = Size(barW, barH),
+                                        cornerRadius = CornerRadius(radius, radius)
+                                    )
+                                }
                             }
-                            if (hasJa && hasZh) {
-                                HorizontalDivider(
-                                    thickness = 0.5.dp,
-                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                                )
+                            .padding(start = 25.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                            if (hasJaRaw) {
+                                AnimatedVisibility(
+                                    visible = showJapanese,
+                                    enter = wikiExpandTransition(),
+                                    exit = wikiCollapseTransition()
+                                ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text(
+                                            text = track.commentJa,
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = (13 * fontScale).sp,
+                                                lineHeight = (20 * fontScale).sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (hasZh) {
+                                            HorizontalDivider(
+                                                thickness = 0.5.dp,
+                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                             if (hasZh) {
                                 Text(
@@ -750,7 +750,6 @@ private fun MusicRoomTrackCard(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                        }
                     }
                 }
             }

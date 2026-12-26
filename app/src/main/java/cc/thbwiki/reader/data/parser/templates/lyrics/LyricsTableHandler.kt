@@ -33,7 +33,13 @@ object LyricsTableHandler : TableTemplateHandler {
 
         for (tr in trs) {
             if (tr.hasClass("tt-lyrics-sep") || tr.selectFirst("> td.tt-sep") != null) {
-                if (lines.isNotEmpty() && !lines.last().isSeparator) {
+                val sepTextTd = tr.selectFirst("> td.tt-text")
+                val sepSpans = sepTextTd?.let {
+                    ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(it.childNodes()))
+                }.orEmpty()
+                if (sepSpans.isNotEmpty()) {
+                    lines += LyricsLine(originalSpans = sepSpans, isSectionHeader = true)
+                } else if (lines.isNotEmpty() && !lines.last().isSeparator) {
                     lines += LyricsLine(isSeparator = true)
                 }
                 continue
@@ -53,7 +59,9 @@ object LyricsTableHandler : TableTemplateHandler {
             val timeCode = timeTd?.text()?.trim().orEmpty()
             if (timeCode.isNotBlank()) hasTime = true
 
-            val origTd = tr.selectFirst("> td.tt-ja, > td.tt-en, > td.tt-main")
+            val origTd = tr.selectFirst(
+                "> td.tt-ja, > td.tt-en, > td.tt-main, > td.tt-ko, > td.tt-fr, > td.tt-de, > td.tt-la, > td.tt-ru, > td.tt-es, > td.tt-it"
+            )
             val tranTd = tr.selectFirst("> td.tt-zh, > td.tt-tran")
             val textTd = tr.selectFirst("> td.tt-text")
 

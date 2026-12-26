@@ -1,33 +1,43 @@
 package cc.thbwiki.reader.ui.components.templates
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material.icons.rounded.ViewCarousel
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TonalToggleButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -42,8 +52,12 @@ import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.VolumeInfoEntry
 import cc.thbwiki.reader.data.model.VolumePubRow
 import cc.thbwiki.reader.data.model.WikiBlock
+import cc.thbwiki.reader.ui.components.RatedImageGate
 import cc.thbwiki.reader.ui.components.TouhouSparkleIcon
 import cc.thbwiki.reader.ui.components.WikiRichText
+import cc.thbwiki.reader.ui.components.expressivePressMotion
+import cc.thbwiki.reader.ui.components.wikiDirectionalContentTransform
+import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import coil.compose.AsyncImage
 
 @Composable
@@ -80,9 +94,14 @@ fun VolumeInfoCatalogBlock(
     var selectedIdx by rememberSaveable(catalog.volumes.size) { mutableIntStateOf(0) }
     var showAllVolumes by rememberSaveable(catalog.volumes.size) { mutableStateOf(false) }
     val safeIdx = selectedIdx.coerceIn(0, catalog.volumes.lastIndex)
+    val reduceMotion = LocalThbReduceMotion.current
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(
+                animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec()
+            ),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
@@ -90,32 +109,34 @@ fun VolumeInfoCatalogBlock(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
             ) {
                 Text(
                     text = "共 ${catalog.volumes.size} 卷",
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                 )
             }
             Spacer(Modifier.weight(1f))
-            Surface(
-                shape = RoundedCornerShape(999.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .clickable { showAllVolumes = !showAllVolumes }
+            TonalToggleButton(
+                checked = showAllVolumes,
+                onCheckedChange = { showAllVolumes = it },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                modifier = Modifier.heightIn(min = 34.dp)
             ) {
+                Icon(
+                    imageVector = if (showAllVolumes) Icons.Rounded.ViewCarousel else Icons.Rounded.ViewAgenda,
+                    contentDescription = null,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(5.dp))
                 Text(
                     text = if (showAllVolumes) "单卷切换" else "展开全部",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                     maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    softWrap = false
                 )
             }
         }
@@ -127,37 +148,34 @@ fun VolumeInfoCatalogBlock(
             ) {
                 itemsIndexed(catalog.volumes) { idx, vol ->
                     val active = idx == safeIdx
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (active) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = if (active) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-                        else BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable { selectedIdx = idx }
-                    ) {
-                        Text(
-                            text = vol.shortTabLabel,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) MaterialTheme.colorScheme.onPrimaryContainer
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                        )
-                    }
+                    FilterChip(
+                        selected = active,
+                        onClick = { selectedIdx = idx },
+                        label = {
+                            Text(
+                                text = vol.shortTabLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    )
                 }
             }
 
+            val forwardTransform = wikiDirectionalContentTransform(forward = true)
+            val backwardTransform = wikiDirectionalContentTransform(forward = false)
+
             AnimatedContent(
-                targetState = catalog.volumes[safeIdx],
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                targetState = safeIdx,
+                transitionSpec = {
+                    if (targetState >= initialState) forwardTransform else backwardTransform
+                },
                 label = "volumeInfoSwitch"
-            ) { entry ->
+            ) { idx ->
                 VolumeInfoCard(
-                    entry = entry,
+                    entry = catalog.volumes[idx],
                     fontScale = fontScale,
                     revealedHeimuIds = revealedHeimuIds,
                     onToggleHeimu = onToggleHeimu,
@@ -206,9 +224,9 @@ private fun VolumeInfoCard(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(0.6.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             if (entry.coverImage != null || entry.specs.isNotEmpty()) {
@@ -219,23 +237,36 @@ private fun VolumeInfoCard(
                 ) {
                     if (entry.coverImage != null) {
                         val cover = entry.coverImage
-                        AsyncImage(
-                            model = cover.thumbnailUrl,
-                            contentDescription = entry.title,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .width(116.dp)
-                                .heightIn(min = 148.dp, max = 186.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .clickable { onImageClick(cover) }
-                        )
+                        val coverInteraction = remember(cover.thumbnailUrl) { MutableInteractionSource() }
+                        RatedImageGate(
+                            imageKey = cover.fullUrl.ifBlank { cover.thumbnailUrl },
+                            rating = cover.contentRating,
+                            shape = MaterialTheme.shapes.small,
+                            minHeight = 148.dp,
+                            compact = true
+                        ) {
+                            AsyncImage(
+                                model = cover.thumbnailUrl,
+                                contentDescription = entry.title,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .width(116.dp)
+                                    .heightIn(min = 148.dp, max = 186.dp)
+                                    .expressivePressMotion(coverInteraction)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                    .clickable(
+                                        interactionSource = coverInteraction,
+                                        indication = androidx.compose.material3.ripple()
+                                    ) { onImageClick(cover) }
+                            )
+                        }
                     }
                     if (entry.specs.isNotEmpty()) {
                         Surface(
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.85f)
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
                             Column(
                                 modifier = Modifier

@@ -6,6 +6,7 @@ import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.data.parser.templates.TableTemplateHandler
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
+import cc.thbwiki.reader.data.parser.templates.tt.TranslationTableHandler
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
@@ -14,123 +15,20 @@ import org.jsoup.nodes.TextNode
  * Decoupled parser for THBWiki's TranslationTable extension (`table.tt-table` and its
  * unexpanded section-parsed raw `ja`/`zh`/`char`/`xx` + `<dl><dd>` form, e.g. 东方求闻史纪/特典).
  *
- * Preserves poem/verse indentation (`mw-poem-indented` margin-inline-start em OR nested `<dl><dd>` depth),
- * clickable wiki links, `[1][2]` footnotes, and speaker dialogue rows (`tt-char` / `char`).
+ * Delegates compiled `table.tt-table` parsing to [TranslationTableHandler].
  */
 object TranslationTableTableHandler : TableTemplateHandler {
     override val id: String = "translation_table"
     override val priority: Int = 80
 
-    override fun matches(table: Element, trs: List<Element>): Boolean {
-        if (!table.hasClass("tt-table")) return false
-        if (table.hasClass("tt-type-musicroom")) return false
-        return trs.any { tr ->
-            tr.selectFirst("> td.tt-ja, > td.tt-zh, > th.tt-ja, > th.tt-zh, > td.tt-jah, > td.tt-zhh, > td.tt-char") != null
-        }
-    }
+    override fun matches(table: Element, trs: List<Element>): Boolean =
+        TranslationTableHandler.matches(table, trs)
 
     override fun parse(
         table: Element,
         trs: List<Element>,
         ctx: TemplateParseContext
-    ): WikiBlock? {
-        val rows = mutableListOf<TranslationRow>()
-        for (tr in trs) {
-            val charCell = tr.selectFirst("> td.tt-char, > th.tt-char")
-            val jaCell = tr.selectFirst("> td.tt-ja, > th.tt-ja, > td.tt-jah, > th.tt-jah")
-            val zhCell = tr.selectFirst("> td.tt-zh, > th.tt-zh, > td.tt-zhh, > th.tt-zhh")
-
-            if (charCell == null && jaCell == null && zhCell == null) continue
-
-            val speakerSpans = charCell?.let { cell ->
-                val target = cell.selectFirst(".poem") ?: cell
-                ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(target.childNodes()))
-            }.orEmpty()
-
-            val jaLines = jaCell?.let { extractIndentedLinesFromCell(it, ctx) }.orEmpty()
-            val zhLines = zhCell?.let { extractIndentedLinesFromCell(it, ctx) }.orEmpty()
-            val isHeading = jaCell?.hasClass("tt-jah") == true ||
-                zhCell?.hasClass("tt-zhh") == true ||
-                tr.hasClass("tt-header")
-
-            if (speakerSpans.isNotEmpty() || jaLines.isNotEmpty() || zhLines.isNotEmpty()) {
-                rows += TranslationRow(
-                    speakerSpans = speakerSpans,
-                    jaLines = jaLines,
-                    zhLines = zhLines,
-                    isHeading = isHeading
-                )
-            }
-        }
-        return if (rows.isNotEmpty()) WikiBlock.TranslationTable(rows) else null
-    }
-
-    private val indentEmRegex = Regex("""margin-(?:inline-start|left)\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*em""", RegexOption.IGNORE_CASE)
-
-    private fun extractIndentedLinesFromCell(cell: Element, ctx: TemplateParseContext): List<IndentedLine> {
-        val container = cell.selectFirst(".poem") ?: cell
-        val lines = mutableListOf<IndentedLine>()
-        val currentNodes = mutableListOf<Node>()
-        var currentIndent = 0f
-
-        fun flushLine() {
-            if (currentNodes.isEmpty()) {
-                currentIndent = 0f
-                return
-            }
-            val spans = ctx.trimLeadingTrailingBlankLines(ctx.parseInlineNodes(currentNodes))
-            if (spans.isNotEmpty()) {
-                lines += IndentedLine(spans = spans, indentEm = currentIndent)
-            }
-            currentNodes.clear()
-            currentIndent = 0f
-        }
-
-        fun visitNodes(nodes: List<Node>) {
-            for (node in nodes) {
-                when (node) {
-                    is TextNode -> {
-                        val raw = node.wholeText.replace("\r\n", "\n")
-                        if (!raw.contains("\n")) {
-                            if (raw.isNotEmpty()) currentNodes += TextNode(raw)
-                        } else {
-                            val parts = raw.split("\n")
-                            parts.forEachIndexed { idx, part ->
-                                if (part.isNotEmpty()) currentNodes += TextNode(part)
-                                if (idx < parts.lastIndex) flushLine()
-                            }
-                        }
-                    }
-                    is Element -> {
-                        val tag = node.tagName().lowercase()
-                        when {
-                            tag == "br" -> flushLine()
-                            tag == "p" || tag == "div" -> {
-                                flushLine()
-                                visitNodes(node.childNodes())
-                                flushLine()
-                            }
-                            node.hasClass("mw-poem-indented") -> {
-                                val em = indentEmRegex.find(node.attr("style"))
-                                    ?.groupValues?.getOrNull(1)?.toFloatOrNull() ?: 1f
-                                if (currentNodes.isEmpty()) {
-                                    currentIndent = em
-                                }
-                                currentNodes += node.childNodes()
-                            }
-                            else -> {
-                                currentNodes += node
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        visitNodes(container.childNodes())
-        flushLine()
-        return lines
-    }
+    ): WikiBlock? = TranslationTableHandler.parse(table, trs, ctx)
 }
 
 /**

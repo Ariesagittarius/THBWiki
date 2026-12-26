@@ -1,6 +1,9 @@
 package cc.thbwiki.reader.ui.screens
 
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,28 +22,39 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import cc.thbwiki.reader.ui.theme.rememberThbAdaptiveMetrics
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import cc.thbwiki.reader.data.auth.AuthSessionState
 import cc.thbwiki.reader.data.model.WikiPageSummary
 import cc.thbwiki.reader.data.repository.WikiRepository
+import cc.thbwiki.reader.ui.components.AuthLoginSheet
 import cc.thbwiki.reader.ui.components.TouhouSparkleIcon
 import cc.thbwiki.reader.ui.components.WikiPageCard
 import kotlinx.coroutines.launch
@@ -49,13 +63,18 @@ import kotlinx.coroutines.launch
 fun LibraryScreen(
     repository: WikiRepository,
     onOpenArticle: (String) -> Unit,
+    onOpenWatchlist: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val adaptive = rememberThbAdaptiveMetrics()
+    val authState by repository.auth.sessionState.collectAsState()
+    val isLoggedIn = authState is AuthSessionState.LoggedIn
     val favorites by repository.observeFavorites().collectAsState(initial = emptyList())
     val history by repository.observeHistory().collectAsState(initial = emptyList())
     var tab by rememberSaveable { mutableIntStateOf(0) }
+    var showWatchlistLoginSheet by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -109,6 +128,72 @@ fun LibraryScreen(
                 label = { Text("阅读历史 (${history.size})") },
                 leadingIcon = { Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(16.dp)) }
             )
+        }
+
+        // Native account Watchlist entry banner (prompts login when signed out)
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = adaptive.browseHorizontalPadding, vertical = 6.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .clickable {
+                    if (isLoggedIn) {
+                        onOpenWatchlist()
+                    } else {
+                        showWatchlistLoginSheet = true
+                    }
+                }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Visibility,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "监视列表",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = if (isLoggedIn) {
+                            "查看监视词条的近期变动与管理列表"
+                        } else {
+                            "登录 THBWiki 账号后同步监视列表"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
 
         val itemsList = if (tab == 0) {
@@ -188,5 +273,17 @@ fun LibraryScreen(
             }
         }
         }
+    }
+
+    if (showWatchlistLoginSheet) {
+        AuthLoginSheet(
+            authRepository = repository.auth,
+            contextHint = "登录后即可查看与管理你的 THBWiki 监视列表",
+            onDismiss = { showWatchlistLoginSheet = false },
+            onLoginSuccess = { user ->
+                Toast.makeText(context, "已登录为 ${user.username}", Toast.LENGTH_SHORT).show()
+                onOpenWatchlist()
+            }
+        )
     }
 }

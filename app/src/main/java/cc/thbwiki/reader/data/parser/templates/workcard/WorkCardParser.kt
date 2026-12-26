@@ -3,6 +3,7 @@ package cc.thbwiki.reader.data.parser.templates.workcard
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
+import cc.thbwiki.reader.data.settings.ThbContentRatingHtmlPreprocessor
 import org.jsoup.nodes.Element
 
 /**
@@ -53,11 +54,17 @@ object WorkCardParser {
         }
 
         if (titleText.isBlank() && coverUrl == null) return null
+        val coverRating = ThbContentRatingHtmlPreprocessor.extractContentRating(coverImg)
+            .takeIf { it.isRestricted }
+            ?: ThbContentRatingHtmlPreprocessor.extractContentRating(el)
+                .takeIf { it.isRestricted }
+            ?: ThbContentRatingHtmlPreprocessor.extractRatingFromText(propsRoot?.text())
         return WikiBlock.WorkCard(
             title = titleText.ifBlank { coverImg?.attr("alt").orEmpty() },
             targetPage = target,
             isRedLink = isRed,
             coverUrl = coverUrl,
+            coverContentRating = coverRating,
             propLines = propLines
         )
     }

@@ -4,6 +4,7 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -13,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,9 +47,12 @@ import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -180,19 +185,21 @@ fun DualOppositeMarquee(
     modifier: Modifier = Modifier
 ) {
     if (items.isEmpty()) return
-    val topRow = remember(items) {
+    val reduceMotion = cc.thbwiki.reader.ui.theme.LocalThbReduceMotion.current
+    val topRow = remember(items, reduceMotion) {
         val raw = items.filterIndexed { idx, _ -> idx % 2 == 0 }.ifEmpty { items }
-        raw + raw + raw
+        if (reduceMotion) raw else raw + raw + raw
     }
-    val bottomRow = remember(items) {
+    val bottomRow = remember(items, reduceMotion) {
         val raw = items.filterIndexed { idx, _ -> idx % 2 == 1 }.ifEmpty { items }
-        raw + raw + raw
+        if (reduceMotion) raw else raw + raw + raw
     }
 
     val topScroll = rememberScrollState()
     val bottomScroll = rememberScrollState()
 
-    LaunchedEffect(topRow) {
+    LaunchedEffect(topRow, reduceMotion) {
+        if (reduceMotion) return@LaunchedEffect
         var lastNanos = 0L
         var accum = 0f
         while (true) {
@@ -215,7 +222,8 @@ fun DualOppositeMarquee(
         }
     }
 
-    LaunchedEffect(bottomRow) {
+    LaunchedEffect(bottomRow, reduceMotion) {
+        if (reduceMotion) return@LaunchedEffect
         var initialized = false
         var lastNanos = 0L
         var accum = 0f
@@ -672,6 +680,7 @@ fun GensokyoParallaxDeckCard(
                 }
 
                 // Tappable smooth indicator dots
+                val reduceMotion = cc.thbwiki.reader.ui.theme.LocalThbReduceMotion.current
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.Center,
@@ -681,21 +690,24 @@ fun GensokyoParallaxDeckCard(
                         val selected = idx == pagerState.currentPage
                         val dotW by animateDpAsState(
                             targetValue = if (selected) 24.dp else 7.dp,
-                            animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                            animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
                             label = "deckDot"
                         )
                         Box(
                             modifier = Modifier
                                 .padding(horizontal = 3.dp)
                                 .height(7.dp)
-                                .width(dotW)
+                                .width(safeNonNegativeDp(dotW))
                                 .clip(CircleShape)
                                 .background(
                                     if (selected) secondary
                                     else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f)
                                 )
                                 .clickable {
-                                    scope.launch { pagerState.animateScrollToPage(idx) }
+                                    scope.launch {
+                                        if (reduceMotion) pagerState.scrollToPage(idx)
+                                        else pagerState.animateScrollToPage(idx)
+                                    }
                                 }
                         )
                     }
@@ -719,15 +731,23 @@ fun PetalShowcaseCard(
     onShare: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val petalShape = remember { ScallopPetalShape(lobes = 8, amplitude = 0.068f) }
+    val petalShape = MaterialShapes.Flower.toShape()
+    val cardInteraction = remember { MutableInteractionSource() }
+    val cardShape = RoundedCornerShape(32.dp)
 
     Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(32.dp),
+        shape = cardShape,
         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.52f),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp)
+            .expressivePressMotion(cardInteraction, pressedScale = 0.978f)
+            .clip(cardShape)
+            .clickable(
+                interactionSource = cardInteraction,
+                indication = ripple(),
+                onClick = onClick
+            )
     ) {
         Column(
             modifier = Modifier

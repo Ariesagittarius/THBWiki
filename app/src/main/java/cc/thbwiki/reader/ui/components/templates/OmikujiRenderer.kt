@@ -4,24 +4,26 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +37,7 @@ import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.ui.components.WikiRichText
+import cc.thbwiki.reader.ui.components.expressivePressMotion
 import coil.compose.AsyncImage
 
 private val OmikujiCrimsonLight = Color(0xFFD0104C)
@@ -88,13 +91,18 @@ fun OmikujiEditorialCard(
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     omikuji.image?.let { img ->
+                        val imgInteraction = remember(img.thumbnailUrl) { MutableInteractionSource() }
                         AsyncImage(
                             model = img.thumbnailUrl,
                             contentDescription = img.caption.ifBlank { omikuji.characterName },
                             contentScale = ContentScale.FillWidth,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { onImageClick(img) }
+                                .expressivePressMotion(imgInteraction, pressedScale = 0.985f)
+                                .clickable(
+                                    interactionSource = imgInteraction,
+                                    indication = androidx.compose.material3.ripple()
+                                ) { onImageClick(img) }
                         )
                     }
                     if (omikuji.artistSpans.isNotEmpty()) {
@@ -156,10 +164,29 @@ fun OmikujiEditorialCard(
                     ) {
                         // Header Row: 第 20 号 | 吉凶分界线
                         if (omikuji.numberText.isNotBlank() || omikuji.statusText.isNotBlank()) {
+                            val showSplitDivider = omikuji.numberText.isNotBlank() && omikuji.statusText.isNotBlank()
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(IntrinsicSize.Min)
+                                    .then(
+                                        if (showSplitDivider) {
+                                            Modifier.drawBehind {
+                                                val vPad = 6.dp.toPx()
+                                                val contentH = (size.height - vPad * 2f).coerceAtLeast(0f)
+                                                val lineH = contentH * 0.8f
+                                                val topY = vPad + (contentH - lineH) * 0.5f
+                                                val x = size.width * 0.42f
+                                                drawLine(
+                                                    color = crimson,
+                                                    start = Offset(x, topY),
+                                                    end = Offset(x, topY + lineH),
+                                                    strokeWidth = 1.8.dp.toPx()
+                                                )
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .padding(vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -180,14 +207,6 @@ fun OmikujiEditorialCard(
                                             textAlign = TextAlign.Center
                                         )
                                     }
-                                }
-                                if (omikuji.numberText.isNotBlank() && omikuji.statusText.isNotBlank()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(1.8.dp)
-                                            .fillMaxHeight(0.8f)
-                                            .background(crimson)
-                                    )
                                 }
                                 if (omikuji.statusText.isNotBlank()) {
                                     Box(

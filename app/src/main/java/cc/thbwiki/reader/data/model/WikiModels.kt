@@ -1,6 +1,7 @@
 package cc.thbwiki.reader.data.model
 
 import androidx.compose.runtime.Immutable
+import cc.thbwiki.reader.data.settings.ContentRatingLevel
 
 enum class WikiNamespace(val id: Int, val label: String) {
     MAIN(0, "词条"),
@@ -26,35 +27,217 @@ data class WikiPageSummary(
     val description: String = "",
     val thumbnailUrl: String? = null,
     val originalImageUrl: String? = null,
+    val thumbnailContentRating: ContentRatingLevel = ContentRatingLevel.NONE,
     val shortUrl: String? = null,
     val categories: List<String> = emptyList(),
+    val hiddenCategories: List<String> = emptyList(),
     val revId: Long = 0L,
     val redirectedFrom: String? = null,
     val redirectFragment: String? = null
 )
 
 /**
- * Unified representation of a THBWiki link target (`Page`, `Page#Anchor`, or `#Anchor`)
- * and canonical MediaWiki anchor normalization (supporting `%XX` URL encoding and `.XX`
- * MediaWiki dot-hex encoding).
+ * Unified representation of a THBWiki link target (`Page`, `Page#Anchor`, `Page?k=v#Anchor`,
+ * `?k=v`, or `#Anchor`) and canonical MediaWiki anchor/title normalization (supporting `%XX`
+ * URL encoding and `.XX` MediaWiki dot-hex encoding).
  */
 @Immutable
 data class WikiTargetRef(
     val pageTitle: String,
-    val fragment: String? = null
+    val fragment: String? = null,
+    val queryParams: Map<String, String> = emptyMap()
 ) {
-    val isSamePageAnchor: Boolean get() = pageTitle.isBlank() && !fragment.isNullOrBlank()
+    val isSamePageAnchor: Boolean
+        get() = pageTitle.isBlank() && queryParams.isEmpty() && !fragment.isNullOrBlank()
+
+    val isSamePageQuery: Boolean
+        get() = pageTitle.isBlank() && queryParams.isNotEmpty()
+
+    val hasQueryParams: Boolean
+        get() = queryParams.isNotEmpty()
+
+    val normalizedPageTitle: String
+        get() = normalizePageTitle(pageTitle)
+
+    fun isSamePageAs(otherTitle: String): Boolean =
+        isSamePageTitle(pageTitle, otherTitle)
+
+    /**
+     * Serializes this target back into the unified route string format while preserving
+     * backward compatibility for parameterless targets (`Page`, `Page#Anchor`, `#Anchor`).
+     */
+    fun toRouteTarget(): String {
+        val cleanTitle = pageTitle.trim()
+        val sb = StringBuilder()
+        if (cleanTitle.isNotEmpty()) {
+            sb.append(
+                if (queryParams.isNotEmpty() && cleanTitle.contains('?')) {
+                    cleanTitle.replace("?", "%3F")
+                } else {
+                    cleanTitle
+                }
+            )
+        }
+        if (queryParams.isNotEmpty()) {
+            sb.append('?')
+            sb.append(WikiQueryParams.encodeQueryString(queryParams))
+        }
+        val cleanFrag = fragment?.trim().orEmpty()
+        if (cleanFrag.isNotEmpty()) {
+            sb.append('#')
+            sb.append(cleanFrag)
+        }
+        return sb.toString()
+    }
 
     companion object {
         private val DOT_HEX_REGEX = Regex("""\.([0-9A-Fa-f]{2})""")
 
+        fun normalizePageTitle(raw: String): String =
+            raw.trim().replace('_', ' ').replace(Regex("\\s+"), " ")
+
+        fun isSamePageTitle(first: String, second: String): Boolean {
+            val a = normalizePageTitle(first)
+            val b = normalizePageTitle(second)
+            return a.isNotBlank() && a.equals(b, ignoreCase = true)
+        }
+
         fun parse(raw: String): WikiTargetRef {
             val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return WikiTargetRef(pageTitle = "")
+
             val hashIdx = trimmed.indexOf('#')
-            if (hashIdx < 0) return WikiTargetRef(pageTitle = trimmed, fragment = null)
-            val page = trimmed.substring(0, hashIdx).trim()
-            val frag = trimmed.substring(hashIdx + 1).trim().takeIf { it.isNotEmpty() }
-            return WikiTargetRef(pageTitle = page, fragment = frag)
+            val beforeHash = if (hashIdx < 0) trimmed else trimmed.substring(0, hashIdx).trim()
+            val frag = if (hashIdx < 0) null else trimmed.substring(hashIdx + 1).trim().takeIf { it.isNotEmpty() }
+
+            val qIdx = beforeHash.indexOf('?')
+            if (qIdx >= 0) {
+                val rawPagePart = beforeHash.substring(0, qIdx).trim()
+                val rawQuery = beforeHash.substring(qIdx + 1)
+                if (WikiQueryParams.isLikelyQueryString(rawQuery)) {
+                    val normalizedPathPart = rawPagePart.trimStart('/')
+                    if (normalizedPathPart.equals("index.php", ignoreCase = true) ||
+                        normalizedPathPart.endsWith("/index.php", ignoreCase = true)
+                    ) {
+                        val rawTitleParam = WikiQueryParams.extractRawQueryParam(rawQuery, "title").orEmpty()
+                        val decodedTitle = decodePathTitle(rawTitleParam)
+                        val customParams = WikiQueryParams.parseRawQuery(rawQuery, stripPageControlParams = true)
+                        return WikiTargetRef(
+                            pageTitle = decodedTitle,
+                            fragment = frag,
+                            queryParams = customParams
+                        )
+                    }
+                    val restoredPageTitle = rawPagePart
+                        .replace("%3F", "?", ignoreCase = true)
+                        .trim()
+                    val customParams = WikiQueryParams.parseRawQuery(rawQuery, stripPageControlParams = true)
+                    return WikiTargetRef(
+                        pageTitle = restoredPageTitle,
+                        fragment = frag,
+                        queryParams = customParams
+                    )
+                }
+            }
+
+            return WikiTargetRef(pageTitle = beforeHash, fragment = frag)
+        }
+
+        /**
+         * Parses a site-relative internal THBWiki path+query+fragment (as returned by
+         * `ThbWikiSiteConfig.extractInternalWikiHref`, e.g. `/展会同人志列表?e=C100#top` or
+         * `/index.php?title=沙盒/网页游戏&start=1&x=2`) into a structured [WikiTargetRef],
+         * preserving custom `#urlget` query parameters while stripping MediaWiki control params.
+         *
+         * Returns `null` for non-page paths (e.g. `/api.php`, blank titles).
+         */
+        fun parseInternalPath(
+            internalPath: String,
+            excludeSpecialAndFilePathStyle: Boolean = true
+        ): WikiTargetRef? {
+            val trimmed = internalPath.trim()
+            if (trimmed.isEmpty()) return null
+
+            val hashIdx = trimmed.indexOf('#')
+            val beforeHash = if (hashIdx < 0) trimmed else trimmed.substring(0, hashIdx)
+            val decodedFragment = if (hashIdx < 0) {
+                null
+            } else {
+                trimmed.substring(hashIdx + 1)
+                    .trim()
+                    .takeIf { it.isNotEmpty() }
+                    ?.let(::decodeFragment)
+                    ?.takeIf { it.isNotBlank() }
+            }
+
+            val qIdx = beforeHash.indexOf('?')
+            val rawPath = (if (qIdx < 0) beforeHash else beforeHash.substring(0, qIdx)).trim()
+            val rawQuery = if (qIdx < 0) null else beforeHash.substring(qIdx + 1)
+
+            if (rawPath.startsWith("/api.php", ignoreCase = true) ||
+                rawPath.equals("api.php", ignoreCase = true)
+            ) {
+                return null
+            }
+
+            val cleanPathNoSlash = rawPath.removePrefix("/").trim()
+            val isIndexPhpOrRoot = cleanPathNoSlash.isEmpty() ||
+                cleanPathNoSlash.equals("index.php", ignoreCase = true) ||
+                cleanPathNoSlash.endsWith("/index.php", ignoreCase = true)
+
+            val rawTitleParam = if (isIndexPhpOrRoot) {
+                WikiQueryParams.extractRawQueryParam(rawQuery, "title")
+            } else {
+                null
+            }
+
+            if (rawTitleParam != null) {
+                val decodedPage = normalizeOmakeAliases(decodePathTitle(rawTitleParam))
+                if (decodedPage.isBlank()) return null
+                val customParams = WikiQueryParams.parseRawQuery(rawQuery, stripPageControlParams = true)
+                return WikiTargetRef(
+                    pageTitle = decodedPage,
+                    fragment = decodedFragment,
+                    queryParams = customParams
+                )
+            }
+
+            if (isIndexPhpOrRoot) {
+                // Bare query on root without `title=` is not a valid page path
+                return null
+            }
+
+            if (excludeSpecialAndFilePathStyle && (
+                    cleanPathNoSlash.startsWith("特殊:") ||
+                        cleanPathNoSlash.startsWith("Special:") ||
+                        cleanPathNoSlash.startsWith("文件:") ||
+                        cleanPathNoSlash.startsWith("File:")
+                    )
+            ) {
+                return null
+            }
+
+            val decodedPage = normalizeOmakeAliases(decodePathTitle(cleanPathNoSlash))
+            if (decodedPage.isBlank()) return null
+            val customParams = WikiQueryParams.parseRawQuery(rawQuery, stripPageControlParams = true)
+            return WikiTargetRef(
+                pageTitle = decodedPage,
+                fragment = decodedFragment,
+                queryParams = customParams
+            )
+        }
+
+        private fun decodePathTitle(raw: String): String =
+            runCatching {
+                java.net.URLDecoder.decode(raw, "UTF-8").replace('_', ' ').trim()
+            }.getOrElse { raw.replace('_', ' ').trim() }
+
+        private fun normalizeOmakeAliases(decoded: String): String = when {
+            decoded.startsWith("omakezh:", ignoreCase = true) ->
+                "附带文档:${decoded.substringAfter(':').trimStart('/')}"
+            decoded.startsWith("omakeja:", ignoreCase = true) ->
+                "附带文档:${decoded.substringAfter(':').trimStart('/')}"
+            else -> decoded
         }
 
         fun decodeFragment(raw: String): String {
@@ -88,7 +271,8 @@ data class WikiSection(
     val title: String,
     val number: String,
     val anchor: String,
-    val htmlLevel: Int = level + 1
+    val htmlLevel: Int = level + 1,
+    val titleSpans: List<WikiInlineSpan> = emptyList()
 )
 
 @Immutable
@@ -125,7 +309,10 @@ data class NavboxGroup(
     val aboveSpans: List<WikiInlineSpan> = emptyList(),
     val belowSpans: List<WikiInlineSpan> = emptyList(),
     val sections: List<NavboxSection> = emptyList(),
-    val totalLinkCount: Int = links.size
+    val totalLinkCount: Int = links.size,
+    val initialExpanded: Boolean = false,
+    val imageUrl: String? = null,
+    val imageAlt: String = ""
 )
 
 @Immutable
@@ -256,7 +443,8 @@ data class SearchResultItem(
     val wordCount: Int,
     val timestamp: String,
     val description: String = "",
-    val thumbnailUrl: String? = null
+    val thumbnailUrl: String? = null,
+    val thumbnailContentRating: ContentRatingLevel = ContentRatingLevel.NONE
 )
 
 @Immutable
@@ -270,7 +458,7 @@ data class RecentChangeItem(
 )
 
 @Immutable
-sealed interface WikiInlineSpan {
+interface WikiInlineSpan {
     @Immutable
     data class Text(
         val text: String,
@@ -283,7 +471,11 @@ sealed interface WikiInlineSpan {
         val small: Boolean = false,
         val superscript: Boolean = false,
         val subscript: Boolean = false,
-        val colorHex: String? = null
+        val colorHex: String? = null,
+        val fontScale: Float = 1f,
+        val backgroundColorHex: String? = null,
+        val shadowColorHex: String? = null,
+        val shadowBlurDp: Float = 0f
     ) : WikiInlineSpan
 
     @Immutable
@@ -293,7 +485,14 @@ sealed interface WikiInlineSpan {
         val isExternal: Boolean = false,
         val externalUrl: String? = null,
         val isRedLink: Boolean = false,
-        val bold: Boolean = false
+        val bold: Boolean = false,
+        val italic: Boolean = false,
+        val underline: Boolean = false,
+        val strikethrough: Boolean = false,
+        val fontScale: Float = 1f,
+        val colorHex: String? = null,
+        val shadowColorHex: String? = null,
+        val shadowBlurDp: Float = 0f
     ) : WikiInlineSpan
 
     @Immutable
@@ -400,7 +599,19 @@ sealed interface WikiInlineSpan {
         val alt: String = "",
         val widthPx: Int? = null,
         val heightPx: Int? = null,
-        val linkTarget: String? = null
+        val linkTarget: String? = null,
+        val contentRating: ContentRatingLevel = ContentRatingLevel.NONE
+    ) : WikiInlineSpan
+
+    /**
+     * Dedicated inline semantic node for THBWiki `thcsearchlinks` / `.template-search-link`
+     * actions ("搜索相似同人曲" on album track titles, "流通检索" on credits/original tracks/prose).
+     */
+    @Immutable
+    data class SearchAction(
+        val url: String,
+        val label: String,
+        val isSimilarTrack: Boolean = false
     ) : WikiInlineSpan
 }
 
@@ -430,15 +641,76 @@ data class GalleryImage(
     val fullUrl: String,
     val caption: String = "",
     val widthPx: Int? = null,
-    val heightPx: Int? = null
+    val heightPx: Int? = null,
+    val contentRating: ContentRatingLevel = ContentRatingLevel.NONE
 )
+
+@Immutable
+enum class InfoboxGroupTone {
+    ACTIVE,
+    HISTORICAL,
+    NEUTRAL
+}
+
+@Immutable
+enum class InfoboxEndpointKind {
+    URL,
+    EMAIL
+}
+
+@Immutable
+data class InfoboxSubGroup(
+    val title: String,
+    val tone: InfoboxGroupTone = InfoboxGroupTone.NEUTRAL,
+    val items: List<List<WikiInlineSpan>>
+)
+
+@Immutable
+data class InfoboxEndpoint(
+    val label: String = "",
+    val target: String,
+    val kind: InfoboxEndpointKind = InfoboxEndpointKind.URL
+)
+
+@Immutable
+data class InfoboxNestedEntry(
+    val key: String,
+    val valueSpans: List<WikiInlineSpan> = emptyList(),
+    val endpoints: List<InfoboxEndpoint> = emptyList(),
+    val trailingSpans: List<WikiInlineSpan> = emptyList()
+)
+
+@Immutable
+sealed interface InfoboxCellContent {
+    @Immutable
+    data class Rich(
+        val spans: List<WikiInlineSpan>
+    ) : InfoboxCellContent
+
+    @Immutable
+    data class GroupedSections(
+        val groups: List<InfoboxSubGroup>
+    ) : InfoboxCellContent
+
+    @Immutable
+    data class EndpointChips(
+        val endpoints: List<InfoboxEndpoint>,
+        val trailingSpans: List<WikiInlineSpan> = emptyList()
+    ) : InfoboxCellContent
+
+    @Immutable
+    data class NestedKeyValues(
+        val entries: List<InfoboxNestedEntry>
+    ) : InfoboxCellContent
+}
 
 @Immutable
 data class InfoboxRow(
     val label: String,
     val valueSpans: List<WikiInlineSpan> = emptyList(),
     val isSectionHeader: Boolean = false,
-    val valueBlocks: List<WikiBlock> = emptyList()
+    val valueBlocks: List<WikiBlock> = emptyList(),
+    val content: InfoboxCellContent = InfoboxCellContent.Rich(valueSpans)
 )
 
 @Immutable
@@ -478,7 +750,8 @@ data class TableCell(
     val alignCenter: Boolean = false,
     val isRowSpanContinuation: Boolean = false,
     val isColSpanContinuation: Boolean = false,
-    val semanticTone: String? = null
+    val semanticTone: String? = null,
+    val endpointChips: InfoboxCellContent.EndpointChips? = null
 )
 
 @Immutable
@@ -493,7 +766,8 @@ data class AlbumTrackField(
     val label: String,
     val spans: List<WikiInlineSpan> = emptyList(),
     val ogTracks: List<List<WikiInlineSpan>> = emptyList(),
-    val sources: List<List<WikiInlineSpan>> = emptyList()
+    val sources: List<List<WikiInlineSpan>> = emptyList(),
+    val searchActions: List<WikiInlineSpan.SearchAction> = emptyList()
 )
 
 @Immutable
@@ -503,7 +777,30 @@ data class AlbumTrackItem(
     val titleSpans: List<WikiInlineSpan> = emptyList(),
     val titlePlain: String = "",
     val duration: String = "",
-    val fields: List<AlbumTrackField> = emptyList()
+    val fields: List<AlbumTrackField> = emptyList(),
+    val searchActions: List<WikiInlineSpan.SearchAction> = emptyList()
+)
+
+@Immutable
+data class LyricsTrackField(
+    val label: String,
+    val spans: List<WikiInlineSpan> = emptyList()
+)
+
+@Immutable
+data class LyricsTrackEntry(
+    val titlePlain: String = "",
+    val titleSpans: List<WikiInlineSpan> = emptyList(),
+    val titleTarget: String? = null,
+    val titleIsRedLink: Boolean = false,
+    val duration: String = "",
+    val coverUrl: String? = null,
+    val coverFullUrl: String? = null,
+    val coverTitle: String = "",
+    val albumSpans: List<WikiInlineSpan> = emptyList(),
+    val releaseDate: String = "",
+    val fields: List<LyricsTrackField> = emptyList(),
+    val extraLines: List<List<WikiInlineSpan>> = emptyList()
 )
 
 @Immutable
@@ -584,13 +881,15 @@ sealed interface WikiBlock {
         val level: Int,
         val text: String,
         val anchor: String = "",
-        val isHtmlHeading: Boolean = true
+        val isHtmlHeading: Boolean = true,
+        val titleSpans: List<WikiInlineSpan> = emptyList()
     ) : WikiBlock
 
     @Immutable
     data class Paragraph(
         val spans: List<WikiInlineSpan>,
-        val alignCenter: Boolean = false
+        val alignCenter: Boolean = false,
+        val alignEnd: Boolean = false
     ) : WikiBlock
 
     @Immutable
@@ -598,7 +897,8 @@ sealed interface WikiBlock {
         val title: String,
         val imageUrl: String?,
         val imageCaption: String = "",
-        val rows: List<InfoboxRow>
+        val rows: List<InfoboxRow>,
+        val imageContentRating: ContentRatingLevel = ContentRatingLevel.NONE
     ) : WikiBlock
 
     @Immutable
@@ -624,6 +924,20 @@ sealed interface WikiBlock {
     data class AlbumTracklist(
         val title: String = "",
         val tracks: List<AlbumTrackItem>
+    ) : WikiBlock
+
+    /**
+     * Native Material 3 Expressive track-info card for THBWiki `歌词:` namespace `曲目信息`
+     * collapsible tables (hero album cover, title, duration, release date, structured credit
+     * rows, and expandable `其他版本` alternate-version list).
+     */
+    @Immutable
+    data class LyricsTrackInfo(
+        val headerTitle: String = "曲目信息",
+        val initiallyCollapsed: Boolean = false,
+        val primaryTracks: List<LyricsTrackEntry>,
+        val otherVersionsLabel: String = "其他版本",
+        val otherVersions: List<LyricsTrackEntry> = emptyList()
     ) : WikiBlock
 
     @Immutable
@@ -753,6 +1067,7 @@ sealed interface WikiBlock {
         val targetPage: String?,
         val isRedLink: Boolean = false,
         val coverUrl: String? = null,
+        val coverContentRating: ContentRatingLevel = ContentRatingLevel.NONE,
         val propLines: List<List<WikiInlineSpan>> = emptyList()
     ) : WikiBlock
 
@@ -830,7 +1145,8 @@ sealed interface WikiBlock {
 
     @Immutable
     data class TranslationTable(
-        val rows: List<TranslationRow>
+        val rows: List<TranslationRow>,
+        val tableType: TranslationTableType = TranslationTableType.GENERAL
     ) : WikiBlock
 
     @Immutable
@@ -939,7 +1255,134 @@ sealed interface WikiBlock {
         val isPanoramic: Boolean,
         val aspectRatio: Float = 1f
     ) : WikiBlock
+
+    /**
+     * Native interactive graphical timeline (`模板:图形时间轴` / `模板:官方作品时间轴` /
+     * Wikipedia `Template:Graphical timeline`), normalizing `#Scale`, `#Timeline`,
+     * `#Annotations`, `#Legend`, and `#Caption` into coordinate-normalized AST nodes.
+     */
+    @Immutable
+    data class GraphicalTimeline(
+        val titlePlain: String = "",
+        val titleSpans: List<WikiInlineSpan> = emptyList(),
+        val titleBackgroundHex: String? = null,
+        val scaleHeightEm: Float = 100f,
+        val timelineWidthEm: Float = 12f,
+        val ticks: List<TimelineScaleTick> = emptyList(),
+        val bars: List<TimelineBar> = emptyList(),
+        val legendItems: List<TimelineLegendItem> = emptyList(),
+        val annotations: List<TimelineAnnotation> = emptyList(),
+        val captionSpans: List<WikiInlineSpan> = emptyList()
+    ) : WikiBlock
+
+    /**
+     * Native MediaWiki StructuredDiscussions (`Extension:Flow`) discussion block,
+     * supporting both single-topic pages (`Topic:<uuid>`) and multi-topic Flow boards.
+     */
+    @Immutable
+    data class FlowDiscussion(
+        val boardId: String = "",
+        val isSingleTopic: Boolean = true,
+        val boardHeaderBlocks: List<WikiBlock> = emptyList(),
+        val topics: List<FlowTopicItem> = emptyList(),
+        val nextOffset: String? = null,
+        val nextOffsetId: String? = null,
+        val sortBy: String = "updated"
+    ) : WikiBlock
+
+    /**
+     * Native interactive THBWiki event calendar (`{{日历}}` / `.app-calendar`),
+     * backed by `https://calendar.thwiki.cc/api/events`.
+     */
+    @Immutable
+    data object ThbCalendar : WikiBlock
+
+    /**
+     * Generic decoupled container for removable special-page plugins (e.g. `SandboxWebGamePlugin`).
+     */
+    @Immutable
+    data class PluginBlock(
+        val pluginId: String,
+        val searchSummary: String = "",
+        val payload: Any
+    ) : WikiBlock
 }
+
+enum class FlowModerationState {
+    OPEN,
+    LOCKED_RESOLVED,
+    HIDDEN,
+    DELETED
+}
+
+@Immutable
+data class FlowTopicItem(
+    val topicId: String,
+    val title: String,
+    val topicPageTarget: String? = null,
+    val historyUrl: String? = null,
+    val replyCount: Int = 0,
+    val updatedTimestamp: String = "",
+    val moderationState: FlowModerationState = FlowModerationState.OPEN,
+    val moderationNotice: String? = null,
+    val summaryBlocks: List<WikiBlock> = emptyList(),
+    val posts: List<FlowPostItem> = emptyList()
+)
+
+@Immutable
+data class FlowPostItem(
+    val postId: String,
+    val authorName: String,
+    val authorTargetPage: String? = null,
+    val authorAvatarUrl: String? = null,
+    val authorAchievementTitle: String? = null,
+    val authorAchievementDesc: String? = null,
+    val isAnonymous: Boolean = false,
+    val timestamp: String = "",
+    val permalinkUrl: String? = null,
+    val isModerated: Boolean = false,
+    val moderationNote: String? = null,
+    val bodyBlocks: List<WikiBlock> = emptyList(),
+    val replies: List<FlowPostItem> = emptyList()
+)
+
+@Immutable
+data class TimelineScaleTick(
+    val positionFraction: Float,
+    val label: String,
+    val isMajor: Boolean
+)
+
+@Immutable
+data class TimelineBar(
+    val id: String,
+    val topFraction: Float,
+    val heightFraction: Float,
+    val leftFraction: Float,
+    val widthFraction: Float,
+    val backgroundColorHex: String?,
+    val borderColorHex: String?,
+    val isDivider: Boolean,
+    val labelPlain: String,
+    val labelSpans: List<WikiInlineSpan>,
+    val legendIndex: Int = -1
+)
+
+@Immutable
+data class TimelineLegendItem(
+    val colorHex: String?,
+    val labelPlain: String,
+    val spans: List<WikiInlineSpan>,
+    val primaryTargetPage: String? = null
+)
+
+@Immutable
+data class TimelineAnnotation(
+    val topFraction: Float,
+    val colorHex: String?,
+    val spans: List<WikiInlineSpan>,
+    val plainText: String
+)
 
 @Immutable
 data class CategoryTreeNode(
@@ -1008,11 +1451,34 @@ data class IndentedLine(
 )
 
 @Immutable
+enum class TranslationTableType {
+    GENERAL,
+    DIALOGUE,
+    OMAKE,
+    LYRICS
+}
+
+@Immutable
+enum class TranslationRowKind {
+    STANDARD,
+    DIALOGUE,
+    REMARK,
+    NARRATOR,
+    HEADER_WHITE,
+    HEADING,
+    BGM,
+    STATUS,
+    CHARACTER_NAME
+}
+
+@Immutable
 data class TranslationRow(
     val speakerSpans: List<WikiInlineSpan> = emptyList(),
     val jaLines: List<IndentedLine> = emptyList(),
     val zhLines: List<IndentedLine> = emptyList(),
-    val isHeading: Boolean = false
+    val isHeading: Boolean = false,
+    val rowKind: TranslationRowKind = if (isHeading) TranslationRowKind.HEADING else TranslationRowKind.STANDARD,
+    val isEmphasis: Boolean = false
 )
 
 @Immutable
@@ -1028,7 +1494,8 @@ data class HomeDoujinItem(
     val title: String,
     val targetPage: String,
     val circle: String,
-    val coverUrl: String?
+    val coverUrl: String?,
+    val contentRating: ContentRatingLevel = ContentRatingLevel.NONE
 )
 
 @Immutable

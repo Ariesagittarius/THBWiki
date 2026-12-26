@@ -13,14 +13,28 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -38,25 +52,42 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.BuildConfig
 import cc.thbwiki.reader.audio.ThbAudioPlaybackService
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.network.ThbWikiSiteConfig
+import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -814,12 +845,216 @@ internal fun playbackModeIcon(mode: AudioPlaybackMode) = when (mode) {
     AudioPlaybackMode.SINGLE_STOP -> Icons.Rounded.StopCircle
 }
 
+private enum class PlayButtonVisualState { BUFFERING, PLAYING, PAUSED }
+
+/**
+ * Shared Material 3 Expressive Play/Pause button that morphs its corner radius smoothly from
+ * a circle (paused) to a soft squircle (playing) using [MaterialTheme.motionScheme]'s fast
+ * spatial spring, with cross-scaled Play/Pause/LoadingIndicator transitions.
+ */
+@Composable
+internal fun ExpressivePlayPauseButton(
+    isPlaying: Boolean,
+    isBuffering: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    buttonSize: Dp = 44.dp,
+    iconSize: Dp = 24.dp,
+    playLabel: String = "播放"
+) {
+    val reduceMotion = LocalThbReduceMotion.current
+    val haptic = LocalHapticFeedback.current
+    val targetCorner = if (isPlaying) (buttonSize * 0.30f) else (buttonSize / 2f)
+    val cornerRadius by animateDpAsState(
+        targetValue = targetCorner,
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "audioPlayBtnCorner"
+    )
+    val containerColor by animateColorAsState(
+        targetValue = if (isPlaying) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.primaryContainer
+        },
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "audioPlayBtnBg"
+    )
+    val contentColor by animateColorAsState(
+        targetValue = if (isPlaying) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onPrimaryContainer
+        },
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "audioPlayBtnFg"
+    )
+
+    val visualState = when {
+        isBuffering -> PlayButtonVisualState.BUFFERING
+        isPlaying -> PlayButtonVisualState.PLAYING
+        else -> PlayButtonVisualState.PAUSED
+    }
+    val spatial = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val effects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+
+    FilledTonalIconButton(
+        onClick = {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            onClick()
+        },
+        shape = RoundedCornerShape(safeNonNegativeDp(cornerRadius)),
+        colors = IconButtonDefaults.filledTonalIconButtonColors(
+            containerColor = containerColor,
+            contentColor = contentColor
+        ),
+        modifier = modifier.size(buttonSize)
+    ) {
+        AnimatedContent(
+            targetState = visualState,
+            transitionSpec = {
+                if (reduceMotion) {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                } else {
+                    (scaleIn(initialScale = 0.72f, animationSpec = spatial) + fadeIn(effects)) togetherWith
+                        (scaleOut(targetScale = 0.72f, animationSpec = spatial) + fadeOut(effects))
+                }
+            },
+            label = "audioPlayBtnIcon"
+        ) { state ->
+            when (state) {
+                PlayButtonVisualState.BUFFERING -> {
+                    LoadingIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size((iconSize - 2.dp).coerceAtLeast(16.dp))
+                    )
+                }
+                PlayButtonVisualState.PLAYING -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = "暂停",
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
+                PlayButtonVisualState.PAUSED -> {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = playLabel,
+                        modifier = Modifier.size(iconSize)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Interactive Material 3 Expressive wavy seekable audio progress bar built on official
+ * [LinearWavyProgressIndicator]. Gently undulates while playing and flattens smoothly into
+ * a serene straight line when paused or when reduce-motion is enabled.
+ */
+@Composable
+internal fun ExpressiveWavyAudioProgressBar(
+    positionMs: Int,
+    durationMs: Int,
+    isPlaying: Boolean,
+    onSeek: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    val reduceMotion = LocalThbReduceMotion.current
+    val density = LocalDensity.current
+    var trackWidthPx by remember { mutableIntStateOf(1) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+    val playbackFraction = if (durationMs > 0) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val displayFraction = if (isScrubbing) scrubFraction else playbackFraction
+
+    val strokeWidthPx = with(density) { (if (compact) 3.dp else 3.6.dp).toPx() }
+    val thumbHeight by animateDpAsState(
+        targetValue = if (isScrubbing) (if (compact) 16.dp else 18.dp) else (if (compact) 12.dp else 14.dp),
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "wavySeekThumbH"
+    )
+    val thumbWidth = if (compact) 4.dp else 4.5.dp
+    val thumbWidthPx = with(density) { thumbWidth.toPx() }
+    val barHeight = if (compact) 24.dp else 28.dp
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(barHeight)
+            .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
+            .pointerInput(durationMs, onSeek) {
+                detectTapGestures { offset ->
+                    if (durationMs > 0) {
+                        val frac = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                        onSeek((frac * durationMs).roundToInt())
+                    }
+                }
+            }
+            .pointerInput(durationMs, onSeek) {
+                detectHorizontalDragGestures(
+                    onDragStart = { offset ->
+                        isScrubbing = true
+                        scrubFraction = (offset.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    },
+                    onDragEnd = {
+                        if (durationMs > 0) {
+                            onSeek((scrubFraction * durationMs).roundToInt())
+                        }
+                        isScrubbing = false
+                    },
+                    onDragCancel = {
+                        isScrubbing = false
+                    },
+                    onHorizontalDrag = { change, _ ->
+                        change.consume()
+                        scrubFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    }
+                )
+            },
+        contentAlignment = Alignment.CenterStart
+    ) {
+        LinearWavyProgressIndicator(
+            progress = { displayFraction },
+            modifier = Modifier.fillMaxWidth(),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            stroke = Stroke(width = strokeWidthPx, cap = StrokeCap.Round),
+            trackStroke = Stroke(width = strokeWidthPx * 0.85f, cap = StrokeCap.Round),
+            gapSize = 5.dp,
+            stopSize = 3.dp,
+            amplitude = { p ->
+                if (isPlaying && !isScrubbing && !reduceMotion && p > 0.01f && p < 0.995f) 1f else 0f
+            },
+            wavelength = if (compact) 20.dp else 24.dp
+        )
+
+        val thumbX = ((trackWidthPx - thumbWidthPx) * displayFraction)
+            .roundToInt()
+            .coerceIn(0, (trackWidthPx - thumbWidthPx.roundToInt()).coerceAtLeast(0))
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(thumbX, 0) }
+                .size(width = thumbWidth, height = safeNonNegativeDp(thumbHeight))
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.primary)
+        )
+    }
+}
+
 @Composable
 fun InlineAudioPlayerBar(
     track: WikiBlock.AudioTrack,
     modifier: Modifier = Modifier
 ) {
     val playback by InlineAudioController.state.collectAsState()
+    val reduceMotion = LocalThbReduceMotion.current
     val isActive = playback.activeUrl == track.audioUrl
     val isPlaying = isActive && playback.isPlaying
     val isBuffering = isActive && playback.isBuffering
@@ -834,14 +1069,24 @@ fun InlineAudioPlayerBar(
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow
         },
-        animationSpec = tween(240),
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "inlineAudioBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (isActive) {
+            MaterialTheme.colorScheme.primary.copy(alpha = 0.36f)
+        } else {
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+        },
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
+        label = "inlineAudioBorder"
     )
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(22.dp),
-        color = containerBg
+        shape = MaterialTheme.shapes.medium,
+        color = containerBg,
+        border = BorderStroke(if (isActive) 1.dp else 0.6.dp, borderColor)
     ) {
         Column(
             modifier = Modifier
@@ -852,7 +1097,9 @@ fun InlineAudioPlayerBar(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                FilledTonalIconButton(
+                ExpressivePlayPauseButton(
+                    isPlaying = isPlaying,
+                    isBuffering = isBuffering,
                     onClick = {
                         InlineAudioController.togglePlay(
                             url = track.audioUrl,
@@ -860,34 +1107,9 @@ fun InlineAudioPlayerBar(
                             artist = track.subtitle.ifBlank { if (midi) "MIDI 合成音源" else "东方Project" }
                         )
                     },
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (isPlaying) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer
-                        },
-                        contentColor = if (isPlaying) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        }
-                    ),
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    if (isBuffering) {
-                        LoadingIndicator(
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "暂停" else "播放",
-                            modifier = Modifier.size(24.dp)
-                        )
-                    }
-                }
+                    buttonSize = 44.dp,
+                    iconSize = 24.dp
+                )
 
                 Spacer(Modifier.width(12.dp))
 
@@ -984,14 +1206,17 @@ fun InlineAudioPlayerBar(
                 }
             }
 
-            if (isActive && durationMs > 0) {
-                Slider(
-                    value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                    onValueChange = { InlineAudioController.seekTo(track.audioUrl, it.toInt()) },
-                    valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(28.dp)
+            AnimatedVisibility(
+                visible = isActive && durationMs > 0,
+                enter = wikiExpandTransition(),
+                exit = wikiCollapseTransition()
+            ) {
+                ExpressiveWavyAudioProgressBar(
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    isPlaying = isPlaying,
+                    onSeek = { InlineAudioController.seekTo(track.audioUrl, it) },
+                    modifier = Modifier.padding(top = 6.dp)
                 )
             }
         }
@@ -1008,6 +1233,7 @@ fun CompactTableAudioPlayer(
     modifier: Modifier = Modifier
 ) {
     val playback by InlineAudioController.state.collectAsState()
+    val reduceMotion = LocalThbReduceMotion.current
     val isActive = playback.activeUrl == track.audioUrl
     val isPlaying = isActive && playback.isPlaying
     val isBuffering = isActive && playback.isBuffering
@@ -1022,13 +1248,13 @@ fun CompactTableAudioPlayer(
         } else {
             MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
         },
-        animationSpec = tween(220),
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
         label = "compactAudioBg"
     )
 
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = MaterialTheme.shapes.small,
         color = bg
     ) {
         Column(
@@ -1041,7 +1267,9 @@ fun CompactTableAudioPlayer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                FilledTonalIconButton(
+                ExpressivePlayPauseButton(
+                    isPlaying = isPlaying,
+                    isBuffering = isBuffering,
                     onClick = {
                         InlineAudioController.togglePlay(
                             url = track.audioUrl,
@@ -1049,34 +1277,10 @@ fun CompactTableAudioPlayer(
                             artist = if (midi) "MIDI 合成音源" else "THBWiki 原声"
                         )
                     },
-                    shape = CircleShape,
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (isPlaying) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer
-                        },
-                        contentColor = if (isPlaying) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        }
-                    ),
-                    modifier = Modifier.size(34.dp)
-                ) {
-                    if (isBuffering) {
-                        LoadingIndicator(
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "暂停" else "试听",
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
+                    buttonSize = 34.dp,
+                    iconSize = 19.dp,
+                    playLabel = "试听"
+                )
 
                 Column(modifier = Modifier.weight(1f)) {
                     val label = when {
@@ -1126,14 +1330,18 @@ fun CompactTableAudioPlayer(
                 }
             }
 
-            if (isActive && durationMs > 0) {
-                Slider(
-                    value = positionMs.toFloat().coerceIn(0f, durationMs.toFloat()),
-                    onValueChange = { InlineAudioController.seekTo(track.audioUrl, it.toInt()) },
-                    valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(24.dp)
+            AnimatedVisibility(
+                visible = isActive && durationMs > 0,
+                enter = wikiExpandTransition(),
+                exit = wikiCollapseTransition()
+            ) {
+                ExpressiveWavyAudioProgressBar(
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    isPlaying = isPlaying,
+                    onSeek = { InlineAudioController.seekTo(track.audioUrl, it) },
+                    compact = true,
+                    modifier = Modifier.padding(top = 4.dp)
                 )
             }
         }

@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -17,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import cc.thbwiki.reader.analytics.AnalyticsBridge
+import cc.thbwiki.reader.ui.components.LocalContentRatingPolicy
 import cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter
 import cc.thbwiki.reader.ui.navigation.ThbWikiNavRoot
 import cc.thbwiki.reader.ui.theme.ThbWikiTheme
@@ -46,6 +48,7 @@ class MainActivity : ComponentActivity() {
             val headingWeightOffset by app.repository.preferences.headingWeightOffset.collectAsState(initial = 0)
             val bodyWeightOffset by app.repository.preferences.bodyWeightOffset.collectAsState(initial = 0)
             val analyticsEnabled by app.repository.preferences.analyticsEnabled.collectAsState(initial = null)
+            val readingDisplayDefaults by app.repository.userSettings.readingDisplayDefaults.collectAsState()
 
             val systemDark = isSystemInDarkTheme()
             val darkTheme = when (themeMode) {
@@ -87,11 +90,15 @@ class MainActivity : ComponentActivity() {
                     window.setBackgroundDrawable(ColorDrawable(windowBgArgb))
                     onDispose {}
                 }
-                ThbWikiNavRoot(
-                    repository = app.repository,
-                    initialArticleTitle = deepLinkTitle,
-                    incomingArticleRequest = incomingArticleRequest
-                )
+                CompositionLocalProvider(
+                    LocalContentRatingPolicy provides readingDisplayDefaults.contentRating
+                ) {
+                    ThbWikiNavRoot(
+                        repository = app.repository,
+                        initialArticleTitle = deepLinkTitle,
+                        incomingArticleRequest = incomingArticleRequest
+                    )
+                }
             }
         }
     }

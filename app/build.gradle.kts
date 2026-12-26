@@ -20,8 +20,8 @@ android {
         applicationId = "cc.thbwiki.reader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 24
-        versionName = "1.7.4.10"
+        versionCode = 25
+        versionName = "1.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -91,6 +91,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -172,6 +173,13 @@ dependencies {
 
     // Real-time GPU Backdrop Gaussian Blur (Haze)
     implementation("dev.chrisbanes.haze:haze:1.6.4")
+
+    // Native Wikitext Code Editor (Sora Editor + TextMate, Zero-WebView, LGPL-2.1)
+    // Note: 0.23.7 matches Kotlin 2.0.21 + compileSdk 36 (0.24.7 requires compileSdk 37 & Kotlin 2.3 metadata)
+    implementation(platform("io.github.rosemoe:editor-bom:0.23.7"))
+    implementation("io.github.rosemoe:editor")
+    implementation("io.github.rosemoe:language-textmate")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
 
     // Local Persistence (Room + DataStore)
     implementation("androidx.room:room-runtime:2.6.1")

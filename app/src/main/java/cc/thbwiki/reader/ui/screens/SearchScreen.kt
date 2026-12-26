@@ -96,6 +96,7 @@ import cc.thbwiki.reader.data.repository.WikiRepository
 import cc.thbwiki.reader.ui.components.ExpressiveCategoryChip
 import cc.thbwiki.reader.ui.components.ExpressiveLoadingView
 import cc.thbwiki.reader.ui.components.ExpressiveSpringCard
+import cc.thbwiki.reader.ui.components.RatedImageGate
 import cc.thbwiki.reader.ui.components.NamespacePill
 import cc.thbwiki.reader.ui.theme.rememberThbAdaptiveMetrics
 import coil.compose.AsyncImage
@@ -859,15 +860,24 @@ private fun SearchResultCard(
             verticalAlignment = Alignment.Top
         ) {
             if (!item.thumbnailUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = item.thumbnailUrl,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(58.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                )
+                RatedImageGate(
+                    imageKey = item.thumbnailUrl,
+                    rating = item.thumbnailContentRating,
+                    shape = RoundedCornerShape(14.dp),
+                    minHeight = 0.dp,
+                    compact = true,
+                    modifier = Modifier.size(58.dp)
+                ) {
+                    AsyncImage(
+                        model = item.thumbnailUrl,
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                    )
+                }
                 Spacer(Modifier.width(12.dp))
             }
             Column(modifier = Modifier.weight(1f)) {

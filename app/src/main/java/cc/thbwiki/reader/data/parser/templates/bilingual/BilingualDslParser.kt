@@ -18,6 +18,7 @@ import org.jsoup.nodes.TextNode
 object BilingualDslParser {
 
     fun matches(root: Element): Boolean {
+        if (root.selectFirst("table.tt-table") != null) return false
         val raw = root.text()
         val hasPairs = (raw.contains("jah ") || raw.contains("zhh ") || raw.contains("char=")) &&
             (raw.contains(" ja ") || raw.contains(" zh ") || raw.contains("\nja\n") || raw.contains("\nzh\n"))

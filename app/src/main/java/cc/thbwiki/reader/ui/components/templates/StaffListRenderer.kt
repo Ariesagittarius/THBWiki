@@ -6,8 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -18,9 +17,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.ui.components.WikiRichText
+import cc.thbwiki.reader.ui.components.WikiSegmentedItemContainer
 
 /**
- * Airy Material 3 Expressive credit card for THBWiki doujin album staff rosters
+ * Airy Material 3 Expressive segmented credit roster for THBWiki doujin album staff lists
  * (`<div class="stafflist-wrapper">` / `<table class="stafflist">`).
  */
 @Composable
@@ -35,29 +35,22 @@ fun StaffListCard(
     onFootnoteClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp)
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp)
-        ) {
-            staffList.entries.forEachIndexed { idx, entry ->
-                if (idx > 0) {
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                    )
-                }
+        staffList.entries.forEachIndexed { idx, entry ->
+            WikiSegmentedItemContainer(
+                index = idx,
+                count = staffList.entries.size,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 8.dp),
+                        .padding(horizontal = 15.dp, vertical = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
@@ -81,7 +74,7 @@ fun StaffListCard(
                     if (entry.roleOrTracks.isNotBlank()) {
                         Surface(
                             shape = CircleShape,
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f)
                         ) {
                             Text(
                                 text = entry.roleOrTracks,

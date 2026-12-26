@@ -123,18 +123,16 @@ object DisambiguationParser {
     private fun extractWikiTarget(anchor: Element): String? {
         val attrTitle = anchor.attr("title").trim()
         val href = anchor.attr("href").trim()
-        if (href.startsWith("/") && !href.startsWith("//") && !href.startsWith("/index.php")) {
-            val rawPath = href.removePrefix("/").substringBefore("#").substringBefore("?")
-            if (rawPath.isNotBlank()) {
-                return runCatching { URLDecoder.decode(rawPath, "UTF-8").replace('_', ' ') }
-                    .getOrDefault(rawPath.replace('_', ' '))
-            }
-        }
-        if (href.contains("title=")) {
-            val raw = href.substringAfter("title=").substringBefore("&").substringBefore("#")
-            if (raw.isNotBlank()) {
-                return runCatching { URLDecoder.decode(raw, "UTF-8").replace('_', ' ') }
-                    .getOrDefault(raw.replace('_', ' '))
+        if (href.isNotBlank()) {
+            val internalPath = cc.thbwiki.reader.data.network.ThbWikiSiteConfig.extractInternalWikiHref(href)
+            if (internalPath != null) {
+                val parsed = cc.thbwiki.reader.data.model.WikiTargetRef.parseInternalPath(
+                    internalPath = internalPath,
+                    excludeSpecialAndFilePathStyle = false
+                )
+                if (parsed != null && parsed.pageTitle.isNotBlank()) {
+                    return parsed.toRouteTarget()
+                }
             }
         }
         return attrTitle.removeSuffix("（页面不存在）").ifBlank { null }

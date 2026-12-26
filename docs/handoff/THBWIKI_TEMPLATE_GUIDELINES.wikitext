@@ -1,0 +1,344 @@
+{{规范头部}}
+{{帮助页面导航}}
+{{Rellink|站内既有样式类索引参见[[帮助:样式类别]]，Lua 模块开发基础参见[[帮助:编写模块]]，第三方阅读器相关说明参见[[THBWiki:APP指标]]。}}
+
+本规范面向 {{SITENAME}} 的模板编写者、Lua 模块开发者与模板维护人员，说明在正文模板中挂载全站统一的语义 CSS 类（{{code|template-*}}）与机器可读属性（{{code|data-thb-*}}）时应当遵循的规则。
+
+Wiki 词条由大量非结构化 HTML 拼接而成。在模板节点上附加统一、克制的语义标记，可以让站内皮肤样式表（如 [[MediaWiki:Common.css]]、[[MediaWiki:Citizen.css]] 与 {{code|TemplateStyles}}）、站内小工具以及第三方阅读器用同一套选择器可靠地识别组件边界与类型，避免依赖中文表头、像素宽度或孤立模板名做脆弱推断。
+
+{{Ambox
+| type = notice
+| text = '''适用范围与渐进增强原则'''
+* '''适用范围'''：仅适用于在正文内容命名空间（主命名空间、{{code|附带文档:}}、{{code|游戏对话:}}、{{code|歌词:}}）中调用的模板与模块。仅用于模板文档页（{{code|/doc}}）、用户页、帮助页或[[沙盒]]的模板，不需要添加本文所述的类名或属性。
+* '''渐进增强'''：{{code|template-*}} 与 {{code|data-thb-*}} 均为结构识别提示，而非强制运行依赖。未添加标记或日后重构调整标记不会导致页面失效，站内阅读器亦保留标准 HTML 降级解析。
+* '''约束词'''：文中仅在关键边界处使用 {{code|MUST}} / {{code|MUST NOT}}（必须满足或明确禁止）、{{code|SHOULD}} / {{code|SHOULD NOT}}（强烈建议，允许有充分理由的例外）与 {{code|MAY}}（可选）。
+}}
+
+== 语义类名（template-*）的使用规则 ==
+
+=== 为需要识别的模板提供单一根元素并挂载语义家族类 ===
+
+当模板在正文中承担特定组件角色（如词条信息框、引用框、提示横幅、通贩表、图文展示卡）时，SHOULD 使用单个最外层容器包裹模板输出（块级组件用 {{code|<div>}} 或 {{code|<table>}}，行内组合组件用 {{code|<span>}}），并在该根节点上追加 1 个全站统一的 {{code|template-<家族>}} 类名。
+
+缺少单一根节点时（例如标题文本、{{code|<br />}} 与 {{code|<audio>}} 平级散落，或高亮 {{code|<span>}} 与角标 {{code|<sup>}} 分离），样式表与解析程序无法直接确定组件的起止边界，只能依赖相邻兄弟节点推断。
+
+{{Ambox
+| type = content
+| text = '''两项必须注意的边界约束'''
+* '''表格行与单元格片段例外'''：嵌套在 {{code|<table>}} 内部的表格行或单元格片段模板（如 {{Tl|摊位信息}}、{{Tl|角色登场信息}}、{{Tl|同人封面信息/顶部}}），'''MUST NOT''' 在外层套 {{code|<div>}}——HTML5 表格解析规则会将直接位于表格内的 {{code|<div>}} 移出表格外部导致排版错位。此类模板应保持单个 {{code|<tr>}} 或 {{code|<td>}} 为根，直接在其上挂类。
+* '''不要裸用 {{code|.infobox}}'''：MediaWiki 官方文档在维基百科语境下推荐了无前缀的 {{code|.infobox}}，但 {{SITENAME}} 现网 CSS 已对裸 {{code|.infobox}} 绑定了右浮动与窄宽布局（例如 {{Tl|循环纵列图像}} 借用 {{code|infobox}} 实现右浮动）。直接给居中或全宽信息框加裸 {{code|.infobox}} 会破坏现有排版，因此全站统一使用 {{code|template-}} 前缀。
+}}
+
+<span class="color-danger-70">'''错误示例'''</span>（平级节点散落无根容器；或借用 {{code|doujininfo}} 却未与词条信息框区分）
+
+<syntaxhighlight lang="wikitext">
+[[:文件:{{{1}}}|{{{1}}}]]<br />
+{{#tag:audio||src={{{1}}}|loop=loop}}
+
+<table class="wikitable doujininfo"><tr><th colspan="3">通贩信息</th></tr>...</table>
+</syntaxhighlight>
+
+<span class="color-success-70">'''正确示例'''</span>（单一根节点并挂载标准家族类，同时保留原有类名）
+
+<syntaxhighlight lang="wikitext">
+<span class="template-audio"><!--
+  --><span class="template-audio-title">[[:文件:{{{1}}}|{{{1}}}]]</span><br /><!--
+  -->{{#tag:audio||src={{{1}}}|loop=loop}}<!--
+--></span>
+
+<table class="wikitable doujininfo template-store-links"><tr><th colspan="3">通贩信息</th></tr>...</table>
+</syntaxhighlight>
+
+==== 全站标准语义家族类名速查表 ====
+
+新增或维护正文模板时，从下表选取对应的家族类名。除首页门户特例（{{code|template-home-section}}）外，原则上不引入表外的新家族名。
+
+{| class="wikitable"
+|- {{Hl1}}
+! 类别 !! 标准家族类名 !! 适用组件与典型模板 !! 允许的常用变体（按需）
+|-
+| {{Hl2}} rowspan="7" | '''通用块级容器'''
+| {{code|template-infobox}} || 词条主体键值信息框（官方/同人实体信息框、设定集头部信息） || {{code|-book}}（无边框设定集头）；不加实体后缀
+|-
+| {{code|template-quote}} || 独立引用块（{{Tl|Tquote}}、{{Tl|Rquote}}、{{Tl|Quote}} 等） || {{code|-tquote}}、{{code|-rquote}}、{{code|-classic}}
+|-
+| {{code|template-notice}} || 词条头部说明、编辑提示、警示或剧透横幅（{{Tl|词条头部}}、{{Tl|Ambox/core}}、{{Tl|Info}}、{{Tl|剧透提示}}） || {{code|-header}}、{{code|-info}}、{{code|-spoiler}}、{{code|-danger}}、{{code|-warning}}
+|-
+| {{code|template-hatnote}} || 顶部消歧义、主条目与相关条目引导（{{Tl|消歧义}}、{{Tl|Rellink}}、{{Tl|Catmain}}） || {{code|-catmain}}、{{code|-catmore}}
+|-
+| {{code|template-collapsible}} || 独立折叠容器（{{Tl|Hide}}、{{Tl|折叠框}}、{{Tl|并行折叠框}}） || {{code|-hide}}
+|-
+| {{code|template-layout-split}} || 纯视觉多栏排版外壳（非数据表，如 {{Tl|设定集模板/框架}}） || {{code|-book}}
+|-
+| {{code|template-nav}} || 局部上下页翻页条或专题内目录（{{Tl|子页导航}}、{{Tl|设定集模板/报纸导航}}） || {{code|-subpage}}、{{code|-toc}}
+|-
+| {{Hl2}} rowspan="3" | '''媒体与外部嵌入'''
+| {{code|template-embed}} || 外部音视频或互动卡片嵌入（YouTube、Nico、SoundCloud、NetEase、Vimeo、BandLab 等） || {{code|-group}}（外层分发包裹壳，如 {{Tl|专辑音频}}）
+|-
+| {{code|template-audio}} || 站内音频播放区与官方/自作曲音乐文件表 || {{code|-files}}（音乐文件汇总表）
+|-
+| {{code|template-media}} || 特殊图文展示卡、纵列多图、横滑宽图（{{Tl|符卡登场信息}}、{{Tl|循环纵列图像}}、{{Tl|宽图}}） || {{code|-showcase}}、{{code|-gallery}}、{{code|-wide}}
+|-
+| {{Hl2}} rowspan="8" | '''专题结构化表与卡片'''
+| {{code|template-tracklist}} || 专辑曲目列表与同构视频节目单（{{Tl|专辑曲目列表}}、{{Tl|视频节目列表}}） || {{code|-video}}
+|-
+| {{code|template-store-links}} || 通贩与购买渠道汇总表（{{Tl|通贩列表}}） || 无
+|-
+| {{code|template-booth-list}} || 展会摊位列表（{{Tl|摊位列表}}） || 无
+|-
+| {{code|template-sysreq}} || 游戏与软件配置需求表（中/日文及同人版统一） || 无
+|-
+| {{code|template-card}} || 非词条主信息框的专题展示卡（能力卡、店铺特典、报刊专栏框、作品卡、捏他卡、单招式技能卡） || {{code|-ability}}、{{code|-bonus}}、{{code|-newspaper}}、{{code|-work}}、{{code|-neta}}、{{code|-skill}}
+|-
+| {{code|template-bilingual}} || 未使用[[帮助:翻译表|翻译表]]扩展的手工双语对照、对话或音乐室表格 || {{code|-translation}}、{{code|-dialogue}}、{{code|-musicroom}}
+|-
+| {{code|template-spellcard-table}} || 符卡、技能与官方说明书参数表簇 || {{code|-guide}}、{{code|-manual-spec}}（无边框说明书表，防布局拆包器误拆）
+|-
+| {{code|template-appearances}} || 角色/曲目登场履历、社团参展记录、引用曲目与同人统计表簇 || {{code|-stats}}（同人数据统计表）
+|-
+| {{Hl2}} rowspan="5" | '''行内语义原语'''
+| {{code|template-citation}} || 行内来源标注与参考文献（{{Tl|Fact}}、{{Tl|NoFact}}、{{Tl|二设代表作品}}、{{Tl|参考资料}}） || {{code|-verified}}、{{code|-dubious}}、{{code|-fanwork}}、{{code|-ref}}
+|-
+| {{code|template-badge}} || 行内轻量元信息徽章与格斗出招指令（{{Tl|languageicon}}、{{Tl|凭依华操作}} 等） || {{code|-meta}}、{{code|-input}}、{{code|-group}}
+|-
+| {{code|template-heimu}} || 黑幕遮罩文本（{{Tl|黑幕}}） || 无
+|-
+| {{code|template-tooltip}} || 行内悬浮注释（{{Tl|H:title}}） || 无
+|-
+| {{code|template-link}} || 特殊语义检索入口、外链框或配音署名（{{Tl|专辑搜索链接}}、{{Tl|External}}、{{Tl|角色配音}}） || {{code|-search}}、{{code|-external}}、{{code|-credit}}
+|}
+
+=== 不要为每个模板单独造类，也不要为普通表格和纯文本微样式加类 ===
+
+结构同构的模板 SHOULD 共用同一个家族类名，不要按词条实体或作品名称拆出大量孤立类名。例如，全站二十余个官方与同人词条信息框均统一挂 {{code|template-infobox}}，不要分别命名 {{code|template-infobox-character-seihou}}、{{code|template-infobox-unnamed-chara}} 等单模板后缀。
+
+如果模板本质上是普通的行列数据表（例如一般榜单、目录列表、无专属样式或交互的统计表），SHOULD NOT 为其添加自定义 {{code|template-*}} 类名，直接使用标准 {{code|1=class="wikitable"}}（按需配合 {{code|sortable}} 或 {{code|mw-collapsible}}）即可。同样，直接输出原生 {{code|<pre>}}、纯字色状态词、纯符号星级（{{code|★★★}}）或简单居中/灰底修饰的微模板，也不需要为了“形式统一”额外套壳加类。
+
+只有当组件在样式表中需要区别于普通 {{code|wikitable}} 与正文的统一外观，或在阅读器中需要以不同于普通表格的结构呈现时，才需要挂载 {{code|template-*}} 类：
+
+{| class="wikitable"
+|- {{Hl1}}
+! 模板类型 !! 是否加 {{code|template-*}} !! 处理方式
+|-
+| 正文词条信息框、引用框、提示横幅、曲目表、通贩表、外部音视频嵌入 || {{Yes|需要}} || 统一归口至上表对应的 1 个标准家族类
+|-
+| 嵌套于正文表格内、承担特定结构语义的单元格或分组行 || {{Yes|按需}} || 直接在 {{code|<tr>}} / {{code|<td>}} 上挂类，禁止外套 {{code|<div>}}
+|-
+| 普通二维数据表（无专属样式或特殊解析需求） || {{No|不需要}} || 保持标准 {{code|1=class="wikitable"}}，不发明单模板类名
+|-
+| 纯字色状态词（如 {{Tl|有效}}、{{Tl|失效}}）、纯符号星级、简单居中/灰底 || {{No|不需要}} || 维持原有基础调用与简洁输出，不强行套壳
+|-
+| 仅用于 {{code|/doc}} 文档页、用户页、帮助页或沙盒的模板 || {{No|不需要}} || 不在正文内容命名空间使用，免除标记要求
+|}
+
+<span class="color-danger-70">'''错误示例'''</span>（按单个模板机械命名，或给普通列表表发明无消费方的专属类）
+
+<syntaxhighlight lang="html">
+<table class="wikitable template-infobox template-infobox-character-seihou">...</table>
+<table class="wikitable template-qq-group-list">...</table>
+</syntaxhighlight>
+
+<span class="color-success-70">'''正确示例'''</span>（同构信息框归口至 {{code|template-infobox}}，普通数据表保持 {{code|wikitable}}）
+
+<syntaxhighlight lang="html">
+<table class="wikitable template-infobox">...</table>
+<table class="wikitable">...</table>
+</syntaxhighlight>
+
+=== 仅在样式或交互需要区分时添加语义变体类 ===
+
+变体类采用 {{code|template-<家族>-<变体>}} 格式，并且 MAY 仅在满足以下条件之一时添加：
+
+# 全站皮肤 CSS 或 {{code|TemplateStyles}} 需要针对该子类编写差异化样式（例如 {{code|template-notice-spoiler}} 的警示样式、{{code|template-card-newspaper}} 的报刊框外观、{{code|template-citation-dubious}} 的存疑底色）；
+# 阅读器或站内脚本需要据此采用不同的展示形态（例如 {{code|template-media-showcase}} 呈现图文并排卡，而 {{code|template-media-wide}} 呈现横向滚动宽图）。
+
+视觉与结构一致的同族模板共用同一变体类，不按作品或语种继续细分。例如 7 个报刊专栏模板统一使用 {{code|template-card template-card-newspaper}}，3 张正作能力卡统一使用 {{code|template-card template-card-ability}}，3 个配置需求模板统一使用 {{code|template-sysreq}}。
+
+=== 在内部子结构存在歧义时使用统一的标准槽位后缀 ===
+
+当组件内部包含多个功能区块，且仅靠 HTML 标签顺序难以区分各自职责时，SHOULD 使用 {{code|template-<家族>-<槽位>}} 标记子元素。为了避免不同模板对同一角色各自起名（例如同时出现 {{code|-text}}、{{code|-content}}、{{code|-body}} 导致选择器不统一），全站统一从以下 7 组标准后缀中选取：
+
+* {{code|-title}}：标题栏、折叠标题、音频标题；
+* {{code|-body}}：主内容区、提示正文、引用正文、图文说明；
+* {{code|-cite}} / {{code|-footer}}：引用出处（{{code|-cite}}）或卡片页脚（{{code|-footer}}）；
+* {{code|-media}}：主图或预览媒体区；
+* {{code|-decor}}：纯装饰元素（如左右引号 SVG 格，便于样式控制并提示阅读器忽略）；
+* {{code|-scope}}：行内标注覆盖的正文范围（如 {{Tl|Fact}} 高亮的句段）；
+* {{code|-prev}} / {{code|-center}} / {{code|-next}}：翻页导航条的方向单元格（纯箭头符号格 {{code|<}} / {{code|>}} 无需单独命名）。
+
+'''何时可省略槽位类'''：如果内部结构已通过既有稳定类名或标准表格语义清晰表达（例如信息框与曲目表已有 {{code|<th>}}/{{code|<td>}} 或 {{code|.label}}/{{code|.text}}），则不需要重复加槽位类。仅当不同基模板槽位命名不统一（如将 {{Tl|Info}} 与 {{Tl|Ambox/core}} 的正文区统一为 {{code|template-notice-body}}）或节点完全无类名时才补充。
+
+<span class="color-danger-70">'''错误示例'''</span>（同家族不同模板对正文区各自命名）
+
+<syntaxhighlight lang="html">
+<!-- 模板:Info -->
+<div class="template-info-text">...</div>
+<!-- 另一提示模板 -->
+<div class="template-notice-content">...</div>
+</syntaxhighlight>
+
+<span class="color-success-70">'''正确示例'''</span>（全站统一使用标准后缀 {{code|-body}}、{{code|-cite}}、{{code|-decor}}）
+
+<syntaxhighlight lang="html">
+<div class="template-notice-body">...</div>
+
+<div class="template-quote template-quote-tquote" style="display: table; margin: auto;">
+  ...
+  <div class="template-quote-decor">[[File:Corner bracket left sh1.svg|20px|link=|alt=]]</div>
+  <div class="template-quote-body">{{{1}}}</div>
+  <div class="template-quote-cite">——{{{2}}}</div>
+</div>
+</syntaxhighlight>
+
+=== 使用横切行为类声明双份副本、纯脚本交互与分组格 ===
+
+以下 4 个横切工具类独立于具体组件家族，可按需叠加在任意节点上，用于声明跨组件的特殊行为：
+
+{| class="wikitable"
+|- {{Hl1}}
+! 工具类名 !! 适用场景与约束 !! 设置原因
+|-
+| {{code|template-mobile-duplicate}} || '''MUST'''：当模板在同一 HTML 中为桌面端与移动端分别输出两份重复内容（靠 CSS 媒体查询二选一显示，如 {{code|.cover-artwork-mobile}}、{{code|.bonus-image-mobile}}）时，加在仅移动端显示的副本节点上。 || 原生阅读器与提取工具默认不执行媒体查询，统一该类可一步去重，防止重复展示封面图或破坏表格 {{code|rowspan}}。
+|-
+| {{code|template-web-only}} || '''SHOULD'''：加在强依赖网页端 JavaScript 运行的交互组件根节点（如 {{Tl|日历}}、借用 {{code|navbox}} 外观的 {{Tl|捏他列表筛选}}）。 || 避免在无脚本环境下被误判为普通底部导航箱，同时便于阅读器给出跳转浏览器的降级提示。
+|-
+| {{code|template-hidden-heading}} || '''SHOULD'''：加在仅用于注册锚点、正文不可见的隐藏标题容器上（如 {{Tl|隐含标题}}）。 || 告知解析器只收集锚点 ID 而不将其渲染为可见正文标题。
+|-
+| {{code|template-group-cell}} || '''SHOULD'''：加在数据表内的语义分组标题单元格上（如 {{Tl|角色列表/蓝色表格}}、{{Tl|年表/蓝色表格}}）。 || 统一分组单元格样式与结构识别，不再依赖特定底色类名反推。
+|}
+
+== 既有模板与基础模板的加类约束 ==
+
+=== 在基础模板层统一加类，不要拆散公共基础模板或解析器函数 ===
+
+多个子模板共用同一个基础模板（如 {{Tl|languageicon}}、{{Tl|Ambox/core}}、{{Tl|Info}}）或内置解析器函数（如 {{code|1={{color:...|...}}}}）时，SHOULD 在基础模板单点添加语义类名，并按需增加可选参数 {{code|1={{{class|}}}}} 供特殊子模板透传变体类。
+
+{{Ambox
+| type = content
+| text = '''MUST NOT''' 为了挂类名而拆散公共基础调用、改为在每个子模板里手写 HTML 内联样式。拆散公共抽象会直接增加站方维护样式的成本——例如把 10 个状态模板中的 {{code|1='''{{color:LimeGreen|有效}}'''}} 拆成各自手写的 {{code|1=<span style="...">}} 后，站点将无法通过 {{code|1={{color:...}}}} 集中调整配色。
+}}
+
+相反，仅在 {{Tl|languageicon}} 一处挂载 {{code|template-badge template-badge-meta}}，所有语种标记、墙外标记与时间标记无需改动即可自动继承。对于 {{Tl|有效}}、{{Tl|失效}} 等基于 {{code|1={{color:...}}}} 的彩色状态词，保持原样调用即可，不需要额外加类；若未来某个子模板确有必要增加容器级语义，只允许在外层透明包裹 {{code|1=<span class="...">}}，不得替换内部的基础调用。
+
+<span class="color-danger-70">'''错误示例'''</span>（拆散 {{code|1={{color:...}}}} 复用，并在每个子模板手写样式与冗余属性）
+
+<syntaxhighlight lang="wikitext">
+<onlyinclude><span class="template-status-badge" data-thb-status="active" style="color: LimeGreen; font-weight: bold;">有效</span></onlyinclude>
+</syntaxhighlight>
+
+<span class="color-success-70">'''正确示例'''</span>（保留公共基础调用；在基模板单点加类并透传可选 {{code|class}}）
+
+<syntaxhighlight lang="wikitext">
+<!-- 状态模板：保持原有 {{color:...}} 复用，不拆改 -->
+<onlyinclude>'''{{color:LimeGreen|有效}}'''</onlyinclude>
+
+<!-- 基模板 模板:languageicon：单点挂类并支持可选 class 透传 -->
+<span class="color-neutral-70 template-badge template-badge-meta{{#if:{{{class|}}}| {{{class}}}}}"{{#if:{{{1|}}}| lang="{{{1}}}"}} style="font-family: sans-serif; cursor: default; font-size: 0.8em; font-weight: bold;" title="连接到{{{2|{{{1}}}}}}网页">（{{{2|{{{1}}}}}}）</span>
+</syntaxhighlight>
+
+=== 保留既有历史类名，不要为了加类而重写模板 DOM 结构 ===
+
+为既有模板补充语义类名时，MUST 完整保留原有全部类名（例如 {{code|wikitable}}、{{code|doujininfo}}、{{code|musicTable}}、{{code|ambox}}、{{code|mw-collapsible}}、{{code|inside}}、{{code|hide-header}}、{{code|cover-artwork-mobile}}、{{code|thcsearchlinks}}、{{code|Template-Fact}}、{{code|bg-color-*}}），以及既有的 [[帮助:SMW|SMW]] 属性、{{code|#vardefine}} 变量和分类逻辑。
+
+这是因为全站样式表、小工具与兼容旧页面的解析规则仍依赖这些历史类名。给旧模板加类时，只需在原有标签的 {{code|1=class="..."}} 中以空格分隔追加即可；'''不需要'''为了挂类名而重写旧模板原有的多层 HTML 结构（例如 {{Tl|Tquote}}、{{Tl|Rquote}} 可直接在现网已有 {{code|<div>}} 节点原位加类，不必借机改写整套标签层级）。
+
+== 机器可读属性（data-thb-*）的使用规则 ==
+
+=== 仅在音视频资源定位场景使用 4 个白名单 data-thb-* 属性 ===
+
+MUST NOT 将页面可见文本、状态名称、颜色、日期、语言名称或已有 HTML 属性重复抄写进自定义 {{code|data-thb-*}} 属性。全站 {{code|data-thb-*}} 属性严格限定于'''音视频资源定位'''单一领域，仅允许使用下表中的 4 个白名单属性。
+
+这是因为自定义 {{code|data-*}} 属于隐性维护契约：种类越多，模板作者日常维护的心智负担越重，模板输出与消费端之间也越容易发生命名或取值漂移（例如在 {{Tl|词条头部}} 上添加 {{code|data-thb-page-type}} 不仅与现有的 {{code|title}} 和类型类名重复，还容易出现中文名称与英文类型值错配）。
+
+{{Ambox
+| type = style
+| text = '''已有标准 {{code|<audio>}} 标签时不要重复加属性'''：如果模板内部已经输出标准 {{code|1=<audio src="...">}}（如 {{Tl|音频播放}}、{{Tl|音乐室音频文件}}），则不需要再重复附加 {{code|data-thb-audio-url}}、{{code|data-thb-audio-src}} 或 {{code|data-thb-audio-file}}。
+}}
+
+{| class="wikitable"
+|- {{Hl1}}
+! 属性名 !! 适用家族 !! 适用条件与取值规范 !! 设置原因
+|-
+| {{code|data-thb-audio-url}} || {{code|template-audio}} || '''仅限'''展示站内音频或 MIDI 文件链接、但静态 HTML 中没有 {{code|1=<audio src="...">}} 时使用（如 {{Tl|官方音乐文件}} 的 MIDI 行），取值为 {{code|1={{filepath:{{{文件名}}}}}}}；文件不存在时省略。 || 静态 HTML 仅含文件页链接而不含音频直链，提供直链可避免阅读器硬编码媒体服务器的 MD5 分桶路径，也便于站内脚本直接播放。
+|-
+| {{code|data-thb-platform}} || {{code|template-embed}} || 外部音视频嵌入的平台小写标识（如 {{code|youtube}}、{{code|nico}}、{{code|soundcloud}}、{{code|netease}}、{{code|vimeo}}、{{code|bandlab}}、{{code|bilibili}}、{{code|thvideo}}）。 || 统一多平台嵌入标识；即便站点未来将 {{code|<iframe>}} 改为纯前端 JS 懒加载占位，静态 HTML 中仍保留可解析的资源标识。
+|-
+| {{code|data-thb-id}} || {{code|template-embed}} || 与 {{code|data-thb-platform}} 成对使用，填写对应平台的原始视频或音轨 ID。 || 同上。
+|-
+| {{code|data-thb-type}} || {{code|template-embed}} || '''可选'''。仅当同一外站平台区分多种资源形态时使用，统一取 {{code|track}}、{{code|album}} 或 {{code|playlist}}。 || 避免消费端从各平台不一致的数字代号（如网易云 {{code|1=type=0/1/2}}）反推类型。
+|}
+
+<span class="color-danger-70">'''错误示例'''</span>（将可见文本、星级、既有类或已有属性重复写入 {{code|data-thb-*}}）
+
+<syntaxhighlight lang="html">
+<span class="template-star-rating" data-thb-rating="5">★★★★★</span>
+<td class="bg-color-danger-30" data-thb-media="game">游戏</td>
+<div class="page-content-header danger" title="受限制词条" data-thb-page-type="受限制词条">...</div>
+</syntaxhighlight>
+
+<span class="color-success-70">'''正确示例'''</span>（仅在音视频资源定位场景使用白名单属性）
+
+<syntaxhighlight lang="wikitext">
+<!-- 外部音视频嵌入 -->
+<div class="template-embed" data-thb-platform="netease" data-thb-id="{{{1|}}}" data-thb-type="{{{2|track}}}">
+  {{#widget:Netease | id={{{1}}} | height=86 | playheight=66 }}
+</div>
+
+<!-- 静态 HTML 中缺少 <audio> 标签的站内 MIDI 文件链接 -->
+<span{{#if:{{filepath:{{{MIDI|}}}}}| data-thb-audio-url="{{filepath:{{{MIDI|}}}}}"}}>[[:文件:{{{MIDI|}}}|{{{MIDI|}}}]]</span>
+</syntaxhighlight>
+
+=== 优先使用标准 HTML5 属性与工具类替代自定义 data-thb-* ===
+
+在音视频资源定位之外，如果确实需要补充机器可读信息，SHOULD 使用浏览器和 MediaWiki HTML 净化器原生支持的标准属性或无值工具类，不要新增 {{code|data-thb-*}}：
+
+* '''日期与时间'''：使用标准 HTML5 {{code|1=<time datetime="YYYY-MM-DD">}} 标签，替代 {{code|data-thb-date}}、{{code|data-thb-end}} 等自定义属性。
+* '''语种标记'''：在 {{code|<span>}} 或容器上使用标准 {{code|1=lang="ja"}} / {{code|1=lang="en"}} 属性，替代 {{code|data-thb-lang}}。
+* '''简短说明文本'''：沿用标准 {{code|1=title="..."}} 属性，替代 {{code|data-thb-label}}。
+* '''纯网页 JS 交互声明'''：使用横切类 {{code|template-web-only}}，替代 {{code|1=data-thb-fallback="web-interactive"}}。
+
+== 在 Lua 模块中挂载语义标记 ==
+
+=== 使用 mw.html 链式追加标准类名与白名单属性 ===
+
+在 {{code|模块:}} 命名空间编写或重构模板时（基础库与模块约定参见[[帮助:编写模块]]），SHOULD 通过 {{code|mw.html.create()}} 创建单一根节点，并使用 {{code|:addClass()}} 与 {{code|:attr()}} 挂载本文约定的类名与白名单 {{code|data-thb-*}} 属性。
+
+<syntaxhighlight lang="lua">
+-- 1. 词条信息框：保留 wikitable，仅追加统一家族类 template-infobox
+local infobox = mw.html.create( 'table' )
+	:addClass( 'wikitable' )
+	:addClass( 'template-infobox' )
+
+-- 2. 专题展示卡：家族类 + 变体类 + 标准槽位后缀
+local card = mw.html.create( 'div' )
+	:addClass( 'template-card' )
+	:addClass( 'template-card-ability' )
+card:tag( 'div' ):addClass( 'template-card-title' ):wikitext( args.title )
+card:tag( 'div' ):addClass( 'template-card-media' ):wikitext( args.image )
+card:tag( 'div' ):addClass( 'template-card-body' ):wikitext( args.desc )
+
+-- 3. 外部音视频嵌入：挂载 template-embed 与白名单属性
+local embed = mw.html.create( 'div' )
+	:addClass( 'template-embed' )
+	:attr( 'data-thb-platform', 'netease' )
+	:attr( 'data-thb-id', args.id )
+	:attr( 'data-thb-type', args.kind or 'track' )
+</syntaxhighlight>
+
+== 添加标记前的快速核查 ==
+
+# '''适用范围'''：模板是否用于正文内容命名空间（主命名空间、{{code|附带文档:}}、{{code|游戏对话:}}、{{code|歌词:}}）？文档页、用户页与帮助页模板无需加标记。
+# '''根节点与载体'''：块级与行内组合模板是否为单一根节点？表格行/单元格片段是否保持单 {{code|<tr>}}/{{code|<td>}}（未误套 {{code|<div>}}）？
+# '''类名克制'''：普通二维表是否仅保留 {{code|wikitable}}？特殊组件是否只选用了 1 个标准 {{code|template-<家族>}} 类，未造孤立实体后缀，也未裸加 {{code|.infobox}}？
+# '''复用与兼容'''：是否保留了全部原有历史类名，且未拆散 {{code|1={{color:...}}}}、{{Tl|languageicon}}、{{Tl|Ambox/core}} 等公共基础模板？
+# '''数据属性边界'''：是否仅在音视频资源定位场景使用了 4 个白名单 {{code|data-thb-*}} 属性，未将可见文本、日期、语种或已有属性抄写进自定义属性？
+
+== 参考资料 ==
+
+* [[帮助:样式类别]]（{{SITENAME}} 站内既有 CSS 样式类参考）
+* [[帮助:编写模块]]（{{SITENAME}} Lua 模块编写指南）
+* [[THBWiki:APP指标]]（第三方客户端相关说明）
+* [[mw:Recommendations for mobile friendly articles on Wikimedia wikis#Use standardized class names in HTML markup for components in templates across projects|MediaWiki: Recommendations for mobile friendly articles — Use standardized class names]]
+* [[mw:Recommendations for mobile friendly articles on Wikimedia wikis#Templates should use a single root element with a sensible CSS class|MediaWiki: Recommendations for mobile friendly articles — Single root element with a sensible CSS class]]
+
+<fixed />

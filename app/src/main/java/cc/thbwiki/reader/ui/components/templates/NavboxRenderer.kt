@@ -2,10 +2,7 @@ package cc.thbwiki.reader.ui.components.templates
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,9 +15,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -42,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,6 +50,10 @@ import cc.thbwiki.reader.data.model.NavboxGroup
 import cc.thbwiki.reader.data.model.NavboxLink
 import cc.thbwiki.reader.data.model.NavboxSection
 import cc.thbwiki.reader.ui.components.WikiRichText
+import cc.thbwiki.reader.ui.components.wikiCollapseTransition
+import cc.thbwiki.reader.ui.components.wikiExpandTransition
+import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
+import coil.compose.AsyncImage
 
 /**
  * Material 3 Expressive hierarchical renderer for THBWiki `.navbox` templates.
@@ -71,10 +75,13 @@ fun NavboxEditorialCard(
     onFootnoteClick: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var expanded by rememberSaveable(group.title) { mutableStateOf(false) }
+    val reduceMotion = LocalThbReduceMotion.current
+    var expanded by rememberSaveable(group.title, group.initialExpanded) {
+        mutableStateOf(group.initialExpanded)
+    }
     val rotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "navboxChevron"
     )
 
@@ -174,8 +181,8 @@ fun NavboxEditorialCard(
 
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeIn(),
-                exit = shrinkVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeOut()
+                enter = wikiExpandTransition(),
+                exit = wikiCollapseTransition()
             ) {
                 Column(
                     modifier = Modifier
@@ -187,6 +194,36 @@ fun NavboxEditorialCard(
                         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                         thickness = 0.5.dp
                     )
+
+                    // Optional top navbox-image emblem / banner (e.g. 上海爱丽丝幻乐团 logo on 模板:资料概念导航)
+                    if (!group.imageUrl.isNullOrBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                            border = BorderStroke(
+                                0.75.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncImage(
+                                    model = group.imageUrl,
+                                    contentDescription = group.imageAlt.ifBlank { group.title },
+                                    contentScale = ContentScale.Inside,
+                                    modifier = Modifier
+                                        .widthIn(max = 280.dp)
+                                        .heightIn(max = 136.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                            }
+                        }
+                    }
 
                     // Above editorial note
                     if (group.aboveSpans.isNotEmpty()) {
@@ -272,13 +309,15 @@ private fun NavboxSectionView(
         val containsCurrent = remember(section) { sectionContainsCurrentPage(section) }
         val totalCount = remember(section) { countSectionLinks(section) }
 
+        val reduceMotion = LocalThbReduceMotion.current
+
         if (section.collapsible) {
             var subExpanded by rememberSaveable(section.label, depth) {
                 mutableStateOf(!section.initiallyCollapsed || containsCurrent)
             }
             val subRotation by animateFloatAsState(
                 targetValue = if (subExpanded) 180f else 0f,
-                animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+                animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
                 label = "navboxSubChevron"
             )
             Surface(
@@ -337,8 +376,8 @@ private fun NavboxSectionView(
                     }
                     AnimatedVisibility(
                         visible = subExpanded,
-                        enter = expandVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeIn(),
-                        exit = shrinkVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) + fadeOut()
+                        enter = wikiExpandTransition(),
+                        exit = wikiCollapseTransition()
                     ) {
                         Column(
                             modifier = Modifier
@@ -362,8 +401,77 @@ private fun NavboxSectionView(
                     }
                 }
             }
+        } else if (depth == 0 && section.label.isNotBlank()) {
+            // Level-1 MD3E grouped card wall (e.g. "基础概念" -> [东方, 制作方, 同人], "内容", "资料")
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = BorderStroke(
+                    0.75.dp,
+                    if (containsCurrent) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.36f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.42f)
+                    }
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 11.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(3.5.dp)
+                                .height(15.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(MaterialTheme.colorScheme.tertiary)
+                        )
+                        Text(
+                            text = section.label,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (!section.labelTargetPage.isNullOrBlank()) {
+                                        Modifier.clickable { onWikiLinkClick(section.labelTargetPage) }
+                                    } else Modifier
+                                )
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
+                        ) {
+                            Text(
+                                text = "$totalCount",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    section.children.forEach { child ->
+                        NavboxSectionView(
+                            section = child,
+                            depth = depth + 1,
+                            onWikiLinkClick = onWikiLinkClick,
+                            onRedLinkClick = onRedLinkClick
+                        )
+                    }
+                }
+            }
         } else {
-            // Non-collapsible category group (e.g. "官方游戏", "官方出版物")
+            // Deeper non-collapsible category group
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)

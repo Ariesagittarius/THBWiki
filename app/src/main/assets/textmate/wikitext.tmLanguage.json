@@ -1,0 +1,299 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "THBWiki Wikitext",
+  "scopeName": "text.wikitext.thbwiki",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#verbatim-tags" },
+    { "include": "#heading" },
+    { "include": "#horizontal-rule" },
+    { "include": "#thb-dsl-magic" },
+    { "include": "#thb-dsl-line-key" },
+    { "include": "#wiki-table" },
+    { "include": "#list-marker" },
+    { "include": "#template-param-var" },
+    { "include": "#template" },
+    { "include": "#internal-link" },
+    { "include": "#external-link" },
+    { "include": "#ref-tag" },
+    { "include": "#html-tag" },
+    { "include": "#bold-italic" },
+    { "include": "#bold" },
+    { "include": "#italic" }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.block.html.wikitext",
+      "begin": "<!--",
+      "end": "-->",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.comment.wikitext" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.comment.wikitext" }
+      }
+    },
+    "verbatim-tags": {
+      "patterns": [
+        {
+          "name": "meta.tag.nowiki.wikitext",
+          "begin": "(<)(nowiki|pre|math|syntaxhighlight|source)\\b([^>]*)(>)",
+          "end": "(</)(\\2)\\s*(>)",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.tag.begin.wikitext" },
+            "2": { "name": "entity.name.tag.nowiki.wikitext" },
+            "3": { "patterns": [{ "include": "#tag-attributes" }] },
+            "4": { "name": "punctuation.definition.tag.end.wikitext" }
+          },
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.tag.begin.wikitext" },
+            "2": { "name": "entity.name.tag.nowiki.wikitext" },
+            "3": { "name": "punctuation.definition.tag.end.wikitext" }
+          },
+          "contentName": "markup.raw.verbatim.wikitext"
+        }
+      ]
+    },
+    "heading": {
+      "name": "markup.heading.wikitext",
+      "match": "^(={1,6})\\s*([^=\\r\\n].*?)\\s*(\\1)\\s*$",
+      "captures": {
+        "1": { "name": "punctuation.definition.heading.wikitext" },
+        "2": { "name": "entity.name.section.wikitext" },
+        "3": { "name": "punctuation.definition.heading.wikitext" }
+      }
+    },
+    "horizontal-rule": {
+      "name": "punctuation.separator.hr.wikitext",
+      "match": "^-{4,}\\s*$"
+    },
+    "thb-dsl-magic": {
+      "name": "keyword.control.dsl.thbwiki",
+      "match": "__(?:LYRICS|DIALOGUE|OMAKE|OMAKETXT|NOTOC|TOC|FORCETOC|NOEDITSECTION|NOINDEX|INDEX|NEWSECTIONLINK|NONEWSECTIONLINK|HIDDENCAT|STATICREDIRECT|NOGALLERY|DISAMBIG)__"
+    },
+    "thb-dsl-line-key": {
+      "patterns": [
+        {
+          "name": "keyword.control.dsl.thbwiki",
+          "match": "^\\s*(?:char|name|narrator|narration|ja|jp|zh|cn|status|bgm|remark|note|stage|action)\\s*$"
+        },
+        {
+          "match": "^\\s*(lyrics|time|ja|jp|zh|zh-hans|zh-hant|en|ko|fr|de|la|ru|es|it|trans|bgm|char|name|narrator|status|stage|remark|note)\\s*(=|:)",
+          "captures": {
+            "1": { "name": "keyword.control.dsl.thbwiki" },
+            "2": { "name": "punctuation.separator.key-value.wikitext" }
+          }
+        }
+      ]
+    },
+    "wiki-table": {
+      "patterns": [
+        {
+          "name": "keyword.operator.table.wikitext",
+          "match": "^\\s*(\\{\\||\\|-|\\|\\+|\\|\\}|!)"
+        },
+        {
+          "name": "keyword.operator.table.wikitext",
+          "match": "(?:\\|\\||!!)"
+        }
+      ]
+    },
+    "list-marker": {
+      "name": "punctuation.definition.list.wikitext",
+      "match": "^[*#:;]+"
+    },
+    "template-param-var": {
+      "name": "variable.parameter.template.wikitext",
+      "begin": "\\{\\{\\{",
+      "end": "\\}\\}\\}",
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.template-var.begin.wikitext" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.template-var.end.wikitext" }
+      },
+      "patterns": [
+        { "include": "#template-param-var" },
+        { "include": "#template" },
+        { "include": "#internal-link" },
+        {
+          "name": "punctuation.separator.pipe.wikitext",
+          "match": "\\|"
+        }
+      ]
+    },
+    "template": {
+      "name": "meta.template.wikitext",
+      "begin": "(\\{\\{)\\s*(#[a-zA-Z0-9_\\-]+\\s*:|[^\\|\\{\\}\\[\\]\\r\\n:#]+)?",
+      "end": "\\}\\}",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.template.begin.wikitext" },
+        "2": { "name": "entity.name.function.template.wikitext" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.template.end.wikitext" }
+      },
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#verbatim-tags" },
+        { "include": "#template-param-var" },
+        { "include": "#template" },
+        { "include": "#internal-link" },
+        { "include": "#external-link" },
+        { "include": "#ref-tag" },
+        { "include": "#html-tag" },
+        {
+          "match": "(\\|)\\s*([^=|\\{\\}\\[\\]\\r\\n]+?)\\s*(=)",
+          "captures": {
+            "1": { "name": "punctuation.separator.pipe.wikitext" },
+            "2": { "name": "variable.other.parameter.wikitext" },
+            "3": { "name": "punctuation.separator.key-value.wikitext" }
+          }
+        },
+        {
+          "name": "punctuation.separator.pipe.wikitext",
+          "match": "\\|"
+        },
+        { "include": "#bold-italic" },
+        { "include": "#bold" },
+        { "include": "#italic" }
+      ]
+    },
+    "internal-link": {
+      "name": "meta.link.internal.wikitext",
+      "begin": "(\\[\\[)\\s*((?:分类|Category|文件|File|Image|图像|歌词|游戏对话|附带文档|模板|Template|用户|User|THBWiki|属性|Property|特殊|Special|帮助|Help|模块|Module)\\s*:)?([^\\|\\]\\r\\n#]*)(#[^\\|\\]\\r\\n]*)?",
+      "end": "\\]\\]",
+      "beginCaptures": {
+        "1": { "name": "punctuation.definition.link.begin.wikitext" },
+        "2": { "name": "support.type.namespace.wikitext" },
+        "3": { "name": "entity.name.link.wikitext" },
+        "4": { "name": "variable.other.anchor.wikitext" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.link.end.wikitext" }
+      },
+      "patterns": [
+        { "include": "#internal-link" },
+        { "include": "#template" },
+        {
+          "name": "punctuation.separator.pipe.wikitext",
+          "match": "\\|"
+        },
+        {
+          "name": "string.other.link.title.wikitext",
+          "match": "[^\\|\\[\\]\\{\\}\\r\\n]+"
+        }
+      ]
+    },
+    "external-link": {
+      "patterns": [
+        {
+          "name": "meta.link.external.wikitext",
+          "match": "(\\[)(https?://[^\\s\\]]+)(?:\\s+([^\\]]*))?(\\])",
+          "captures": {
+            "1": { "name": "punctuation.definition.link.begin.wikitext" },
+            "2": { "name": "markup.underline.link.external.wikitext" },
+            "3": { "name": "string.other.link.title.wikitext" },
+            "4": { "name": "punctuation.definition.link.end.wikitext" }
+          }
+        },
+        {
+          "name": "markup.underline.link.external.wikitext",
+          "match": "\\bhttps?://[^\\s<>\\[\\]\"'\\u3000-\\u303F\\uFF00-\\uFFEF]+"
+        }
+      ]
+    },
+    "ref-tag": {
+      "patterns": [
+        {
+          "name": "meta.tag.ref.selfclosing.wikitext",
+          "match": "(<)(ref)\\b([^/>]*)(/>)",
+          "captures": {
+            "1": { "name": "punctuation.definition.tag.begin.wikitext" },
+            "2": { "name": "entity.name.tag.ref.wikitext" },
+            "3": { "patterns": [{ "include": "#tag-attributes" }] },
+            "4": { "name": "punctuation.definition.tag.end.wikitext" }
+          }
+        },
+        {
+          "name": "meta.tag.ref.wikitext",
+          "begin": "(<)(ref)\\b([^>]*)(>)",
+          "end": "(</)(ref)\\s*(>)",
+          "beginCaptures": {
+            "1": { "name": "punctuation.definition.tag.begin.wikitext" },
+            "2": { "name": "entity.name.tag.ref.wikitext" },
+            "3": { "patterns": [{ "include": "#tag-attributes" }] },
+            "4": { "name": "punctuation.definition.tag.end.wikitext" }
+          },
+          "endCaptures": {
+            "1": { "name": "punctuation.definition.tag.begin.wikitext" },
+            "2": { "name": "entity.name.tag.ref.wikitext" },
+            "3": { "name": "punctuation.definition.tag.end.wikitext" }
+          },
+          "patterns": [
+            { "include": "#comment" },
+            { "include": "#template" },
+            { "include": "#internal-link" },
+            { "include": "#external-link" },
+            { "include": "#bold-italic" },
+            { "include": "#bold" },
+            { "include": "#italic" }
+          ]
+        }
+      ]
+    },
+    "html-tag": {
+      "patterns": [
+        {
+          "name": "meta.tag.html.wikitext",
+          "match": "(</?)([a-zA-Z][a-zA-Z0-9\\-]*)([^>]*?)(/?>)",
+          "captures": {
+            "1": { "name": "punctuation.definition.tag.begin.wikitext" },
+            "2": { "name": "entity.name.tag.html.wikitext" },
+            "3": { "patterns": [{ "include": "#tag-attributes" }] },
+            "4": { "name": "punctuation.definition.tag.end.wikitext" }
+          }
+        }
+      ]
+    },
+    "tag-attributes": {
+      "patterns": [
+        {
+          "match": "\\b([a-zA-Z_:][a-zA-Z0-9_:\\-]*)\\s*(=)\\s*(\"[^\"]*\"|'[^']*'|[^\\s\"'=<>`]+)",
+          "captures": {
+            "1": { "name": "entity.other.attribute-name.wikitext" },
+            "2": { "name": "punctuation.separator.key-value.wikitext" },
+            "3": { "name": "string.quoted.double.wikitext" }
+          }
+        }
+      ]
+    },
+    "bold-italic": {
+      "name": "markup.bold.italic.wikitext",
+      "match": "(''''')([^'\\r\\n](?:[^\\r\\n]*?[^'\\r\\n])?)(''''')",
+      "captures": {
+        "1": { "name": "punctuation.definition.bold-italic.wikitext" },
+        "2": { "name": "markup.bold.italic.content.wikitext" },
+        "3": { "name": "punctuation.definition.bold-italic.wikitext" }
+      }
+    },
+    "bold": {
+      "name": "markup.bold.wikitext",
+      "match": "(''')([^'\\r\\n](?:[^\\r\\n]*?[^'\\r\\n])?)(''')",
+      "captures": {
+        "1": { "name": "punctuation.definition.bold.wikitext" },
+        "2": { "name": "markup.bold.content.wikitext" },
+        "3": { "name": "punctuation.definition.bold.wikitext" }
+      }
+    },
+    "italic": {
+      "name": "markup.italic.wikitext",
+      "match": "('')([^'\\r\\n](?:[^\\r\\n]*?[^'\\r\\n])?)('')",
+      "captures": {
+        "1": { "name": "punctuation.definition.italic.wikitext" },
+        "2": { "name": "markup.italic.content.wikitext" },
+        "3": { "name": "punctuation.definition.italic.wikitext" }
+      }
+    }
+  }
+}

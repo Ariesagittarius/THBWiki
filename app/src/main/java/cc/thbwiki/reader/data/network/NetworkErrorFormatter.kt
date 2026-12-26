@@ -68,7 +68,82 @@ object NetworkErrorFormatter {
             root is MediaWikiApiException && root.code.equals("ratelimited", ignoreCase = true) -> FriendlyRequestError(
                 title = "请求过于频繁",
                 reason = "短时间内请求过多，触发了服务器（${ThbWikiSiteConfig.PRIMARY_HOST}）的限流保护。",
-                hint = "请稍等 3～5 秒后再点击刷新。"
+                hint = "请稍等 3～5 秒后再试。"
+            )
+
+            root is MediaWikiApiException && (
+                root.code.equals("notloggedin", ignoreCase = true) ||
+                    root.code.equals("assertuserfailed", ignoreCase = true)
+                ) -> FriendlyRequestError(
+                title = "登录态已失效",
+                reason = "当前账号会话已过期或未登录，无法完成${targetLabel}操作。",
+                hint = "请重新登录 THBWiki 账号后再试。"
+            )
+
+            root is MediaWikiApiException && root.code.equals("badtoken", ignoreCase = true) -> FriendlyRequestError(
+                title = "安全令牌已过期",
+                reason = "MediaWiki 安全校验令牌已失效，可能由于会话状态变化引起。",
+                hint = "请重试一次；如仍失败请重新登录账号。"
+            )
+
+            root is MediaWikiApiException && (
+                root.code.equals("cantpost", ignoreCase = true) ||
+                    root.code.equals("commentcontrol", ignoreCase = true)
+                ) -> FriendlyRequestError(
+                title = "当前页面不可评论",
+                reason = "该词条已关闭或限制 FlowThread 评论功能。",
+                hint = "你可以前往讨论页或其它开放评论的词条参与交流。"
+            )
+
+            root is MediaWikiApiException && (
+                root.code.equals("permissiondenied", ignoreCase = true) ||
+                    root.code.equals("blocked", ignoreCase = true)
+                ) -> FriendlyRequestError(
+                title = "账号权限受限",
+                reason = root.info.take(120).ifBlank { "当前账号暂无${targetLabel}权限或已被限制发言。" },
+                hint = "请检查 THBWiki 账号状态或用户组权限。"
+            )
+
+            root is MediaWikiApiException && root.code.equals("nosuchpostid", ignoreCase = true) -> FriendlyRequestError(
+                title = "目标评论不存在",
+                reason = "要回复的评论可能已被删除或移除。",
+                hint = "请刷新评论列表后再尝试发表评论。"
+            )
+
+            root is MediaWikiApiException && root.code.equals("editconflict", ignoreCase = true) -> FriendlyRequestError(
+                title = "发生编辑冲突",
+                reason = "在你编辑期间该词条已被他人修改。",
+                hint = "本地草稿已为你保留，建议重新拉取最新源码后再合并提交。"
+            )
+
+            root is MediaWikiApiException && (
+                root.code.equals("protectedpage", ignoreCase = true) ||
+                    root.code.equals("cascadeprotected", ignoreCase = true)
+                ) -> FriendlyRequestError(
+                title = "页面受保护",
+                reason = "当前页面已开启编辑保护，你的账号暂无修改权限。",
+                hint = "你可以查看源码或在讨论页提出修改建议。"
+            )
+
+            root is MediaWikiApiException && root.code.equals("readonly", ignoreCase = true) -> FriendlyRequestError(
+                title = "站点处于只读维护状态",
+                reason = "THBWiki 服务器当前暂时禁止写入操作。",
+                hint = "请保存草稿，待维护结束后再提交。"
+            )
+
+            root is MediaWikiApiException && (
+                root.code.equals("spamdetected", ignoreCase = true) ||
+                    root.code.equals("spamblacklist", ignoreCase = true)
+                ) -> FriendlyRequestError(
+                title = "命中反垃圾外链过滤",
+                reason = root.info.take(120).ifBlank { "提交内容包含被站点黑名单拦截的外部链接。" },
+                hint = "请检查并移除受限链接后再尝试提交。"
+            )
+
+            root is MediaWikiApiException && root.code.startsWith("abusefilter", ignoreCase = true) -> FriendlyRequestError(
+                title = "触发防滥用过滤器",
+                reason = root.info.take(120).ifBlank { "本次编辑命中了 THBWiki 防滥用规则。" },
+                hint = "请根据过滤器提示调整编辑内容后再尝试提交。"
             )
 
             root is MediaWikiApiException && root.code.startsWith("internal_api_error", ignoreCase = true) -> FriendlyRequestError(

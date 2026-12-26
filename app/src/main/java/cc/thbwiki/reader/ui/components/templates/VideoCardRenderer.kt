@@ -1,44 +1,65 @@
 package cc.thbwiki.reader.ui.components.templates
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SmartDisplay
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SplitButtonDefaults
+import androidx.compose.material3.SplitButtonLayout
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cc.thbwiki.reader.data.model.WikiBlock
+import cc.thbwiki.reader.ui.components.expressivePressMotion
+import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import coil.compose.AsyncImage
 
 /**
- * Pure-native Material 3 Expressive 16:9 Cinema Video Card for embedded YouTube / Bilibili videos.
- * Renders the real HD cover thumbnail with a frosted play button and direct app-launch pills.
+ * Pure-native Material 3 Expressive 16:9 Cinema Video Card for embedded YouTube / Bilibili / Nico videos.
+ * Features an organic [MaterialShapes.Cookie9Sided] play emblem, tactile press physics, and an
+ * official [SplitButtonLayout] mirror selector when multiple video platforms are available.
  */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ExpressiveVideoCard(
     video: WikiBlock.VideoCard,
@@ -50,25 +71,32 @@ fun ExpressiveVideoCard(
         video.links.all { it.platform == "SoundCloud" || it.platform == "网易云音乐" || it.platform == "BandLab" }
 
     if (isAudioOnlyEmbed) {
+        val cardInteraction = remember(primaryLink.watchUrl) { MutableInteractionSource() }
         Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
             modifier = modifier
                 .fillMaxWidth()
                 .padding(vertical = 6.dp)
+                .expressivePressMotion(cardInteraction)
+                .clip(MaterialTheme.shapes.large)
+                .clickable(
+                    interactionSource = cardInteraction,
+                    indication = androidx.compose.material3.ripple()
+                ) { onOpenUrl(primaryLink.watchUrl) }
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { onOpenUrl(primaryLink.watchUrl) }
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Surface(
-                    shape = CircleShape,
+                    shape = MaterialShapes.Cookie6Sided.toShape(),
                     color = MaterialTheme.colorScheme.tertiaryContainer,
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(46.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
@@ -86,19 +114,35 @@ fun ExpressiveVideoCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "点击跳转 ${primaryLink.platform} 外部试听 ↗",
+                        text = "前往 ${primaryLink.platform} 外部试听",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
             }
         }
         return
     }
 
+    val reduceMotion = LocalThbReduceMotion.current
+    val thumbInteraction = remember(primaryLink.watchUrl) { MutableInteractionSource() }
+    var mirrorMenuExpanded by remember { mutableStateOf(false) }
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (mirrorMenuExpanded) 180f else 0f,
+        animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+        label = "videoMirrorArrow"
+    )
+
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = modifier
             .fillMaxWidth()
             .padding(vertical = 8.dp)
@@ -108,7 +152,7 @@ fun ExpressiveVideoCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
+                    .expressivePressMotion(thumbInteraction, pressedScale = 0.985f)
                     .background(
                         Brush.linearGradient(
                             listOf(
@@ -117,7 +161,10 @@ fun ExpressiveVideoCard(
                             )
                         )
                     )
-                    .clickable { onOpenUrl(primaryLink.watchUrl) },
+                    .clickable(
+                        interactionSource = thumbInteraction,
+                        indication = androidx.compose.material3.ripple()
+                    ) { onOpenUrl(primaryLink.watchUrl) },
                 contentAlignment = Alignment.Center
             ) {
                 if (!video.thumbnailUrl.isNullOrBlank()) {
@@ -142,7 +189,7 @@ fun ExpressiveVideoCard(
 
                 Surface(
                     shape = CircleShape,
-                    color = Color.Black.copy(alpha = 0.45f),
+                    color = Color.Black.copy(alpha = 0.50f),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(14.dp)
@@ -166,67 +213,139 @@ fun ExpressiveVideoCard(
                     }
                 }
 
+                // MD3E organic scalloped play emblem
                 Surface(
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.88f),
+                    shape = MaterialShapes.Cookie9Sided.toShape(),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
                     shadowElevation = 6.dp,
-                    modifier = Modifier.size(58.dp)
+                    modifier = Modifier.size(64.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.PlayArrow,
                             contentDescription = "播放视频",
-                            tint = Color(0xFF1A1A1A),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(34.dp)
                         )
                     }
                 }
             }
 
-            FlowRow(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                video.links.forEachIndexed { idx, link ->
-                    val isPrimary = idx == 0
-                    Surface(
-                        onClick = { onOpenUrl(link.watchUrl) },
-                        shape = CircleShape,
-                        color = if (isPrimary) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
-                        }
+                if (video.links.size == 1) {
+                    FilledTonalButton(
+                        onClick = { onOpenUrl(primaryLink.watchUrl) },
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = if (isPrimary) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                },
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = "${link.label} ↗",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = if (isPrimary) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = primaryLink.label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Spacer(Modifier.width(5.dp))
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                } else {
+                    val splitColors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                    Box {
+                        SplitButtonLayout(
+                            leadingButton = {
+                                SplitButtonDefaults.TonalLeadingButton(
+                                    onClick = { onOpenUrl(primaryLink.watchUrl) },
+                                    colors = splitColors
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(SplitButtonDefaults.LeadingIconSize)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = primaryLink.label,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                    )
                                 }
-                            )
+                            },
+                            trailingButton = {
+                                SplitButtonDefaults.TonalTrailingButton(
+                                    checked = mirrorMenuExpanded,
+                                    onCheckedChange = { mirrorMenuExpanded = it },
+                                    colors = splitColors
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                        contentDescription = "选择其他视频源",
+                                        modifier = Modifier
+                                            .size(SplitButtonDefaults.TrailingIconSize)
+                                            .rotate(arrowRotation)
+                                    )
+                                }
+                            }
+                        )
+
+                        DropdownMenu(
+                            expanded = mirrorMenuExpanded,
+                            onDismissRequest = { mirrorMenuExpanded = false }
+                        ) {
+                            video.links.forEach { link ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = link.label,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SmartDisplay,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        mirrorMenuExpanded = false
+                                        onOpenUrl(link.watchUrl)
+                                    }
+                                )
+                            }
                         }
                     }
+
+                    Text(
+                        text = "${video.links.size} 个视频源",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }

@@ -7,6 +7,7 @@ import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.data.network.ThbWikiSiteConfig
 import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
+import cc.thbwiki.reader.data.parser.templates.infobox.InfoboxCellStructureParser
 import cc.thbwiki.reader.data.parser.templates.media.MediaEmbedParser
 import org.jsoup.nodes.Element
 import java.net.URLEncoder
@@ -329,12 +330,18 @@ object DataTableParser {
         val inlineImageUrls = spans.filterIsInstance<WikiInlineSpan.InlineImage>().map { it.url }.toSet()
         val dedupedImages = if (inlineImageUrls.isEmpty()) images else images.filterNot { it.thumbnailUrl in inlineImageUrls }
         val inlineAudioBlocks = extractCellAudioTracks(cellEl)
+        val endpointChips = if (!isHeader && dedupedImages.isEmpty() && inlineAudioBlocks.isEmpty()) {
+            InfoboxCellStructureParser.parsePureEndpointCell(cellEl, ctx)
+        } else {
+            null
+        }
         return TableCell(
             images = dedupedImages,
             spans = spans,
             blocks = inlineAudioBlocks,
             isHeader = isHeader,
-            semanticTone = tone
+            semanticTone = tone,
+            endpointChips = endpointChips
         )
     }
 

@@ -14,8 +14,10 @@ import cc.thbwiki.reader.data.parser.templates.quote.QuoteTableHandler
 import cc.thbwiki.reader.data.parser.templates.skill.SkillInfoTableHandler
 import cc.thbwiki.reader.data.parser.templates.store.StoreLinksTableHandler
 import cc.thbwiki.reader.data.parser.templates.sysreq.SystemReqTableHandler
+import cc.thbwiki.reader.data.parser.templates.trackinfo.LyricsTrackInfoTableHandler
 import cc.thbwiki.reader.data.parser.templates.tracklist.AlbumTracklistTableHandler
 import cc.thbwiki.reader.data.parser.templates.translationtable.TranslationTableTableHandler
+import cc.thbwiki.reader.data.parser.templates.tt.TranslationTableHandler
 import cc.thbwiki.reader.data.parser.templates.volumeinfo.VolumeInfoTableHandler
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -58,6 +60,8 @@ object TemplateParserRegistry {
     private val tableHandlers: List<TableTemplateHandler> = listOf(
         MusicRoomTableHandler,
         PagePagerTableHandler,
+        TranslationTableHandler,
+        LyricsTrackInfoTableHandler,
         AlbumTracklistTableHandler,
         LyricsTableHandler,
         QuoteTableHandler,

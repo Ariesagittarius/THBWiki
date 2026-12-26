@@ -8,6 +8,7 @@ import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.data.parser.templates.TableTemplateHandler
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
+import cc.thbwiki.reader.data.settings.ThbContentRatingHtmlPreprocessor
 import org.jsoup.nodes.Element
 
 /**
@@ -79,7 +80,8 @@ object VolumeInfoTableHandler : TableTemplateHandler {
                         currentCover = GalleryImage(
                             thumbnailUrl = thumb,
                             fullUrl = ctx.deriveFullImageUrl(thumb),
-                            caption = img.attr("alt").trim()
+                            caption = img.attr("alt").trim(),
+                            contentRating = ThbContentRatingHtmlPreprocessor.extractContentRating(img)
                         )
                     }
                 }

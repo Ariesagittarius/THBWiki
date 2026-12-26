@@ -1,31 +1,31 @@
 package cc.thbwiki.reader.ui.components.templates
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +37,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.BilingualEntry
 import cc.thbwiki.reader.data.model.GalleryImage
+import cc.thbwiki.reader.ui.components.WikiConnectedModeGroup
+import cc.thbwiki.reader.ui.components.expressivePressMotion
+import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import coil.compose.AsyncImage
 
 /**
@@ -59,35 +62,30 @@ fun BilingualSectionView(
     modifier: Modifier = Modifier
 ) {
     val mode = BilingualDisplayModeState.mode
-    val tabs = listOf("中日对照", "仅中译", "仅日文")
+    val reduceMotion = LocalThbReduceMotion.current
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 4.dp)
+            .animateContentSize(
+                animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.defaultSpatialSpec()
+            ),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-            tabs.forEachIndexed { idx, label ->
-                SegmentedButton(
-                    selected = mode == idx,
-                    onClick = { BilingualDisplayModeState.mode = idx },
-                    shape = SegmentedButtonDefaults.itemShape(idx, tabs.size),
-                    label = {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                    }
-                )
-            }
-        }
+        WikiConnectedModeGroup(
+            options = listOf("中日对照", "仅中译", "仅日文"),
+            selectedIndex = mode,
+            onSelect = { BilingualDisplayModeState.mode = it },
+            fillWidth = true,
+            modifier = Modifier.fillMaxWidth()
+        )
 
         entries.forEach { entry ->
             when (entry) {
                 is BilingualEntry.Heading -> {
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -135,6 +133,7 @@ fun BilingualSectionView(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        val mediaInteraction = remember(entry.image.thumbnailUrl) { MutableInteractionSource() }
                         AsyncImage(
                             model = entry.image.thumbnailUrl,
                             contentDescription = entry.captionZh.ifBlank { entry.captionJa },
@@ -142,9 +141,13 @@ fun BilingualSectionView(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 160.dp, max = 260.dp)
-                                .clip(RoundedCornerShape(22.dp))
+                                .expressivePressMotion(mediaInteraction)
+                                .clip(MaterialTheme.shapes.large)
                                 .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                                .clickable { onImageClick(entry.image) }
+                                .clickable(
+                                    interactionSource = mediaInteraction,
+                                    indication = androidx.compose.material3.ripple()
+                                ) { onImageClick(entry.image) }
                         )
                         if (mode != 2 && entry.captionZh.isNotBlank()) {
                             Text(
@@ -169,8 +172,8 @@ fun BilingualSectionView(
 
                 is BilingualEntry.BoxedNote -> {
                     Surface(
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f),
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.42f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -213,7 +216,7 @@ fun BilingualSectionView(
 
                 is BilingualEntry.StageDirection -> {
                     Surface(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = MaterialTheme.shapes.small,
                         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -246,7 +249,7 @@ fun BilingualSectionView(
                         else -> MaterialTheme.colorScheme.onTertiaryContainer
                     }
                     Surface(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier.fillMaxWidth()
                     ) {
@@ -278,34 +281,39 @@ fun BilingualSectionView(
                                 )
                             }
                             if (mode != 1 && entry.ja.isNotBlank()) {
-                                Row(
+                                val showRail = mode == 0 && entry.zh.isNotBlank()
+                                Text(
+                                    text = entry.ja,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = (if (mode == 2) 15.5f else 13.5f * fontScale).sp,
+                                        lineHeight = (if (mode == 2) 25f else 21f * fontScale).sp
+                                    ),
+                                    color = if (mode == 2) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(IntrinsicSize.Min)
-                                ) {
-                                    if (mode == 0 && entry.zh.isNotBlank()) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(2.5.dp)
-                                                .fillMaxHeight()
-                                                .clip(CircleShape)
-                                                .background(badgeBg)
+                                        .then(
+                                            if (showRail) {
+                                                Modifier
+                                                    .drawBehind {
+                                                        val barW = 2.5.dp.toPx()
+                                                        val radius = barW / 2f
+                                                        drawRoundRect(
+                                                            color = badgeBg,
+                                                            topLeft = Offset.Zero,
+                                                            size = Size(barW, size.height),
+                                                            cornerRadius = CornerRadius(radius, radius)
+                                                        )
+                                                    }
+                                                    .padding(start = 12.5.dp)
+                                            } else {
+                                                Modifier
+                                            }
                                         )
-                                        Spacer(Modifier.width(10.dp))
-                                    }
-                                    Text(
-                                        text = entry.ja,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontSize = (if (mode == 2) 15.5f else 13.5f * fontScale).sp,
-                                            lineHeight = (if (mode == 2) 25f else 21f * fontScale).sp
-                                        ),
-                                        color = if (mode == 2) {
-                                            MaterialTheme.colorScheme.onSurface
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        }
-                                    )
-                                }
+                                )
                             }
                         }
                     }
@@ -327,34 +335,39 @@ fun BilingualSectionView(
                             )
                         }
                         if (mode != 1 && entry.ja.isNotBlank()) {
-                            Row(
+                            val railColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
+                            Text(
+                                text = entry.ja,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = (if (mode == 2) 15.5f else 13.5f * fontScale).sp,
+                                    lineHeight = (if (mode == 2) 26f else 22f * fontScale).sp
+                                ),
+                                color = if (mode == 2) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(IntrinsicSize.Min)
-                            ) {
-                                if (mode == 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(2.5.dp)
-                                            .fillMaxHeight()
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f))
+                                    .then(
+                                        if (mode == 0) {
+                                            Modifier
+                                                .drawBehind {
+                                                    val barW = 2.5.dp.toPx()
+                                                    val radius = barW / 2f
+                                                    drawRoundRect(
+                                                        color = railColor,
+                                                        topLeft = Offset.Zero,
+                                                        size = Size(barW, size.height),
+                                                        cornerRadius = CornerRadius(radius, radius)
+                                                    )
+                                                }
+                                                .padding(start = 12.5.dp)
+                                        } else {
+                                            Modifier
+                                        }
                                     )
-                                    Spacer(Modifier.width(10.dp))
-                                }
-                                Text(
-                                    text = entry.ja,
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = (if (mode == 2) 15.5f else 13.5f * fontScale).sp,
-                                        lineHeight = (if (mode == 2) 26f else 22f * fontScale).sp
-                                    ),
-                                    color = if (mode == 2) {
-                                        MaterialTheme.colorScheme.onSurface
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                )
-                            }
+                            )
                         }
                     }
                 }

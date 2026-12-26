@@ -6,6 +6,7 @@ import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.network.ThbWikiSiteConfig
 import cc.thbwiki.reader.data.parser.templates.TemplateContract
 import cc.thbwiki.reader.data.parser.templates.TemplateParseContext
+import cc.thbwiki.reader.data.settings.ThbContentRatingHtmlPreprocessor
 import org.jsoup.nodes.Element
 
 /**
@@ -324,7 +325,12 @@ object MediaEmbedParser {
             val thumbUrl = ctx.extractBestImageUrl(img) ?: return@mapNotNull null
             val fullUrl = ctx.deriveFullImageUrl(thumbUrl)
             val caption = box.selectFirst(".gallerytext")?.text()?.trim().orEmpty()
-            GalleryImage(thumbnailUrl = thumbUrl, fullUrl = fullUrl, caption = caption)
+            GalleryImage(
+                thumbnailUrl = thumbUrl,
+                fullUrl = fullUrl,
+                caption = caption,
+                contentRating = ThbContentRatingHtmlPreprocessor.extractContentRating(img)
+            )
         }
         return if (items.isNotEmpty()) {
             WikiBlock.Gallery(items = items, captionSpans = captionSpans)
@@ -413,7 +419,8 @@ object MediaEmbedParser {
             fullUrl = ctx.deriveFullImageUrl(thumbUrl),
             caption = caption,
             widthPx = wPx,
-            heightPx = hPx
+            heightPx = hPx,
+            contentRating = ThbContentRatingHtmlPreprocessor.extractContentRating(img)
         )
     }
 

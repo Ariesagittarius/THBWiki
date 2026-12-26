@@ -31,6 +31,27 @@ object NavboxParser {
         val (titleText, titleTarget) = extractTitleAndTarget(titleEl, ctx)
         val finalTitle = titleText.ifBlank { "相关导航" }
 
+        val isCollapsed = innerTable.hasClass("mw-collapsed") || navEl.hasClass("mw-collapsed")
+        val isUncollapsed = innerTable.hasClass("uncollapsed") || navEl.hasClass("uncollapsed")
+        val initialExpanded = isUncollapsed && !isCollapsed
+
+        val imageEl = innerTable.selectFirst(
+            "> tbody > tr > td.navbox-image img, > tr > td.navbox-image img, " +
+                "> tbody > tr > td.navbox-imageleft img, > tr > td.navbox-imageleft img"
+        ) ?: innerTable.selectFirst("td.navbox-image img, td.navbox-imageleft img")
+        val rawImageUrl = imageEl?.let { ctx.extractBestImageUrl(it) }
+        val isDecorativeSmallIcon = imageEl != null && run {
+            val urlLower = rawImageUrl.orEmpty().lowercase()
+            val w = imageEl.attr("width").trim().toIntOrNull()
+            val h = imageEl.attr("height").trim().toIntOrNull()
+            urlLower.contains("/template/") ||
+                urlLower.contains("info.png") ||
+                (w != null && w in 1..64) ||
+                (h != null && h in 1..64)
+        }
+        val imageUrl = if (isDecorativeSmallIcon) null else rawImageUrl
+        val imageAlt = if (imageUrl == null) "" else imageEl?.attr("alt")?.trim().orEmpty()
+
         var aboveSpans: List<WikiInlineSpan> = emptyList()
         var belowSpans: List<WikiInlineSpan> = emptyList()
         val sections = mutableListOf<NavboxSection>()
@@ -84,7 +105,10 @@ object NavboxParser {
                 aboveSpans = aboveSpans,
                 belowSpans = belowSpans,
                 sections = listOf(NavboxSection(links = fallbackLinks)),
-                totalLinkCount = fallbackLinks.size
+                totalLinkCount = fallbackLinks.size,
+                initialExpanded = initialExpanded,
+                imageUrl = imageUrl,
+                imageAlt = imageAlt
             )
         }
 
@@ -95,7 +119,10 @@ object NavboxParser {
             aboveSpans = aboveSpans,
             belowSpans = belowSpans,
             sections = sections,
-            totalLinkCount = flatLinks.size
+            totalLinkCount = flatLinks.size,
+            initialExpanded = initialExpanded,
+            imageUrl = imageUrl,
+            imageAlt = imageAlt
         )
     }
 
@@ -108,8 +135,20 @@ object NavboxParser {
 
         if (listEl == null) return emptyList()
 
-        // Check for nested navbox-subgroup tables inside this list cell
-        val directSubTables = listEl.select("> table.navbox-subgroup, > div > table.navbox-subgroup, > table")
+        // Check for nested navbox-subgroup tables inside this list cell (supporting arbitrary div wrappers
+        // without double-matching tables inside deeper nested subgroups).
+        val directSubTables = listEl.select("table.navbox-subgroup, > table").filter { sub ->
+            var p = sub.parent()
+            var nestedInTable = false
+            while (p != null && p !== listEl) {
+                if (p.tagName().equals("table", ignoreCase = true)) {
+                    nestedInTable = true
+                    break
+                }
+                p = p.parent()
+            }
+            !nestedInTable
+        }
         if (directSubTables.isNotEmpty()) {
             val childSections = mutableListOf<NavboxSection>()
             for (subTable in directSubTables) {
@@ -145,7 +184,7 @@ object NavboxParser {
         val titleEl = subTable.selectFirst("> tbody > tr > th.navbox-title, > tr > th.navbox-title")
         val (subTitle, subTarget) = extractTitleAndTarget(titleEl, ctx)
         val isCollapsible = subTable.hasClass("mw-collapsible")
-        val isCollapsed = subTable.hasClass("mw-collapsed")
+        val isCollapsed = subTable.hasClass("mw-collapsed") && !subTable.hasClass("uncollapsed")
 
         val children = mutableListOf<NavboxSection>()
         for (tr in directTableRows(subTable)) {
@@ -225,8 +264,7 @@ object NavboxParser {
 
             val target = ctx.extractWikiTarget(a) ?: continue
             if (target.startsWith("文件:") || target.startsWith("File:") ||
-                target.startsWith("分类:") || target.startsWith("Category:") ||
-                target.startsWith("模板:") || target.startsWith("Template:")
+                target.startsWith("分类:") || target.startsWith("Category:")
             ) continue
             val isRed = a.hasClass("new") || a.attr("href").contains("redlink=1")
             if (seen.add("$label|$target")) {
