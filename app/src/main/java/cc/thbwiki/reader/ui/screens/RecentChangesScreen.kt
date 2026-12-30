@@ -70,11 +70,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import cc.thbwiki.reader.ui.viewmodel.RecentChangesViewModel
+import cc.thbwiki.reader.ui.viewmodel.wikiViewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -110,8 +112,9 @@ import cc.thbwiki.reader.ui.theme.LocalThbDarkTheme
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import cc.thbwiki.reader.ui.theme.rememberThbAdaptiveMetrics
 import kotlinx.coroutines.launch
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
-private object RecentChangesSessionCache {
+internal object RecentChangesSessionCache {
     var filter: RecentChangesFilter = RecentChangesFilter()
     var lastAppliedDefaults: FeedDefaultsSnapshot? = null
     var items: List<RecentChangeEntry> = emptyList()
@@ -143,124 +146,41 @@ fun RecentChangesScreen(
     onOpenUserProfile: (username: String, userId: Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scope = rememberCoroutineScope()
+    val contextScope = androidx.compose.runtime.rememberCoroutineScope()
     val adaptive = rememberThbAdaptiveMetrics()
     val reduceMotion = LocalThbReduceMotion.current
     val isDark = LocalThbDarkTheme.current
     val snackbarHostState = remember { SnackbarHostState() }
     val feedDefaults by repository.userSettings.feedDefaults.collectAsState()
 
-    var filter by remember {
-        val initial = if (RecentChangesSessionCache.lastAppliedDefaults == null) {
-            RecentChangesFilter(
-                days = feedDefaults.recentChangesDays,
-                limit = feedDefaults.recentChangesLimit,
-                hideMinor = feedDefaults.recentChangesHideMinor
-            ).also {
-                RecentChangesSessionCache.filter = it
-                RecentChangesSessionCache.lastAppliedDefaults = feedDefaults
-            }
-        } else {
-            RecentChangesSessionCache.filter
-        }
-        mutableStateOf(initial)
+    val viewModel: RecentChangesViewModel = wikiViewModel { handle ->
+        RecentChangesViewModel(repository, handle)
     }
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val filter = uiState.filter
+    val items = uiState.items
+    val nextContinue = uiState.nextContinue
+    val isLoadingInitial = uiState.isLoadingInitial
+    val isLoadingMore = uiState.isLoadingMore
+    val errorMsg = uiState.errorMsg
+    val loadMoreError = uiState.loadMoreError
+
     LaunchedEffect(feedDefaults) {
-        if (RecentChangesSessionCache.lastAppliedDefaults != feedDefaults) {
-            val updated = filter.copy(
-                days = feedDefaults.recentChangesDays,
-                limit = feedDefaults.recentChangesLimit,
-                hideMinor = feedDefaults.recentChangesHideMinor
-            )
-            filter = updated
-            RecentChangesSessionCache.filter = updated
-            RecentChangesSessionCache.lastAppliedDefaults = feedDefaults
-        }
+        viewModel.applyFeedDefaultsIfChanged(feedDefaults)
     }
-    var items by remember { mutableStateOf(RecentChangesSessionCache.items) }
-    var nextContinue by remember { mutableStateOf(RecentChangesSessionCache.nextContinue) }
-    var isLoadingInitial by remember { mutableStateOf(RecentChangesSessionCache.items.isEmpty()) }
-    var isLoadingMore by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var loadMoreError by remember { mutableStateOf<String?>(null) }
-    var refreshNonce by remember { mutableIntStateOf(0) }
 
     var activeDiffTarget by remember { mutableStateOf<RevisionDiffTarget?>(null) }
 
     val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = RecentChangesSessionCache.scrollIndex,
-        initialFirstVisibleItemScrollOffset = RecentChangesSessionCache.scrollOffset
+        initialFirstVisibleItemIndex = uiState.scrollIndex,
+        initialFirstVisibleItemScrollOffset = uiState.scrollOffset
     )
     DisposableEffect(Unit) {
         onDispose {
-            RecentChangesSessionCache.filter = filter
-            RecentChangesSessionCache.items = items
-            RecentChangesSessionCache.nextContinue = nextContinue
-            RecentChangesSessionCache.scrollIndex = listState.firstVisibleItemIndex
-            RecentChangesSessionCache.scrollOffset = listState.firstVisibleItemScrollOffset
-        }
-    }
-
-    LaunchedEffect(filter, refreshNonce) {
-        val reqKey = filter.cacheKey
-        if (refreshNonce == 0 &&
-            RecentChangesSessionCache.lastLoadedKey == reqKey &&
-            items.isNotEmpty()
-        ) {
-            isLoadingInitial = false
-            return@LaunchedEffect
-        }
-        isLoadingInitial = true
-        errorMsg = null
-        loadMoreError = null
-        runCatching {
-            repository.fetchRecentChangesPage(
-                filter = filter,
-                continueToken = null,
-                limit = filter.effectiveLimit
+            viewModel.saveScrollPosition(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset
             )
-        }.onSuccess { page ->
-            items = page.items
-            nextContinue = page.nextContinue
-            RecentChangesSessionCache.items = page.items
-            RecentChangesSessionCache.nextContinue = page.nextContinue
-            RecentChangesSessionCache.lastLoadedKey = reqKey
-            if (listState.firstVisibleItemIndex > 0) {
-                listState.scrollToItem(0, 0)
-            }
-        }.onFailure { e ->
-            errorMsg = NetworkErrorFormatter.format(e, "全站近期更改").toCompactMessage()
-        }
-        isLoadingInitial = false
-    }
-
-    fun loadMore() {
-        val token = nextContinue ?: return
-        if (isLoadingMore || isLoadingInitial) return
-        val activeFilter = filter
-        scope.launch {
-            isLoadingMore = true
-            loadMoreError = null
-            runCatching {
-                repository.fetchRecentChangesPage(
-                    filter = activeFilter,
-                    continueToken = token,
-                    limit = activeFilter.effectiveLimit
-                )
-            }.onSuccess { page ->
-                if (activeFilter == filter) {
-                    val seen = items.mapTo(HashSet()) { "${it.rcId}_${it.revId}_${it.timestampIso}" }
-                    val fresh = page.items.filter { "${it.rcId}_${it.revId}_${it.timestampIso}" !in seen }
-                    val merged = items + fresh
-                    items = merged
-                    nextContinue = if (page.nextContinue == token || fresh.isEmpty()) null else page.nextContinue
-                    RecentChangesSessionCache.items = merged
-                    RecentChangesSessionCache.nextContinue = nextContinue
-                }
-            }.onFailure { e ->
-                loadMoreError = NetworkErrorFormatter.format(e, "更多近期更改").toCompactMessage()
-            }
-            isLoadingMore = false
         }
     }
 
@@ -272,9 +192,9 @@ fun RecentChangesScreen(
             total > 0 && lastVisible >= total - 5
         }
     }
-    LaunchedEffect(shouldLoadMore, nextContinue) {
+    LaunchedEffect(shouldLoadMore, nextContinue, loadMoreError) {
         if (shouldLoadMore && nextContinue != null && loadMoreError == null) {
-            loadMore()
+            viewModel.loadMore()
         }
     }
 
@@ -330,7 +250,7 @@ fun RecentChangesScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { refreshNonce += 1 }) {
+                    IconButton(onClick = { viewModel.refresh() }) {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
                             contentDescription = "刷新最近更改"
@@ -375,7 +295,7 @@ fun RecentChangesScreen(
                             onSelect = { idx ->
                                 val mainOnly = idx == 1
                                 if (filter.mainNamespaceOnly != mainOnly) {
-                                    filter = filter.copy(mainNamespaceOnly = mainOnly)
+                                    viewModel.updateFilter(filter.copy(mainNamespaceOnly = mainOnly))
                                 }
                             },
                             compact = true
@@ -384,7 +304,7 @@ fun RecentChangesScreen(
 
                     FilterChip(
                         selected = filter.hideBots,
-                        onClick = { filter = filter.copy(hideBots = !filter.hideBots) },
+                        onClick = { viewModel.updateFilter(filter.copy(hideBots = !filter.hideBots)) },
                         label = {
                             Text(
                                 text = "过滤机器人",
@@ -418,7 +338,7 @@ fun RecentChangesScreen(
 
                     FilterChip(
                         selected = filter.hideMinor,
-                        onClick = { filter = filter.copy(hideMinor = !filter.hideMinor) },
+                        onClick = { viewModel.updateFilter(filter.copy(hideMinor = !filter.hideMinor)) },
                         label = {
                             Text(
                                 text = "隐藏小编辑",
@@ -454,11 +374,13 @@ fun RecentChangesScreen(
                     FilterChip(
                         selected = editsSelected,
                         onClick = {
-                            filter = if (editsSelected) {
-                                filter.copy(editsAndNewOnly = false, newPagesOnly = false)
-                            } else {
-                                filter.copy(editsAndNewOnly = true, newPagesOnly = false)
-                            }
+                            viewModel.updateFilter(
+                                if (editsSelected) {
+                                    filter.copy(editsAndNewOnly = false, newPagesOnly = false)
+                                } else {
+                                    filter.copy(editsAndNewOnly = true, newPagesOnly = false)
+                                }
+                            )
                         },
                         label = {
                             Text(
@@ -495,9 +417,11 @@ fun RecentChangesScreen(
                         selected = filter.newPagesOnly,
                         onClick = {
                             val nextNew = !filter.newPagesOnly
-                            filter = filter.copy(
-                                newPagesOnly = nextNew,
-                                editsAndNewOnly = if (nextNew) true else filter.editsAndNewOnly
+                            viewModel.updateFilter(
+                                filter.copy(
+                                    newPagesOnly = nextNew,
+                                    editsAndNewOnly = if (nextNew) true else filter.editsAndNewOnly
+                                )
                             )
                         },
                         label = {
@@ -603,7 +527,7 @@ fun RecentChangesScreen(
                                             color = MaterialTheme.colorScheme.onSurface,
                                             textAlign = TextAlign.Center
                                         )
-                                        FilledTonalButton(onClick = { refreshNonce += 1 }) {
+                                        FilledTonalButton(onClick = { viewModel.refresh() }) {
                                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(17.dp))
                                             Spacer(Modifier.width(6.dp))
                                             Text("重新加载")
@@ -659,10 +583,12 @@ fun RecentChangesScreen(
                                         )
                                         TextButton(
                                             onClick = {
-                                                filter = RecentChangesFilter(
-                                                    days = feedDefaults.recentChangesDays,
-                                                    limit = feedDefaults.recentChangesLimit,
-                                                    hideMinor = feedDefaults.recentChangesHideMinor
+                                                viewModel.updateFilter(
+                                                    RecentChangesFilter(
+                                                        days = feedDefaults.recentChangesDays,
+                                                        limit = feedDefaults.recentChangesLimit,
+                                                        hideMinor = feedDefaults.recentChangesHideMinor
+                                                    )
                                                 )
                                             }
                                         ) {
@@ -749,13 +675,13 @@ fun RecentChangesScreen(
                                                         style = MaterialTheme.typography.labelSmall,
                                                         color = MaterialTheme.colorScheme.error
                                                     )
-                                                    TextButton(onClick = { loadMore() }) {
+                                                    TextButton(onClick = { viewModel.loadMore() }) {
                                                         Text("重试加载")
                                                     }
                                                 }
                                             }
                                             nextContinue != null -> {
-                                                TextButton(onClick = { loadMore() }) {
+                                                TextButton(onClick = { viewModel.loadMore() }) {
                                                     Text("加载更早更改")
                                                 }
                                             }
@@ -795,7 +721,7 @@ fun RecentChangesScreen(
                 onOpenUserProfile(username, userId)
             },
             onBrowserLaunchFailed = {
-                scope.launch { snackbarHostState.showSnackbar("未找到可用的外部浏览器") }
+                contextScope.launch { snackbarHostState.showSnackbar("未找到可用的外部浏览器") }
             }
         )
     }
@@ -912,7 +838,7 @@ private fun RecentChangeSegmentedRow(
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.5.sp,
-                            fontFamily = if (entry.hasRevisionDiff) FontFamily.Monospace else FontFamily.Default
+                            fontFamily = if (entry.hasRevisionDiff) ThbCodeFontFamily else FontFamily.Default
                         ),
                         color = diffFg,
                         maxLines = 1,

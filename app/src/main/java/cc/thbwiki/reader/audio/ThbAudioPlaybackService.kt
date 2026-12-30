@@ -31,9 +31,18 @@ class ThbAudioPlaybackService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_PLAY_PAUSE -> InlineAudioController.toggleCurrentPlayPause()
-            ACTION_PREV -> InlineAudioController.skipToPrevious()
-            ACTION_NEXT -> InlineAudioController.skipToNext()
+            ACTION_PLAY_PAUSE -> {
+                promoteForegroundIfActive()
+                InlineAudioController.toggleCurrentPlayPause()
+            }
+            ACTION_PREV -> {
+                promoteForegroundIfActive()
+                InlineAudioController.skipToPrevious()
+            }
+            ACTION_NEXT -> {
+                promoteForegroundIfActive()
+                InlineAudioController.skipToNext()
+            }
             ACTION_STOP -> {
                 InlineAudioController.stop()
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -43,6 +52,35 @@ class ThbAudioPlaybackService : Service() {
         }
         updateNotification()
         return START_NOT_STICKY
+    }
+
+    /**
+     * Android 17 (API 37) background audio hardening requires an active foreground service
+     * before interacting with audio focus/playback from the background (e.g. tapping Play/Next
+     * on a detached notification). Promote immediately before invoking [InlineAudioController].
+     */
+    private fun promoteForegroundIfActive() {
+        val state = InlineAudioController.state.value
+        val token = InlineAudioController.mediaSessionToken() ?: return
+        if (state.activeUrl.isNullOrBlank()) return
+        val notification = buildNotification(
+            title = state.title.ifBlank { "THBWiki 音乐室" },
+            subtitle = state.artist.ifBlank { "东方Project 原声音乐" },
+            isPlaying = true,
+            hasPlaylist = InlineAudioController.hasMultipleTracks(),
+            token = token
+        )
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }
     }
 
     override fun onDestroy() {
@@ -165,21 +203,19 @@ class ThbAudioPlaybackService : Service() {
         val mediaStyle = Notification.MediaStyle()
             .setMediaSession(token)
             .setShowActionsInCompactView(*compactIndices)
-
         builder.style = mediaStyle
         return builder.build()
     }
 
     private fun servicePendingIntent(action: String, requestCode: Int): PendingIntent {
         val intent = Intent(this, ThbAudioPlaybackService::class.java).setAction(action)
-        return PendingIntent.getService(
-            this,
-            requestCode,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        return if (action != ACTION_STOP && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            PendingIntent.getForegroundService(this, requestCode, intent, flags)
+        } else {
+            PendingIntent.getService(this, requestCode, intent, flags)
+        }
     }
-
     private fun ensureChannel() {
         val nm = getSystemService(NotificationManager::class.java) ?: return
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {

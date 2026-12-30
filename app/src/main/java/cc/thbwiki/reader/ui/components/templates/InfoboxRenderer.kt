@@ -57,6 +57,10 @@ import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.ui.components.ExpressiveExternalLinkChip
 import cc.thbwiki.reader.ui.components.ExpressiveExternalLinkChipGroup
 import cc.thbwiki.reader.ui.components.ExternalLinkExtractor
+import cc.thbwiki.reader.data.music.MusicPlatformSearchHelper
+import cc.thbwiki.reader.data.music.MusicSearchKind
+import cc.thbwiki.reader.ui.components.LocalMusicSearchRequester
+import cc.thbwiki.reader.ui.components.MusicSearchTonalPillButton
 import cc.thbwiki.reader.ui.components.TouhouSparkleIcon
 import cc.thbwiki.reader.ui.components.WikiBlockView
 import cc.thbwiki.reader.ui.components.WikiRichText
@@ -82,6 +86,8 @@ fun InfoboxEditorialBlock(
     var expanded by rememberSaveable { mutableStateOf(false) }
     val initialRows = remember(infobox.rows) { infobox.rows.take(6) }
     val extraRows = remember(infobox.rows) { if (infobox.rows.size > 6) infobox.rows.drop(6) else emptyList() }
+    val onRequestMusicSearch = LocalMusicSearchRequester.current
+    val musicSearchRequest = remember(infobox) { MusicPlatformSearchHelper.fromInfobox(infobox) }
     val reduceMotion = LocalThbReduceMotion.current
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
@@ -96,22 +102,34 @@ fun InfoboxEditorialBlock(
         border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
     ) {
         Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-            if (infobox.title.isNotBlank()) {
+            if (infobox.title.isNotBlank() || (onRequestMusicSearch != null && musicSearchRequest != null)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    TouhouSparkleIcon(
-                        size = 13.dp,
-                        color = MaterialTheme.colorScheme.tertiary
-                    )
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = infobox.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary
-                    )
+                    if (infobox.title.isNotBlank()) {
+                        TouhouSparkleIcon(
+                            size = 13.dp,
+                            color = MaterialTheme.colorScheme.tertiary
+                        )
+                        Spacer(Modifier.width(7.dp))
+                        Text(
+                            text = infobox.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        Spacer(Modifier.weight(1f))
+                    }
+                    if (onRequestMusicSearch != null && musicSearchRequest != null) {
+                        Spacer(Modifier.width(8.dp))
+                        MusicSearchTonalPillButton(
+                            label = if (musicSearchRequest.kind == MusicSearchKind.ALBUM) "搜专辑" else "搜歌",
+                            onClick = { onRequestMusicSearch(musicSearchRequest) }
+                        )
+                    }
                 }
             }
 

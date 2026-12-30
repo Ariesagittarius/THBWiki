@@ -37,7 +37,8 @@ import java.io.IOException
 class ArticleEditorRepository(
     private val apiClient: ThbWikiApiClient,
     private val authRepository: AuthRepository,
-    val draftStore: EditorDraftStore
+    val draftStore: EditorDraftStore,
+    val previewCache: EditorPreviewCache = EditorPreviewCache()
 ) {
     companion object {
         fun buildFetchWikitextParams(
@@ -49,7 +50,7 @@ class ArticleEditorRepository(
             return buildMap {
                 put("action", "query")
                 put("titles", cleanTitle)
-                put("prop", "revisions")
+                put("prop", "revisions|info")
                 put("rvprop", "content|timestamp|ids")
                 put("rvslots", "main")
                 put("curtimestamp", "1")
@@ -71,10 +72,11 @@ class ArticleEditorRepository(
                 "action" to "parse",
                 "title" to cleanTitle,
                 "text" to wikitext,
+                "uselang" to ThbWikiApiClient.DEFAULT_API_USELANG,
                 "pst" to "1",
-                "prop" to "text",
+                "preview" to "1",
+                "prop" to "text|sections|categories|links|limitreportdata",
                 "disableeditsection" to "1",
-                "disablelimitreport" to "1",
                 "disabletoc" to "1",
                 "contentmodel" to "wikitext"
             )
@@ -91,7 +93,8 @@ class ArticleEditorRepository(
             baseTimestamp: String? = null,
             startTimestamp: String? = null,
             captchaAnswer: EditorCaptchaAnswer? = null,
-            assertUser: Boolean = true
+            assertUser: Boolean = true,
+            createOnly: Boolean = false
         ): Map<String, String> {
             val cleanTitle = title.trim()
             require(cleanTitle.isNotEmpty()) { "词条标题不能为空" }
@@ -101,7 +104,7 @@ class ArticleEditorRepository(
                 put("title", cleanTitle)
                 put("text", text)
                 put("summary", summary.trim())
-                if (minor) {
+                if (minor && !createOnly) {
                     put("minor", "1")
                 } else {
                     put("notminor", "1")
@@ -109,11 +112,15 @@ class ArticleEditorRepository(
                 watchlist.trim().takeIf { it.isNotEmpty() }?.let { wl ->
                     put("watchlist", wl)
                 }
-                section?.trim()?.takeIf { it.isNotEmpty() }?.let { sec ->
-                    put("section", sec)
-                }
-                baseTimestamp?.trim()?.takeIf { it.isNotEmpty() }?.let { ts ->
-                    put("basetimestamp", ts)
+                if (!createOnly) {
+                    section?.trim()?.takeIf { it.isNotEmpty() }?.let { sec ->
+                        put("section", sec)
+                    }
+                    baseTimestamp?.trim()?.takeIf { it.isNotEmpty() }?.let { ts ->
+                        put("basetimestamp", ts)
+                    }
+                } else {
+                    put("createonly", "1")
                 }
                 startTimestamp?.trim()?.takeIf { it.isNotEmpty() }?.let { ts ->
                     put("starttimestamp", ts)
@@ -147,6 +154,8 @@ class ArticleEditorRepository(
 
             val resolvedTitle = pageObj["title"]?.jsonPrimitive?.contentOrNull
                 ?.trim()?.takeIf { it.isNotEmpty() } ?: requestedTitle.trim()
+            val contentModel = pageObj["contentmodel"]?.jsonPrimitive?.contentOrNull
+                ?.trim()?.takeIf { it.isNotEmpty() }
             val isMissing = pageObj["missing"]?.jsonPrimitive?.booleanOrNull == true ||
                 pageObj["missing"]?.jsonPrimitive?.contentOrNull.equals("true", ignoreCase = true)
             if (isMissing) {
@@ -159,7 +168,8 @@ class ArticleEditorRepository(
                     wikitext = "",
                     baseTimestamp = null,
                     startTimestamp = startTimestamp,
-                    isNewPage = true
+                    isNewPage = true,
+                    contentModel = contentModel
                 )
             }
 
@@ -169,6 +179,8 @@ class ArticleEditorRepository(
             val baseTimestamp = revObj?.get("timestamp")?.jsonPrimitive?.contentOrNull
                 ?.trim()?.takeIf { it.isNotEmpty() }
             val mainSlot = revObj?.get("slots")?.jsonObject?.get("main")?.jsonObject
+            val slotContentModel = mainSlot?.get("contentmodel")?.jsonPrimitive?.contentOrNull
+                ?.trim()?.takeIf { it.isNotEmpty() }
             val content = mainSlot?.get("content")?.jsonPrimitive?.contentOrNull
                 ?: revObj?.get("content")?.jsonPrimitive?.contentOrNull
                 ?: ""
@@ -182,7 +194,8 @@ class ArticleEditorRepository(
                 wikitext = content,
                 baseTimestamp = baseTimestamp,
                 startTimestamp = startTimestamp,
-                isNewPage = false
+                isNewPage = false,
+                contentModel = slotContentModel ?: contentModel
             )
         }
 
@@ -201,7 +214,12 @@ class ArticleEditorRepository(
                 ) {
                     throw MediaWikiApiException(code = code, info = info.ifBlank { code })
                 }
-                return mapEditErrorCode(code = code, info = info, extraObj = errObj)
+                return mapEditErrorCode(
+                    code = code,
+                    info = info,
+                    requestedTitle = requestedTitle,
+                    extraObj = errObj
+                )
             }
 
             val editObj = root["edit"]?.jsonObject
@@ -310,7 +328,12 @@ class ArticleEditorRepository(
                     ?: ""
             )
             if (editCode.isNotBlank()) {
-                return mapEditErrorCode(code = editCode, info = fallbackInfo, extraObj = editObj)
+                return mapEditErrorCode(
+                    code = editCode,
+                    info = fallbackInfo,
+                    requestedTitle = requestedTitle,
+                    extraObj = editObj
+                )
             }
             return EditSubmitOutcome.Failure(
                 code = resultStatus.lowercase().ifBlank { "edit_failed" },
@@ -321,10 +344,16 @@ class ArticleEditorRepository(
         private fun mapEditErrorCode(
             code: String,
             info: String,
+            requestedTitle: String = "",
             extraObj: JsonObject? = null
         ): EditSubmitOutcome {
             val lower = code.lowercase()
             return when {
+                lower == "articleexists" -> EditSubmitOutcome.ArticleAlreadyExists(
+                    title = requestedTitle.trim(),
+                    message = "在你起草期间，页面「${requestedTitle.trim()}」已被其他编者抢先创建。为避免覆盖他人内容，本次新建提交已安全中止且本地草稿已完整保留；你可以先查看已创建的页面，或复制草稿后载入最新源码进行合并。"
+                )
+
                 lower == "editconflict" -> EditSubmitOutcome.EditConflict(
                     message = "在你编辑期间该页面已被其他编者修改，发生了编辑冲突。本地草稿已完整保留，建议复制改动后重新载入最新源码再合并提交。"
                 )
@@ -363,6 +392,21 @@ class ArticleEditorRepository(
                 lower == "protectedpage" || lower == "cascadeprotected" -> EditSubmitOutcome.Failure(
                     code = code,
                     message = "该页面处于保护状态，当前账号暂无编辑权限（本地草稿已保留）。"
+                )
+
+                lower == "protectedtitle" -> EditSubmitOutcome.Failure(
+                    code = code,
+                    message = "该标题处于创建保护状态，当前账号暂无权限创建此页面（本地草稿已保留）。"
+                )
+
+                lower == "cantcreate" || lower == "cantcreate-anon" -> EditSubmitOutcome.Failure(
+                    code = code,
+                    message = "当前账号缺少创建此页面所需的 MediaWiki 权限（本地草稿已保留）。"
+                )
+
+                lower == "titleblacklist-forbidden" -> EditSubmitOutcome.Failure(
+                    code = code,
+                    message = cleanHtmlSnippet(info).ifBlank { "该页面标题命中站点标题黑名单，无法创建（本地草稿已保留）。" }
                 )
 
                 lower == "readonly" -> EditSubmitOutcome.Failure(
@@ -539,23 +583,62 @@ class ArticleEditorRepository(
 
     suspend fun previewWikitext(
         title: String,
-        wikitext: String
+        wikitext: String,
+        section: String? = null,
+        singleSectionOnly: Boolean = false,
+        forceRefresh: Boolean = false
     ): EditorPreviewResult {
-        val params = buildPreviewParseParams(title = title, wikitext = wikitext)
-        val root = apiClient.postFormJson(params)
-        checkApiError(root)
-        val html = root["parse"]?.jsonObject
-            ?.get("text")?.jsonPrimitive?.contentOrNull
-            .orEmpty()
-        if (html.isBlank()) {
-            return EditorPreviewResult(html = "", blocks = emptyList(), footnotes = emptyMap())
-        }
-        val parsed = WikiHtmlParser.parse(html)
-        return EditorPreviewResult(
-            html = html,
-            blocks = parsed.blocks,
-            footnotes = parsed.footnotes
+        val cacheKey = previewCache.buildKey(
+            title = title,
+            section = section,
+            wikitext = wikitext,
+            singleSectionOnly = singleSectionOnly
         )
+        if (!forceRefresh) {
+            previewCache.get(cacheKey)?.let { return it }
+        }
+        val params = buildPreviewParseParams(title = title, wikitext = wikitext)
+        val netStartNs = System.nanoTime()
+        val root = apiClient.postFormJson(params)
+        val networkDurationMs = ((System.nanoTime() - netStartNs) / 1_000_000L).coerceAtLeast(0L)
+        checkApiError(root)
+        val parseObj = root["parse"]?.jsonObject
+        val html = parseObj?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+        val serverDiagnostics = if (parseObj != null) {
+            parsePreviewDiagnostics(parseObj)
+        } else {
+            EditorPreviewDiagnostics()
+        }
+        val result = if (html.isBlank()) {
+            EditorPreviewResult(
+                html = "",
+                blocks = emptyList(),
+                footnotes = emptyMap(),
+                diagnostics = serverDiagnostics
+            )
+        } else {
+            val parseStartNs = System.nanoTime()
+            val parsed = WikiHtmlParser.parse(html)
+            val parseDurationMs = ((System.nanoTime() - parseStartNs) / 1_000_000L).coerceAtLeast(1L)
+            val (appMetrics, appBadge) = computeAppParseDiagnostics(
+                html = html,
+                blocks = parsed.blocks,
+                parseDurationMs = parseDurationMs,
+                networkDurationMs = networkDurationMs,
+                footnoteCount = parsed.footnotes.size
+            )
+            EditorPreviewResult(
+                html = html,
+                blocks = parsed.blocks,
+                footnotes = parsed.footnotes,
+                diagnostics = serverDiagnostics.copy(
+                    appParseMetrics = appMetrics,
+                    appParseSummaryBadge = appBadge
+                )
+            )
+        }
+        previewCache.put(cacheKey, result)
+        return result
     }
 
     /**
@@ -575,13 +658,14 @@ class ArticleEditorRepository(
         section: String? = null,
         baseTimestamp: String? = null,
         startTimestamp: String? = null,
-        captchaAnswer: EditorCaptchaAnswer? = null
+        captchaAnswer: EditorCaptchaAnswer? = null,
+        createOnly: Boolean = false
     ): EditSubmitOutcome {
         val currentUser = authRepository.currentUser
         val decision = EditSubmissionPolicy.evaluate(
             title = title,
             user = currentUser,
-            section = section
+            section = if (createOnly) null else section
         )
         if (decision is EditSubmissionDecision.WebOnlyRestricted) {
             return EditSubmitOutcome.RestrictedToWebEditor(
@@ -597,13 +681,14 @@ class ArticleEditorRepository(
                     text = text,
                     token = csrfToken,
                     summary = summary,
-                    minor = minor,
+                    minor = if (createOnly) false else minor,
                     watchlist = watchlist,
-                    section = section,
-                    baseTimestamp = baseTimestamp,
+                    section = if (createOnly) null else section,
+                    baseTimestamp = if (createOnly) null else baseTimestamp,
                     startTimestamp = startTimestamp,
                     captchaAnswer = captchaAnswer,
-                    assertUser = true
+                    assertUser = true,
+                    createOnly = createOnly
                 )
                 val root = apiClient.postFormJson(params)
                 parseEditResponse(root = root, requestedTitle = title)
@@ -623,6 +708,13 @@ class ArticleEditorRepository(
                     e.code.equals("assertuserfailed", ignoreCase = true) -> {
                     EditSubmitOutcome.SessionExpired(
                         message = "当前登录态已过期，请重新登录 THBWiki 账号后继续发布（草稿已完整保留）。"
+                    )
+                }
+
+                e.code.equals("articleexists", ignoreCase = true) -> {
+                    EditSubmitOutcome.ArticleAlreadyExists(
+                        title = title.trim(),
+                        message = "在你起草期间，页面「${title.trim()}」已被其他编者抢先创建。本地草稿已完整保留，可查看已创建页面或复制草稿合并。"
                     )
                 }
 

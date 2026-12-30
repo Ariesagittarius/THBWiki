@@ -1,6 +1,7 @@
 package cc.thbwiki.reader.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
+import android.os.Build
+import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -60,6 +62,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.toArgb
@@ -69,6 +72,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.isCrossWindowBlurEnabled
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -83,6 +88,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -98,6 +104,7 @@ import cc.thbwiki.reader.data.model.WikiNamespace
 import cc.thbwiki.reader.data.model.WikiPageSummary
 import cc.thbwiki.reader.ui.components.templates.LatexDisplayMathCard
 import cc.thbwiki.reader.ui.components.templates.LatexMathEngine
+import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import cc.thbwiki.reader.ui.theme.ThbColors
 import coil.compose.AsyncImage
 
@@ -433,7 +440,6 @@ fun WikiRichText(
 ) {
     val segments = remember(spans) { splitRichSegments(spans) }
     var activeTooltip by remember(spans) { mutableStateOf<String?>(null) }
-    var lastTooltipText by remember(spans) { mutableStateOf("") }
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         segments.forEach { segment ->
@@ -458,45 +464,43 @@ fun WikiRichText(
                         onExternalLinkClick = onExternalLinkClick,
                         onFootnoteClick = onFootnoteClick,
                         onTooltipToggle = { hint ->
-                            if (activeTooltip == hint) {
-                                activeTooltip = null
-                            } else {
-                                lastTooltipText = hint
-                                activeTooltip = hint
-                            }
+                            activeTooltip = if (activeTooltip == hint) null else hint
                         }
                     )
                 }
             }
         }
-        AnimatedVisibility(
+        CapturedAnimatedVisibility(
             visible = activeTooltip != null,
             enter = wikiExpandTransition(),
             exit = wikiCollapseTransition()
         ) {
-            Surface(
-                shape = MaterialTheme.shapes.small,
-                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { activeTooltip = null }
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            val tooltipText = activeTooltip
+            if (tooltipText != null) {
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.85f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { activeTooltip = null }
                 ) {
-                    Text(
-                        text = "注释提示",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onTertiaryContainer
-                    )
-                    Text(
-                        text = lastTooltipText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = (12.5f * fontScale).sp),
-                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "注释提示",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        Text(
+                            text = tooltipText,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = (12.5f * fontScale).sp),
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
         }
@@ -547,23 +551,6 @@ private fun WikiRichTextInlineSegment(
     val mathTextSizePx = with(density) { (scaledFontSize * 1.06f).toPx() }
     val mathPadPx = with(density) { 2.dp.roundToPx() }
     val onSurfaceArgb = defaultTextColor.toArgb()
-
-    val maxInlineScale = remember(spans) {
-        var maxScale = 1f
-        for (span in spans) {
-            val s = when (span) {
-                is WikiInlineSpan.Text -> when {
-                    kotlin.math.abs(span.fontScale - 1f) > 0.04f -> span.fontScale
-                    span.large -> 1.18f
-                    else -> 1f
-                }
-                is WikiInlineSpan.Link -> span.fontScale
-                else -> 1f
-            }
-            if (s > maxScale) maxScale = s
-        }
-        maxScale
-    }
 
     val (annotated, scopeRanges, inlineContent) = remember(
         spans,
@@ -648,7 +635,7 @@ private fun WikiRichTextInlineSegment(
                                 fontWeight = resolvedWeight,
                                 fontStyle = if (span.italic) FontStyle.Italic else FontStyle.Normal,
                                 textDecoration = decoration,
-                                fontFamily = if (span.code) FontFamily.Monospace else null,
+                                fontFamily = if (span.code) ThbCodeFontFamily else null,
                                 background = resolvedBg,
                                 fontSize = resolvedSize,
                                 baselineShift = resolvedShift,
@@ -821,7 +808,7 @@ private fun WikiRichTextInlineSegment(
                                 color = onSurface,
                                 background = surfaceHighest,
                                 fontWeight = FontWeight.SemiBold,
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = ThbCodeFontFamily,
                                 fontSize = (scaledFontSize * 0.88f)
                             )
                         ) {
@@ -1039,14 +1026,19 @@ private fun WikiRichTextInlineSegment(
     }
 
     val resolvedLineHeight = if (style.lineHeight.isSpecified) {
-        val lineFactor = if (maxInlineScale > 1.25f) maxInlineScale.coerceAtMost(2.0f) else 1f
-        style.lineHeight * fontScale * lineFactor
+        style.lineHeight * fontScale
     } else {
         style.lineHeight
     }
+    val perLineHeightStyle = (style.lineHeightStyle ?: LineHeightStyle.Default).copy(
+        alignment = LineHeightStyle.Alignment.Center,
+        trim = LineHeightStyle.Trim.None,
+        mode = LineHeightStyle.Mode.PerLine
+    )
     val scaledStyle = style.copy(
         fontSize = scaledFontSize,
         lineHeight = resolvedLineHeight,
+        lineHeightStyle = perLineHeightStyle,
         color = defaultTextColor
     )
 
@@ -1171,6 +1163,41 @@ private fun adaptInlineColorForTheme(color: Color, isDarkTheme: Boolean): Color 
 }
 
 /**
+ * Builds Compose 1.13 native cross-window blur [DialogProperties] with graceful fallback
+ * when [WindowInfo.isCrossWindowBlurEnabled] is false (pre-Android 12, battery saver,
+ * accessibility transparency-off, or reduce-motion).
+ */
+@Composable
+fun rememberThbDialogProperties(
+    usePlatformDefaultWidth: Boolean = true,
+    blurBehindRadius: Dp = 18.dp,
+    blurredScrimAlpha: Float = 0.42f,
+    fallbackScrimAlpha: Float = 0.56f,
+    windowShape: Shape? = null
+): DialogProperties {
+    val windowInfo = LocalWindowInfo.current
+    val reduceMotion = LocalThbReduceMotion.current
+    val blurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+        !reduceMotion &&
+        windowInfo.isCrossWindowBlurEnabled
+    return remember(
+        usePlatformDefaultWidth,
+        blurBehindRadius,
+        blurredScrimAlpha,
+        fallbackScrimAlpha,
+        windowShape,
+        blurEnabled
+    ) {
+        DialogProperties(
+            usePlatformDefaultWidth = usePlatformDefaultWidth,
+            blurBehindRadius = if (blurEnabled) blurBehindRadius else Dp.Unspecified,
+            scrimAlpha = if (blurEnabled) blurredScrimAlpha else fallbackScrimAlpha,
+            windowShape = windowShape
+        )
+    }
+}
+
+/**
  * Full-screen pinch-to-zoom & pan native image viewer for Touhou portraits and gallery artwork.
  */
 @Composable
@@ -1180,15 +1207,31 @@ fun FullscreenImageViewerDialog(
 ) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
+    val dialogProperties = rememberThbDialogProperties(
+        usePlatformDefaultWidth = false,
+        blurBehindRadius = 20.dp,
+        blurredScrimAlpha = 0.65f,
+        fallbackScrimAlpha = 0.85f
+    )
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = dialogProperties
     ) {
+        val primaryUrl = image.fullUrl.ifBlank { image.thumbnailUrl }
+        val fallbackUrl = image.thumbnailUrl.takeIf { it.isNotBlank() && it != primaryUrl }
+        var useFallback by remember(image) { mutableStateOf(false) }
+        val activeModel = if (useFallback && fallbackUrl != null) fallbackUrl else primaryUrl
+        val isSvgImage = remember(image) {
+            val cleanFull = image.fullUrl.substringBefore('?').lowercase()
+            val cleanThumb = image.thumbnailUrl.substringBefore('?').lowercase()
+            cleanFull.endsWith(".svg") || cleanThumb.endsWith(".svg") || cleanThumb.contains(".svg/")
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xEE120F11))
+                .background(if (isSvgImage) Color(0xF5F4F5F8) else Color(0xEE120F11))
                 .pointerInput(Unit) {
                     detectTransformGestures { _, pan, zoom, _ ->
                         val newScale = (scale * zoom).coerceIn(1f, 5f)
@@ -1214,9 +1257,14 @@ fun FullscreenImageViewerDialog(
                 }
         ) {
             AsyncImage(
-                model = image.fullUrl.ifBlank { image.thumbnailUrl },
+                model = activeModel,
                 contentDescription = image.caption,
                 contentScale = ContentScale.Fit,
+                onError = {
+                    if (!useFallback && fallbackUrl != null) {
+                        useFallback = true
+                    }
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {

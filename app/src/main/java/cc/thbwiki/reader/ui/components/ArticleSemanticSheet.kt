@@ -41,7 +41,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,7 +59,6 @@ import cc.thbwiki.reader.data.model.SmwFilterCondition
 import cc.thbwiki.reader.data.model.SmwOperator
 import cc.thbwiki.reader.data.model.SmwPivotRequest
 import cc.thbwiki.reader.data.model.SubjectSemanticProperty
-import cc.thbwiki.reader.data.repository.WikiRepository
 
 /**
  * Self-contained Material 3 sheet displaying a THBWiki page's SMW semantic properties
@@ -68,11 +68,14 @@ import cc.thbwiki.reader.data.repository.WikiRepository
 @Composable
 fun ArticleSemanticSheet(
     articleTitle: String,
-    repository: WikiRepository,
+    fetchProperties: suspend (String) -> List<SubjectSemanticProperty>,
     onDismiss: () -> Unit,
     onPivotSearch: (SmwPivotRequest) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
     var isLoading by remember(articleTitle) { mutableStateOf(true) }
     var properties by remember(articleTitle) { mutableStateOf<List<SubjectSemanticProperty>>(emptyList()) }
     var multiSelectMode by remember { mutableStateOf(false) }
@@ -80,7 +83,7 @@ fun ArticleSemanticSheet(
 
     LaunchedEffect(articleTitle) {
         isLoading = true
-        properties = repository.fetchSubjectSemanticProperties(articleTitle)
+        properties = fetchProperties(articleTitle)
         isLoading = false
     }
 
@@ -115,9 +118,9 @@ fun ArticleSemanticSheet(
                     )
                     Text(
                         text = if (multiSelectMode) {
-                            "勾选多个属性，同属性按「或」合并、跨属性按「与」组合"
+                            "同属性为「或」，跨属性为「与」"
                         } else {
-                            "点击任意属性值，立即在 SMW 筛选中查找同类词条"
+                            "按属性筛选同类词条"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

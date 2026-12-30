@@ -110,7 +110,7 @@ class AndroidKeyStoreCookieCrypto(
     }
 }
 
-private val Context.authCookieDataStore by preferencesDataStore(name = "thbwiki_auth_cookies")
+internal val Context.authCookieDataStore by preferencesDataStore(name = "thbwiki_auth_cookies")
 
 class DataStoreCookieStorage(context: Context) : CookieStorage {
     private val appContext = context.applicationContext
@@ -334,6 +334,54 @@ class PersistentCookieJar(
                     (!record.persistent || record.expiresAt > now)
             }
         }
+    }
+
+    /**
+     * Exports a defensive snapshot of all unexpired cookies currently held for [host].
+     */
+    internal fun exportCookiesForHost(host: String): List<StoredCookieRecord> {
+        val normalizedHost = host.trim().lowercase(Locale.ROOT)
+        if (!isAllowedHost(normalizedHost)) return emptyList()
+        val now = clockMillis()
+        synchronized(lock) {
+            ensureLoadedLocked()
+            return cookieStore.values.filter { record ->
+                record.domain == normalizedHost &&
+                    (!record.persistent || record.expiresAt > now)
+            }
+        }
+    }
+
+    /**
+     * Atomically replaces all cookies for [host] with [records] and persists the updated jar.
+     * Cookies belonging to other allowed hosts (e.g. `test.thwiki.cc`) are left untouched.
+     */
+    internal fun replaceCookiesForHost(host: String, records: List<StoredCookieRecord>) {
+        val normalizedHost = host.trim().lowercase(Locale.ROOT)
+        if (!isAllowedHost(normalizedHost)) return
+        val now = clockMillis()
+        synchronized(lock) {
+            ensureLoadedLocked()
+            val toRemove = cookieStore.keys.filter { it.domain == normalizedHost }
+            toRemove.forEach { cookieStore.remove(it) }
+            for (record in records) {
+                val domain = record.domain.trim().trimStart('.').lowercase(Locale.ROOT)
+                val expired = record.persistent && record.expiresAt <= now
+                if (domain != normalizedHost || expired || record.name.isBlank() || record.value.isBlank()) {
+                    continue
+                }
+                val clean = record.copy(domain = domain)
+                cookieStore[CookieKey(domain, clean.path, clean.name)] = clean
+            }
+            persistLocked()
+        }
+    }
+
+    /**
+     * Clears only cookies belonging to [host] and persists the remaining jar.
+     */
+    internal fun clearCookiesForHost(host: String) {
+        replaceCookiesForHost(host, emptyList())
     }
 
     /**

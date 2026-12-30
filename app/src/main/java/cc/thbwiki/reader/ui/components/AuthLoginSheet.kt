@@ -32,6 +32,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -58,17 +62,20 @@ import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -76,22 +83,24 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.contentType
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -129,38 +138,58 @@ fun AuthLoginSheet(
     authRepository: AuthRepository,
     onDismiss: () -> Unit,
     onLoginSuccess: (AuthUserSession) -> Unit = {},
-    contextHint: String? = null
+    contextHint: String? = null,
+    isAddingAccount: Boolean = false
 ) {
     val scope = rememberCoroutineScope()
     val reduceMotion = LocalThbReduceMotion.current
+    val autofillManager = LocalAutofillManager.current
     val authState by authRepository.sessionState.collectAsState()
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
 
     var username by rememberSaveable { mutableStateOf("") }
     // Transient only: never persisted across savedInstanceState or disk.
-    var password by remember { mutableStateOf("") }
+    val passwordState = remember { TextFieldState() }
     var passwordVisible by remember { mutableStateOf(false) }
     var rememberMe by rememberSaveable { mutableStateOf(true) }
     var localValidationError by remember { mutableStateOf<String?>(null) }
+    var isLocalSubmitting by remember { mutableStateOf(false) }
 
     val passwordFocusRequester = remember { FocusRequester() }
-    val isSubmitting = authState is AuthSessionState.LoggingIn
+    val isSubmitting = isLocalSubmitting || (!isAddingAccount && authState is AuthSessionState.LoggingIn)
+
+    LaunchedEffect(passwordState) {
+        var first = true
+        snapshotFlow { passwordState.text.toString() }.collect {
+            if (first) {
+                first = false
+            } else {
+                if (localValidationError != null) localValidationError = null
+                if (!isAddingAccount && authState is AuthSessionState.Error) authRepository.clearError()
+            }
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
-            password = ""
+            passwordState.clearText()
             passwordVisible = false
-            authRepository.clearError()
+            if (!isAddingAccount) {
+                authRepository.clearError()
+            }
         }
     }
 
     val errorBannerMessage = localValidationError
-        ?: (authState as? AuthSessionState.Error)?.message
+        ?: if (!isAddingAccount) (authState as? AuthSessionState.Error)?.message else null
 
     fun submitLogin() {
         if (isSubmitting) return
         val cleanUser = username.trim()
-        val rawPassword = password
+        val rawPassword = passwordState.text.toString()
         if (cleanUser.isEmpty()) {
             localValidationError = "请输入 THBWiki 用户名"
             return
@@ -170,18 +199,32 @@ fun AuthLoginSheet(
             return
         }
         localValidationError = null
-        // Clear plaintext password from Compose memory immediately before dispatching network request.
-        password = ""
         passwordVisible = false
+        isLocalSubmitting = true
         scope.launch {
-            val result = authRepository.login(
-                username = cleanUser,
-                password = rawPassword,
-                rememberMe = rememberMe
-            )
-            result.onSuccess { session ->
-                onLoginSuccess(session)
-                onDismiss()
+            try {
+                val result = authRepository.login(
+                    username = cleanUser,
+                    password = rawPassword,
+                    rememberMe = rememberMe,
+                    preserveActiveSessionOnFailure = isAddingAccount
+                )
+                result.onSuccess { session ->
+                    // Commit Autofill session before clearing passwordState so password managers
+                    // can offer to save or update the credentials cleanly.
+                    autofillManager?.commit()
+                    passwordState.clearText()
+                    onLoginSuccess(session)
+                    onDismiss()
+                }.onFailure { err ->
+                    passwordState.clearText()
+                    if (isAddingAccount) {
+                        localValidationError = err.message?.takeIf { it.isNotBlank() }
+                            ?: "登录失败，请检查用户名与密码后重试。"
+                    }
+                }
+            } finally {
+                isLocalSubmitting = false
             }
         }
     }
@@ -189,7 +232,8 @@ fun AuthLoginSheet(
     ModalBottomSheet(
         onDismissRequest = {
             if (!isSubmitting) {
-                password = ""
+                autofillManager?.cancel()
+                passwordState.clearText()
                 passwordVisible = false
                 onDismiss()
             }
@@ -231,12 +275,16 @@ fun AuthLoginSheet(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = "登录 THBWiki 账号",
+                        text = if (isAddingAccount) "添加 THBWiki 账号" else "登录 THBWiki 账号",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = contextHint ?: "登录 ${ThbWikiSiteConfig.PRIMARY_HOST} 参与评论互动与个人主页同步",
+                        text = contextHint ?: if (isAddingAccount) {
+                            "添加后可在设置中切换"
+                        } else {
+                            "登录 ${ThbWikiSiteConfig.PRIMARY_HOST}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -346,18 +394,14 @@ fun AuthLoginSheet(
                     focusedBorderColor = MaterialTheme.colorScheme.primary,
                     unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
                 ),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentType = ContentType.Username }
             )
 
-            OutlinedTextField(
-                value = password,
-                onValueChange = { next ->
-                    password = next
-                    if (localValidationError != null) localValidationError = null
-                    if (authState is AuthSessionState.Error) authRepository.clearError()
-                },
+            OutlinedSecureTextField(
+                state = passwordState,
                 enabled = !isSubmitting,
-                singleLine = true,
                 label = { Text("密码") },
                 placeholder = {
                     Text(
@@ -386,18 +430,16 @@ fun AuthLoginSheet(
                         )
                     }
                 },
-                visualTransformation = if (passwordVisible) {
-                    VisualTransformation.None
+                textObfuscationMode = if (passwordVisible) {
+                    TextObfuscationMode.Visible
                 } else {
-                    PasswordVisualTransformation()
+                    TextObfuscationMode.Hidden
                 },
                 keyboardOptions = KeyboardOptions(
                     keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Done
                 ),
-                keyboardActions = KeyboardActions(
-                    onDone = { submitLogin() }
-                ),
+                onKeyboardAction = { submitLogin() },
                 shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -408,6 +450,7 @@ fun AuthLoginSheet(
                 modifier = Modifier
                     .fillMaxWidth()
                     .focusRequester(passwordFocusRequester)
+                    .semantics { contentType = ContentType.Password }
             )
 
             // 5. RememberMe Switch Row
@@ -444,7 +487,7 @@ fun AuthLoginSheet(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "会话 Cookie 经 Android Keystore 加密存储，绝不保存明文密码",
+                            text = "仅加密保存会话，不保存密码",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -469,7 +512,8 @@ fun AuthLoginSheet(
             ) {
                 FilledTonalButton(
                     onClick = {
-                        password = ""
+                        autofillManager?.cancel()
+                        passwordState.clearText()
                         passwordVisible = false
                         onDismiss()
                     },
@@ -490,7 +534,7 @@ fun AuthLoginSheet(
 
                 Button(
                     onClick = ::submitLogin,
-                    enabled = !isSubmitting && username.isNotBlank() && password.isNotEmpty(),
+                    enabled = !isSubmitting && username.isNotBlank() && passwordState.text.isNotEmpty(),
                     shape = CircleShape,
                     interactionSource = submitInteraction,
                     contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
@@ -531,7 +575,7 @@ fun AuthLoginSheet(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "登录",
+                                    text = if (isAddingAccount) "添加并登录" else "登录",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                                 )
                             }
@@ -541,7 +585,7 @@ fun AuthLoginSheet(
             }
 
             Text(
-                text = "仅向 ${ThbWikiSiteConfig.PRIMARY_HOST} 发起认证请求，请求发送后立即清空内存中的密码输入",
+                text = "仅向 ${ThbWikiSiteConfig.PRIMARY_HOST} 发起认证",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                 modifier = Modifier
@@ -901,8 +945,13 @@ fun AuthLogoutConfirmDialog(
     onDismiss: () -> Unit,
     onConfirmLogout: () -> Unit
 ) {
+    val dialogProperties = rememberThbDialogProperties(
+        blurBehindRadius = 16.dp,
+        windowShape = AlertDialogDefaults.shape
+    )
     AlertDialog(
         onDismissRequest = { if (!isLoggingOut) onDismiss() },
+        properties = dialogProperties,
         icon = {
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.Logout,

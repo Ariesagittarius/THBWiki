@@ -14,6 +14,10 @@ import cc.thbwiki.reader.data.parser.templates.quote.QuoteTableHandler
 import cc.thbwiki.reader.data.parser.templates.skill.SkillInfoTableHandler
 import cc.thbwiki.reader.data.parser.templates.store.StoreLinksTableHandler
 import cc.thbwiki.reader.data.parser.templates.sysreq.SystemReqTableHandler
+import cc.thbwiki.reader.data.parser.templates.thd2.Thd2HeroTableHandler
+import cc.thbwiki.reader.data.parser.templates.thd2.Thd2SkillBuildTableHandler
+import cc.thbwiki.reader.data.parser.templates.thd2.Thd2SkillTableHandler
+import cc.thbwiki.reader.data.parser.templates.thd2.Thd2TalentTreeTableHandler
 import cc.thbwiki.reader.data.parser.templates.trackinfo.LyricsTrackInfoTableHandler
 import cc.thbwiki.reader.data.parser.templates.tracklist.AlbumTracklistTableHandler
 import cc.thbwiki.reader.data.parser.templates.translationtable.TranslationTableTableHandler
@@ -69,6 +73,10 @@ object TemplateParserRegistry {
         StoreLinksTableHandler,
         BoothListTableHandler,
         SystemReqTableHandler,
+        Thd2HeroTableHandler,
+        Thd2SkillTableHandler,
+        Thd2TalentTreeTableHandler,
+        Thd2SkillBuildTableHandler,
         SkillInfoTableHandler,
         TranslationTableTableHandler,
         MediaShowcaseTableHandler,

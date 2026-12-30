@@ -307,6 +307,20 @@ object WikiUserGroupCatalog {
         "autoconfirmed" to ("自动确认用户" to UserGroupTier.MEMBER)
     )
 
+    /**
+     * Resolves a single MediaWiki user group key (including implicit `*` / `user`) to its
+     * localized THBWiki Chinese display label and governance hierarchy tier.
+     */
+    fun resolveGroupMeta(rawGroupKey: String): Pair<String, UserGroupTier> {
+        val key = rawGroupKey.trim().lowercase(Locale.ROOT)
+        return when (key) {
+            "*" -> "全部访客" to UserGroupTier.MEMBER
+            "user" -> "注册用户" to UserGroupTier.MEMBER
+            "push-subscription-manager" -> "推送订阅管理" to UserGroupTier.SPECIAL
+            else -> KNOWN_GROUPS[key] ?: (key.ifBlank { "未知用户组" } to UserGroupTier.MEMBER)
+        }
+    }
+
     fun resolveBadges(
         rawGroups: List<String>,
         accountKind: WikiUserAccountKind

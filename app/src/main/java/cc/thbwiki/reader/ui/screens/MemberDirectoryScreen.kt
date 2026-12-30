@@ -26,10 +26,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -37,8 +41,10 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.EditNote
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Leaderboard
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -71,6 +77,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,7 +89,6 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -106,6 +112,7 @@ import cc.thbwiki.reader.ui.theme.rememberThbAdaptiveMetrics
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 private object MemberDirectorySessionCache {
     var selectedFilter: MemberDirectoryFilter = MemberDirectoryFilter.ACTIVE
@@ -132,6 +139,8 @@ fun MemberDirectoryScreen(
     repository: WikiRepository,
     onBack: () -> Unit,
     onOpenUserProfile: (username: String, userId: Int) -> Unit,
+    onOpenTopUsers: (() -> Unit)? = null,
+    onOpenContributionScores: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -140,6 +149,14 @@ fun MemberDirectoryScreen(
 
     var selectedFilter by remember { mutableStateOf(MemberDirectorySessionCache.selectedFilter) }
     var searchQuery by remember { mutableStateOf(MemberDirectorySessionCache.searchQuery) }
+    val searchFieldState = rememberTextFieldState(MemberDirectorySessionCache.searchQuery)
+    LaunchedEffect(searchFieldState) {
+        snapshotFlow { searchFieldState.text.toString() }.collect { next ->
+            if (next != searchQuery) {
+                searchQuery = next
+            }
+        }
+    }
     var members by remember { mutableStateOf(MemberDirectorySessionCache.members) }
     var nextContinueFrom by remember { mutableStateOf(MemberDirectorySessionCache.nextContinueFrom) }
     var siteStats by remember { mutableStateOf(MemberDirectorySessionCache.siteStats) }
@@ -366,9 +383,8 @@ fun MemberDirectoryScreen(
                                 )
                             }
                             BasicTextField(
-                                value = searchQuery,
-                                onValueChange = { searchQuery = it },
-                                singleLine = true,
+                                state = searchFieldState,
+                                lineLimits = TextFieldLineLimits.SingleLine,
                                 textStyle = MaterialTheme.typography.bodyMedium.copy(
                                     color = MaterialTheme.colorScheme.onSurface
                                 ),
@@ -378,7 +394,10 @@ fun MemberDirectoryScreen(
                         }
                         if (searchQuery.isNotEmpty()) {
                             IconButton(
-                                onClick = { searchQuery = "" },
+                                onClick = {
+                                    searchFieldState.clearText()
+                                    searchQuery = ""
+                                },
                                 modifier = Modifier.size(30.dp)
                             ) {
                                 Icon(
@@ -444,8 +463,12 @@ fun MemberDirectoryScreen(
                 }
 
                 // 3. Member list / loading / error / empty body
+                val memberCacheWindow = remember {
+                    LazyLayoutCacheWindow(aheadFraction = 0.55f, behindFraction = 0.3f)
+                }
                 LazyColumn(
                     state = listState,
+                    cacheWindow = memberCacheWindow,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
@@ -457,19 +480,45 @@ fun MemberDirectoryScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
                 ) {
-                    // Compact live community stats overview (hidden during prefix search to keep results primary)
+                    // Compact live community stats overview + restrained leaderboard links
                     item(key = "member_stats_overview") {
                         val stats = siteStats
+                        val showLeaderboardPills = searchQuery.isBlank() &&
+                            (onOpenTopUsers != null || onOpenContributionScores != null)
+                        val showStats = stats != null && searchQuery.isBlank() && (stats.activeUsers > 0 || stats.totalUsers > 0)
                         AnimatedVisibility(
-                            visible = stats != null && searchQuery.isBlank() && (stats.activeUsers > 0 || stats.totalUsers > 0),
+                            visible = showStats || showLeaderboardPills,
                             enter = wikiExpandTransition(),
                             exit = wikiCollapseTransition()
                         ) {
-                            if (stats != null) {
-                                Column {
-                                    MemberStatsSummaryBand(stats = stats)
-                                    Spacer(Modifier.height(10.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (showStats) {
+                                    MemberStatsSummaryBand(stats = stats!!)
                                 }
+                                if (showLeaderboardPills) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (onOpenTopUsers != null) {
+                                            MemberLeaderboardEntryPill(
+                                                label = "用户排行榜",
+                                                icon = Icons.Rounded.EmojiEvents,
+                                                onClick = onOpenTopUsers,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        if (onOpenContributionScores != null) {
+                                            MemberLeaderboardEntryPill(
+                                                label = "贡献得分",
+                                                icon = Icons.Rounded.Leaderboard,
+                                                onClick = onOpenContributionScores,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(2.dp))
                             }
                         }
                     }
@@ -499,6 +548,7 @@ fun MemberDirectoryScreen(
                                         selectedFilter = MemberDirectoryFilter.ALL
                                     },
                                     onClearQuery = {
+                                        searchFieldState.clearText()
                                         searchQuery = ""
                                     }
                                 )
@@ -573,6 +623,67 @@ private fun filterIconFor(filter: MemberDirectoryFilter): ImageVector = when (fi
     MemberDirectoryFilter.WITH_EDITS -> Icons.Rounded.EditNote
     MemberDirectoryFilter.BOT -> Icons.Rounded.SmartToy
     MemberDirectoryFilter.ALL -> Icons.Rounded.Groups
+}
+
+@Composable
+private fun MemberLeaderboardEntryPill(
+    label: String,
+    icon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val interaction = remember { MutableInteractionSource() }
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(0.7.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+        modifier = modifier
+            .expressivePressMotion(interaction, pressedScale = 0.98f)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(
+                interactionSource = interaction,
+                indication = ripple(bounded = true),
+                role = Role.Button,
+                onClick = onClick
+            )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.size(28.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
 }
 
 @Composable
@@ -652,7 +763,7 @@ private fun MemberStatChipTile(
             Text(
                 text = value,
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontFamily = FontFamily.Monospace,
+                    fontFamily = ThbCodeFontFamily,
                     fontWeight = FontWeight.Black,
                     letterSpacing = (-0.3).sp
                 ),
@@ -848,7 +959,7 @@ private fun MemberSegmentedRow(
                     Text(
                         text = "${UserProfileFormatters.formatEditCount(member.editCount)} 编辑",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = ThbCodeFontFamily,
                             fontWeight = FontWeight.Bold
                         ),
                         color = pillFg,

@@ -17,13 +17,17 @@ data class ArticleEditRequest(
     val displayTitle: String = title,
     val section: String? = null,
     val sectionTitle: String? = null,
-    val availableSections: List<WikiSection> = emptyList()
+    val availableSections: List<WikiSection> = emptyList(),
+    val isCreateNewPage: Boolean = false,
+    val initialTemplateContent: String? = null,
+    val initialSummary: String? = null
 ) {
     val isFullPage: Boolean
-        get() = section.isNullOrBlank()
+        get() = isCreateNewPage || section.isNullOrBlank()
 
     val scopeBadgeLabel: String
         get() = when {
+            isCreateNewPage -> "新建页面"
             isFullPage -> "整页编辑"
             section == "0" -> "编辑导语 · 第 0 节"
             !sectionTitle.isNullOrBlank() -> "小节 #$section · $sectionTitle"
@@ -41,14 +45,16 @@ data class LoadedEditableWikitext(
     val wikitext: String,
     val baseTimestamp: String?,
     val startTimestamp: String?,
-    val isNewPage: Boolean = false
+    val isNewPage: Boolean = false,
+    val contentModel: String? = null
 )
 
 @Immutable
 data class EditorPreviewResult(
     val html: String,
     val blocks: List<WikiBlock>,
-    val footnotes: Map<String, WikiFootnote> = emptyMap()
+    val footnotes: Map<String, WikiFootnote> = emptyMap(),
+    val diagnostics: EditorPreviewDiagnostics = EditorPreviewDiagnostics()
 )
 
 @Immutable
@@ -86,6 +92,12 @@ sealed interface EditSubmitOutcome {
 
     @Immutable
     data class EditConflict(
+        val message: String
+    ) : EditSubmitOutcome
+
+    @Immutable
+    data class ArticleAlreadyExists(
+        val title: String,
         val message: String
     ) : EditSubmitOutcome
 

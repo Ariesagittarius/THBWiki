@@ -53,7 +53,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -61,6 +60,10 @@ import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.LyricsTrackEntry
 import cc.thbwiki.reader.data.model.LyricsTrackField
+import cc.thbwiki.reader.data.music.MusicPlatformSearchHelper
+import cc.thbwiki.reader.ui.components.LocalMusicSearchRequester
+import cc.thbwiki.reader.ui.components.MusicSearchMicroIconButton
+import cc.thbwiki.reader.ui.components.MusicSearchTonalPillButton
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.ui.components.WikiRichText
 import cc.thbwiki.reader.ui.components.WikiSegmentedItemContainer
@@ -68,6 +71,7 @@ import cc.thbwiki.reader.ui.components.expressivePressMotion
 import cc.thbwiki.reader.ui.components.safeNonNegativeDp
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import coil.compose.AsyncImage
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 private const val INITIAL_VISIBLE_VARIANTS = 6
 
@@ -285,6 +289,8 @@ private fun PrimaryTrackHeroSection(
 ) {
     val coverInteraction = remember(track.coverUrl) { MutableInteractionSource() }
     val titleInteraction = remember(track.titleTarget, track.titlePlain) { MutableInteractionSource() }
+    val onRequestMusicSearch = LocalMusicSearchRequester.current
+    val musicSearchRequest = remember(track) { MusicPlatformSearchHelper.fromLyricsTrack(track) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -376,12 +382,18 @@ private fun PrimaryTrackHeroSection(
                     }
                 )
 
-                // Duration & Release Date Metadata Pills
-                if (track.duration.isNotBlank() || track.releaseDate.isNotBlank()) {
+                // Duration, Release Date & Music Search Pills
+                if (track.duration.isNotBlank() || track.releaseDate.isNotBlank() || (onRequestMusicSearch != null && musicSearchRequest != null)) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        if (onRequestMusicSearch != null && musicSearchRequest != null) {
+                            MusicSearchTonalPillButton(
+                                label = "搜歌",
+                                onClick = { onRequestMusicSearch(musicSearchRequest) }
+                            )
+                        }
                         if (track.duration.isNotBlank()) {
                             Surface(
                                 shape = CircleShape,
@@ -401,7 +413,7 @@ private fun PrimaryTrackHeroSection(
                                     Text(
                                         text = track.duration,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = ThbCodeFontFamily,
                                             fontWeight = FontWeight.SemiBold
                                         ),
                                         color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -791,6 +803,8 @@ private fun VariantTrackRow(
 ) {
     val coverInteraction = remember(variant.coverUrl) { MutableInteractionSource() }
     val titleInteraction = remember(variant.titleTarget, variant.titlePlain) { MutableInteractionSource() }
+    val onRequestMusicSearch = LocalMusicSearchRequester.current
+    val variantSearchRequest = remember(variant) { MusicPlatformSearchHelper.fromLyricsTrack(variant) }
 
     Row(
         modifier = Modifier
@@ -884,6 +898,11 @@ private fun VariantTrackRow(
                             }
                         )
                 )
+                if (onRequestMusicSearch != null && variantSearchRequest != null) {
+                    MusicSearchMicroIconButton(
+                        onClick = { onRequestMusicSearch(variantSearchRequest) }
+                    )
+                }
                 if (variant.duration.isNotBlank()) {
                     Surface(
                         shape = CircleShape,
@@ -892,7 +911,7 @@ private fun VariantTrackRow(
                         Text(
                             text = variant.duration,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = ThbCodeFontFamily,
                                 fontSize = 10.sp
                             ),
                             color = MaterialTheme.colorScheme.onSecondaryContainer,

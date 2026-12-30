@@ -34,10 +34,12 @@ object LyricsTrackInfoTableHandler : TableTemplateHandler {
         if (table.hasClass("musicTable") || table.hasClass("infobox")) return false
 
         val firstCells = trs.first().select("> th, > td")
-        if (firstCells.size != 1 || !firstCells.first().tagName().equals("th", ignoreCase = true)) {
+        if (firstCells.size != 1) return false
+        val headerCell = firstCells[0]
+        if (!headerCell.tagName().equals("th", ignoreCase = true)) {
             return false
         }
-        val title = firstCells.first().text().trim()
+        val title = headerCell.text().trim()
         if (title !in HEADER_TITLES) return false
 
         // Must contain at least one canonical <dl><dd> track metadata cell
@@ -65,7 +67,7 @@ object LyricsTrackInfoTableHandler : TableTemplateHandler {
             val cells = tr.select("> th, > td")
             if (cells.isEmpty()) continue
 
-            val firstCell = cells.first()
+            val firstCell = cells[0]
             val isToggleHeader = firstCell.tagName().equals("th", ignoreCase = true) && (
                 tr.className().contains("mw-customtoggle-") ||
                     firstCell.className().contains("mw-customtoggle-") ||

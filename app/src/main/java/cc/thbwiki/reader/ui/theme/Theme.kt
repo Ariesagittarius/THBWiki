@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -77,6 +78,7 @@ import androidx.compose.ui.text.font.FontLoadingStrategy
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.core.content.res.ResourcesCompat
 import java.util.concurrent.ConcurrentHashMap
 import androidx.compose.ui.unit.dp
@@ -468,6 +470,12 @@ val GoogleSansFontFamily: FontFamily = buildGoogleSansFontFamily()
 
 private val DefaultM3Typography = Typography()
 
+private val PerLineReadingStyle = LineHeightStyle(
+    alignment = LineHeightStyle.Alignment.Center,
+    trim = LineHeightStyle.Trim.None,
+    mode = LineHeightStyle.Mode.PerLine
+)
+
 private fun buildThbTypography(fontFamily: FontFamily): Typography = Typography(
     displayLarge = DefaultM3Typography.displayLarge.copy(fontFamily = fontFamily),
     displayMedium = DefaultM3Typography.displayMedium.copy(fontFamily = fontFamily),
@@ -505,33 +513,38 @@ private fun buildThbTypography(fontFamily: FontFamily): Typography = Typography(
         fontWeight = FontWeight.ExtraBold,
         fontSize = 16.5.sp,
         lineHeight = 23.sp,
-        letterSpacing = (-0.1).sp
+        letterSpacing = (-0.1).sp,
+        lineHeightStyle = PerLineReadingStyle
     ),
     titleSmall = TextStyle(
         fontFamily = fontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 14.5.sp,
-        lineHeight = 20.sp
+        lineHeight = 20.sp,
+        lineHeightStyle = PerLineReadingStyle
     ),
     bodyLarge = TextStyle(
         fontFamily = fontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 15.5.sp,
         lineHeight = 26.sp,
-        letterSpacing = 0.1.sp
+        letterSpacing = 0.1.sp,
+        lineHeightStyle = PerLineReadingStyle
     ),
     bodyMedium = TextStyle(
         fontFamily = fontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 14.5.sp,
         lineHeight = 22.5.sp,
-        letterSpacing = 0.1.sp
+        letterSpacing = 0.1.sp,
+        lineHeightStyle = PerLineReadingStyle
     ),
     bodySmall = TextStyle(
         fontFamily = fontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 12.5.sp,
-        lineHeight = 18.sp
+        lineHeight = 18.sp,
+        lineHeightStyle = PerLineReadingStyle
     ),
     labelLarge = TextStyle(
         fontFamily = fontFamily,
@@ -1497,6 +1510,7 @@ fun DeveloperFeedbackCard(
  */
 @Composable
 fun DeveloperAboutCard(
+    onOpenAuthorProfile: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1521,7 +1535,18 @@ fun DeveloperAboutCard(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .then(
+                        if (onOpenAuthorProfile != null) {
+                            Modifier.clickable(onClick = onOpenAuthorProfile)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .padding(vertical = 2.dp)
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.author_avatar),
@@ -1546,6 +1571,14 @@ fun DeveloperAboutCard(
                         text = "关于作者",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (onOpenAuthorProfile != null) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,23 +50,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cc.thbwiki.reader.data.model.HomeBannerScheduleEngine
-import cc.thbwiki.reader.data.model.HomeDoujinItem
-import cc.thbwiki.reader.data.model.HomeNewsItem
-import cc.thbwiki.reader.data.model.HomeOfficialUpdate
 import cc.thbwiki.reader.data.model.HomeOfficialWork
 import cc.thbwiki.reader.data.model.HomePortalData
-import cc.thbwiki.reader.data.model.HomeScheduledBanner
-import cc.thbwiki.reader.data.model.RecentChangeItem
 import cc.thbwiki.reader.data.model.WikiNamespaceMapper
 import cc.thbwiki.reader.data.model.WikiPageSummary
 import java.time.Instant
 import cc.thbwiki.reader.data.network.ThbWikiSiteConfig
-import cc.thbwiki.reader.data.repository.WikiRepository
+import cc.thbwiki.reader.data.repository.HomeFeedGateway
 import cc.thbwiki.reader.ui.components.ExpressiveLoadingView
 import cc.thbwiki.reader.ui.components.GensokyoParallaxDeckCard
 import cc.thbwiki.reader.ui.components.LargeEditorialStreamCard
-import cc.thbwiki.reader.ui.components.ParallaxWanderItem
 import cc.thbwiki.reader.ui.components.PetalShowcaseCard
 import cc.thbwiki.reader.ui.screens.home.ExhibitionWorkCardItem
 import cc.thbwiki.reader.ui.screens.home.HomeActivitySection
@@ -77,61 +73,12 @@ import cc.thbwiki.reader.ui.screens.home.HomePortalNavGrid
 import cc.thbwiki.reader.ui.screens.home.HomeWorksShowcaseSection
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import cc.thbwiki.reader.ui.theme.rememberThbAdaptiveMetrics
-import kotlinx.coroutines.async
+import cc.thbwiki.reader.ui.viewmodel.HomeUiEffect
+import cc.thbwiki.reader.ui.viewmodel.HomeViewModel
+import cc.thbwiki.reader.ui.viewmodel.thbScreenViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-
-private data class StreamCardData(
-    val id: String,
-    val badge: String,
-    val title: String,
-    val subtitle: String,
-    val targetPage: String,
-    val imageUrl: String?
-)
-
-private const val MAX_HOME_STREAM_CARDS = 48
-
-/**
- * In-memory session cache & lazy discovery queue so returning to Home is 0ms instant,
- * while scrolling down lazily loads up to 48 curated & random Gensokyo discovery cards.
- */
-private object HomeSessionCache {
-    var portal: HomePortalData? = null
-    var scheduledBanners: List<HomeScheduledBanner> = emptyList()
-    var exhibitionWorks: List<ExhibitionWorkCardItem> = emptyList()
-    var enrichedHotNews: List<HomeNewsItem> = emptyList()
-    var latestRecentChange: RecentChangeItem? = null
-    var wanderItems: List<ParallaxWanderItem> = emptyList()
-    var petalPick: HomeOfficialWork? = null
-    var streamCards: List<StreamCardData> = emptyList()
-    var pendingUpdates: MutableList<HomeOfficialUpdate> = mutableListOf()
-    var pendingDoujin: MutableList<HomeDoujinItem> = mutableListOf()
-    var seenTargets: MutableSet<String> = mutableSetOf()
-    var heroArtworkUrl: String? = null
-    var heroArtworkPool: List<String> = emptyList()
-    var heroTipText: String = "探索幻想乡词条、原曲与官方设定"
-    var heroTipTargetPage: String? = null
-    var recentHeroUrls: ArrayDeque<String> = ArrayDeque()
-    var recentExhibitionTargets: ArrayDeque<String> = ArrayDeque()
-    var recentWanderTargets: ArrayDeque<String> = ArrayDeque()
-    var recentPetalTargets: ArrayDeque<String> = ArrayDeque()
-    var recentStreamTargets: ArrayDeque<String> = ArrayDeque()
-    var refreshCount: Int = 0
-    var scrollIndex: Int = 0
-    var scrollOffset: Int = 0
-
-    fun recordRecent(queue: ArrayDeque<String>, items: Collection<String>, maxSize: Int) {
-        items.forEach { item ->
-            if (item.isNotBlank()) {
-                queue.remove(item)
-                queue.addLast(item)
-                while (queue.size > maxSize) queue.removeFirst()
-            }
-        }
-    }
-}
 
 /**
  * Restrained MD3E spring entrance reveal backed by [MaterialTheme.motionScheme].
@@ -178,7 +125,7 @@ private fun HomeEntranceReveal(
 
 @Composable
 fun HomeScreen(
-    repository: WikiRepository,
+    gateway: HomeFeedGateway,
     onOpenArticle: (String) -> Unit,
     onOpenSearch: () -> Unit,
     onOpenExploreTab: (Int) -> Unit,
@@ -190,403 +137,71 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val reduceMotion = LocalThbReduceMotion.current
+    val viewModel: HomeViewModel = thbScreenViewModel { handle -> HomeViewModel(gateway, handle) }
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    val hadCacheOnEnter = remember { HomeSessionCache.portal != null }
-    var animateFeedEntrance by remember { mutableStateOf(!hadCacheOnEnter) }
-    var feedGeneration by remember { mutableIntStateOf(0) }
-
-    var portal by remember { mutableStateOf(HomeSessionCache.portal) }
-    var scheduledBanners by remember { mutableStateOf(HomeSessionCache.scheduledBanners) }
-    var bannerClockMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var exhibitionWorks by remember { mutableStateOf(HomeSessionCache.exhibitionWorks) }
-    var enrichedHotNews by remember { mutableStateOf(HomeSessionCache.enrichedHotNews) }
-    var latestRecentChange by remember { mutableStateOf(HomeSessionCache.latestRecentChange) }
-    var wanderItems by remember { mutableStateOf(HomeSessionCache.wanderItems) }
-    var petalPick by remember { mutableStateOf(HomeSessionCache.petalPick) }
-    var streamCards by remember { mutableStateOf(HomeSessionCache.streamCards) }
-    var heroArtworkUrl by remember { mutableStateOf(HomeSessionCache.heroArtworkUrl) }
-    var heroArtworkPool by remember { mutableStateOf(HomeSessionCache.heroArtworkPool) }
-    var heroTipText by remember { mutableStateOf(HomeSessionCache.heroTipText) }
-    var heroTipTargetPage by remember { mutableStateOf(HomeSessionCache.heroTipTargetPage) }
-    var isLoading by remember { mutableStateOf(HomeSessionCache.portal == null) }
-    var isLoadingMoreCards by remember { mutableStateOf(false) }
-    var diceSpinCount by remember { mutableIntStateOf(0) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val portal = uiState.portal
+    val scheduledBanners = uiState.scheduledBanners
+    val bannerClockMillis = uiState.bannerClockMillis
+    val exhibitionWorks = uiState.exhibitionWorks
+    val enrichedHotNews = uiState.enrichedHotNews
+    val latestRecentChange = uiState.latestRecentChange
+    val wanderItems = uiState.wanderItems
+    val petalPick = uiState.petalPick
+    val streamCards = uiState.streamCards
+    val heroArtworkUrl = uiState.heroArtworkUrl
+    val heroTipText = uiState.heroTipText
+    val heroTipTargetPage = uiState.heroTipTargetPage
+    val isLoading = uiState.isLoading
+    val isLoadingMoreCards = uiState.isLoadingMoreCards
+    val diceSpinCount = uiState.diceSpinCount
+    val errorMsg = uiState.errorMsg
+    val animateFeedEntrance = uiState.animateFeedEntrance
+    val feedGeneration = uiState.feedGeneration
+    val allNewsSheetTab = uiState.allNewsSheetTab
 
     val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = HomeSessionCache.scrollIndex,
-        initialFirstVisibleItemScrollOffset = HomeSessionCache.scrollOffset
+        initialFirstVisibleItemIndex = uiState.scrollIndex,
+        initialFirstVisibleItemScrollOffset = uiState.scrollOffset
     )
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                bannerClockMillis = System.currentTimeMillis()
+                viewModel.onResumeClockTick()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            HomeSessionCache.scrollIndex = listState.firstVisibleItemIndex
-            HomeSessionCache.scrollOffset = listState.firstVisibleItemScrollOffset
-        }
-    }
-
-    // Fallback character & locale pool used only if the live 分类:官方角色 roster is unavailable
-    val fallbackCharacterRegions = remember {
-        mapOf(
-            "博丽灵梦" to "博丽神社",
-            "雾雨魔理沙" to "魔法森林",
-            "蕾米莉亚·斯卡蕾特" to "红魔馆",
-            "十六夜咲夜" to "红魔馆",
-            "芙兰朵露·斯卡蕾特" to "红魔馆",
-            "帕秋莉·诺蕾姬" to "红魔馆",
-            "魂魄妖梦" to "白玉楼",
-            "西行寺幽幽子" to "白玉楼",
-            "八云紫" to "间隙",
-            "蓬莱山辉夜" to "永远亭",
-            "铃仙·优昙华院·因幡" to "永远亭",
-            "东风谷早苗" to "守矢神社",
-            "射命丸文" to "妖怪之山",
-            "古明地觉" to "地灵殿",
-            "古明地恋" to "地灵殿",
-            "圣白莲" to "命莲寺",
-            "稗田阿求" to "人里",
-            "比那名居天子" to "天界"
-        )
-    }
-
-    fun resolveWanderKicker(summary: WikiPageSummary): String {
-        fallbackCharacterRegions[summary.title]?.let { return it }
-        val cleanCat = summary.categories.firstOrNull { cat ->
-            cat.isNotBlank() &&
-                cat.length in 2..8 &&
-                !cat.contains("角色") &&
-                !cat.contains("条目") &&
-                !cat.contains("页面") &&
-                !cat.contains("人物")
-        }
-        return cleanCat ?: "幻想乡人物"
-    }
-
-    fun refresh() {
-        scope.launch {
-            isLoading = true
-            errorMsg = null
-            runCatching {
-                HomeSessionCache.refreshCount += 1
-                val portalDef = async { repository.fetchHomePortalSnapshot() }
-                val exhibitionDef = async {
-                    repository.fetchOfficialExhibitionWorks(
-                        count = 7,
-                        excludeTitles = HomeSessionCache.recentExhibitionTargets.toSet()
-                    )
-                }
-                val recentChangesDef = async {
-                    runCatching { repository.fetchRecentChanges(limit = 28) }.getOrDefault(emptyList())
-                }
-                val wanderDef = async {
-                    repository.fetchRandomWanderCharacters(
-                        count = 8,
-                        excludeTitles = HomeSessionCache.recentWanderTargets.toSet(),
-                        fallbackTitles = fallbackCharacterRegions.keys.toList()
-                    )
-                }
-                val heroArtDef = async {
-                    repository.fetchCuratedHeroArtworks(
-                        excludeUrls = HomeSessionCache.recentHeroUrls.toSet()
-                    )
-                }
-                val spotlightDef = async {
-                    repository.fetchRandomSpotlightPage(
-                        excludeTitles = HomeSessionCache.recentPetalTargets.toSet()
-                    )
-                }
-
-                val snapshot = portalDef.await()
-                val p = snapshot.portal
-                val dynamicExhibition = exhibitionDef.await()
-                val recentChanges = recentChangesDef.await()
-                val wanderList = wanderDef.await()
-                val freshlyFetchedArts = heroArtDef.await()
-                val spotlightPage = spotlightDef.await()
-
-                val mergedArtPool = (freshlyFetchedArts + heroArtworkPool + p.officialWorks.mapNotNull { it.coverUrl })
-                    .distinct()
-                if (mergedArtPool.isNotEmpty()) heroArtworkPool = mergedArtPool
-
-                portal = p
-                scheduledBanners = snapshot.scheduledBanners
-                bannerClockMillis = System.currentTimeMillis()
-
-                // 1. Official Works Exhibition Carousel: newest portal releases + diverse official games/books/CDs
-                val portalWorkItems = p.officialWorks.map { ExhibitionWorkCardItem(badge = "官方新作", work = it) }
-                val portalWorkTargets = portalWorkItems.map { it.work.targetPage }.toSet()
-                val extraWorkItems = dynamicExhibition
-                    .filterNot { it.second.title in portalWorkTargets }
-                    .map { (badge, s) ->
-                        ExhibitionWorkCardItem(
-                            badge = badge,
-                            work = HomeOfficialWork(
-                                title = s.displayTitle,
-                                targetPage = s.title,
-                                coverUrl = s.thumbnailUrl,
-                                summary = s.description
-                            )
-                        )
-                    }
-                exhibitionWorks = (portalWorkItems.take(2) + extraWorkItems + portalWorkItems.drop(2))
-                    .distinctBy { it.work.targetPage }
-                    .take(10)
-                HomeSessionCache.recordRecent(
-                    HomeSessionCache.recentExhibitionTargets,
-                    extraWorkItems.map { it.work.targetPage },
-                    maxSize = 36
-                )
-
-                // 2. Hot News & Live Community Activity Marquee
-                val hotCandidates = mutableListOf<HomeNewsItem>()
-                hotCandidates += p.hotNews.shuffled()
-                p.officialUpdates.shuffled().take(4).forEach { upd ->
-                    val prefix = upd.tag.ifBlank { "动态" }
-                    hotCandidates += HomeNewsItem(
-                        text = "$prefix · ${upd.title}",
-                        targetPage = upd.targetPage
-                    )
-                }
-                recentChanges
-                    .filter { rc ->
-                        rc.namespace == 0 && repository.isSafeDiscoveryTitle(rc.title)
-                    }
-                    .distinctBy { it.title }
-                    .shuffled()
-                    .take(8)
-                    .forEach { rc ->
-                        hotCandidates += HomeNewsItem(
-                            text = "近期活跃 · ${rc.title}",
-                            targetPage = rc.title
-                        )
-                    }
-                enrichedHotNews = hotCandidates
-                    .distinctBy { it.targetPage ?: it.text }
-                    .take(18)
-                latestRecentChange = recentChanges.firstOrNull { rc ->
-                    repository.isSafeDiscoveryTitle(rc.title)
-                } ?: recentChanges.firstOrNull()
-
-                // Pick a fresh hero artwork that hasn't been shown recently
-                val freshArtCandidates = freshlyFetchedArts.filter {
-                    it != heroArtworkUrl && it !in HomeSessionCache.recentHeroUrls
-                }.ifEmpty {
-                    mergedArtPool.filter { it != heroArtworkUrl && it !in HomeSessionCache.recentHeroUrls }
-                }.ifEmpty {
-                    mergedArtPool.filter { it != heroArtworkUrl }
-                }.ifEmpty {
-                    mergedArtPool
-                }
-                val freshArt = freshArtCandidates.randomOrNull()
-                heroArtworkUrl = freshArt
-                freshArt?.let { HomeSessionCache.recordRecent(HomeSessionCache.recentHeroUrls, listOf(it), maxSize = 24) }
-
-                val pickedTip = enrichedHotNews.filter { it.text.take(34) != heroTipText }.randomOrNull()
-                    ?: p.hotNews.randomOrNull()
-                heroTipText = pickedTip?.text?.take(34) ?: "探索幻想乡词条、原曲与官方设定"
-                heroTipTargetPage = pickedTip?.targetPage
-
-                // Wide-spectrum randomized 漫游 parallax stack from live 分类:官方角色
-                wanderItems = wanderList.map { s ->
-                    ParallaxWanderItem(
-                        kicker = resolveWanderKicker(s),
-                        title = s.displayTitle,
-                        targetPage = s.title,
-                        summary = s.description,
-                        imageUrl = s.thumbnailUrl
-                    )
-                }
-                HomeSessionCache.recordRecent(
-                    HomeSessionCache.recentWanderTargets,
-                    wanderItems.map { it.targetPage },
-                    maxSize = 60
-                )
-
-                // Wide-spectrum randomized 巡礼 spotlight card
-                val spotlightCandidate = spotlightPage?.let { s ->
-                    HomeOfficialWork(
-                        title = s.displayTitle,
-                        targetPage = s.title,
-                        coverUrl = s.thumbnailUrl,
-                        summary = s.description
-                    )
-                }
-                val fallbackWorks = p.officialWorks.filterNot { it.targetPage in HomeSessionCache.recentPetalTargets }
-                petalPick = spotlightCandidate ?: fallbackWorks.randomOrNull() ?: p.officialWorks.randomOrNull()
-                petalPick?.let {
-                    HomeSessionCache.recordRecent(HomeSessionCache.recentPetalTargets, listOf(it.targetPage), maxSize = 30)
-                }
-
-                // Reset lazy discovery queue
-                val recentStream = HomeSessionCache.recentStreamTargets.toSet()
-                HomeSessionCache.pendingUpdates = p.officialUpdates
-                    .filterNot { it.targetPage in recentStream }
-                    .ifEmpty { p.officialUpdates }
-                    .shuffled()
-                    .toMutableList()
-                HomeSessionCache.pendingDoujin = p.doujinReleases
-                    .filterNot { it.targetPage in recentStream }
-                    .ifEmpty { p.doujinReleases }
-                    .shuffled()
-                    .toMutableList()
-                HomeSessionCache.seenTargets = mutableSetOf<String>().apply {
-                    addAll(exhibitionWorks.map { it.work.targetPage })
-                    addAll(wanderItems.map { it.targetPage })
-                    petalPick?.let { add(it.targetPage) }
-                }
-                streamCards = emptyList()
-
-                // Persist to session cache so returning to Home is instant
-                HomeSessionCache.portal = portal
-                HomeSessionCache.scheduledBanners = scheduledBanners
-                HomeSessionCache.exhibitionWorks = exhibitionWorks
-                HomeSessionCache.enrichedHotNews = enrichedHotNews
-                HomeSessionCache.latestRecentChange = latestRecentChange
-                HomeSessionCache.wanderItems = wanderItems
-                HomeSessionCache.petalPick = petalPick
-                HomeSessionCache.streamCards = streamCards
-                HomeSessionCache.heroArtworkUrl = heroArtworkUrl
-                HomeSessionCache.heroArtworkPool = heroArtworkPool
-                HomeSessionCache.heroTipText = heroTipText
-                HomeSessionCache.heroTipTargetPage = heroTipTargetPage
-                animateFeedEntrance = true
-                feedGeneration += 1
-            }.onFailure { e ->
-                errorMsg = e.message ?: "网络连接失败，请稍后重试"
+            viewModel.saveScrollPosition(
+                listState.firstVisibleItemIndex,
+                listState.firstVisibleItemScrollOffset
+            )
+            if (viewModel.uiState.value.portal != null) {
+                viewModel.markEntranceConsumed()
             }
-            isLoading = false
         }
     }
 
-    fun inferDiscoveryBadge(summary: WikiPageSummary): String {
-        val cats = summary.categories
-        val desc = summary.description
-        when {
-            cats.any { it.contains("同人志") || it.contains("同人漫画") || it.contains("同人小说") || it.contains("同人本") } -> return "同人志"
-            cats.any { it.contains("同人专辑") || it.contains("同人音乐") } -> return "同人专辑"
-            cats.any { it.contains("同人游戏") } -> return "同人游戏"
-            cats.any { it.contains("同人社团") } -> return "同人社团"
-            cats.any { it.contains("官方角色") } -> return "官方角色"
-            cats.any { it.contains("官方游戏") } -> return "官方游戏"
-            cats.any { it.contains("官方出版物") || it.contains("官方书籍") || it.contains("官方漫画") } -> return "官方出版物"
-            cats.any { it.contains("官方音乐CD") } -> return "官方音乐CD"
-            cats.any { it.contains("原曲") } -> return "官方原曲"
-            cats.any { it.contains("符卡") } -> return "符卡图鉴"
-            cats.any { it.contains("同人") } -> return "二次同人"
-        }
-        return when {
-            desc.contains("同人志") || desc.contains("画集") || desc.contains("同人漫画") -> "同人志"
-            desc.contains("同人专辑") || desc.contains("同人音乐") || desc.contains("专辑") -> "同人专辑"
-            desc.contains("同人社团") || desc.contains("社团") -> "同人社团"
-            desc.contains("同人游戏") || desc.contains("同人") -> "二次同人"
-            desc.contains("官方游戏") || desc.contains("弹幕射击") -> "官方游戏"
-            desc.contains("官方漫画") || desc.contains("官方书籍") || desc.contains("设定集") -> "官方出版物"
-            desc.contains("原曲") || desc.contains("主题曲") || desc.contains("BGM") -> "官方原曲"
-            desc.contains("符卡") -> "符卡图鉴"
-            desc.startsWith("新作角色") || desc.startsWith("旧作角色") || desc.startsWith("官方角色") -> "官方角色"
-            else -> "维基词条"
-        }
-    }
-
-    fun loadNextStreamBatch() {
-        if (isLoadingMoreCards || isLoading || portal == null) return
-        if (streamCards.size >= MAX_HOME_STREAM_CARDS) return
-        scope.launch {
-            isLoadingMoreCards = true
-            runCatching {
-                val batch = mutableListOf<StreamCardData>()
-                val batchStartIdx = streamCards.size
-
-                val takeUpdateCount = if (HomeSessionCache.refreshCount <= 1 || kotlin.random.Random.nextBoolean()) 1 else 0
-                val updSlice = HomeSessionCache.pendingUpdates.take(takeUpdateCount)
-                if (updSlice.isNotEmpty()) {
-                    HomeSessionCache.pendingUpdates.removeAll(updSlice.toSet())
-                    val titles = updSlice.map { it.targetPage }.distinct()
-                    val summaries = runCatching {
-                        repository.fetchFeaturedPages(titles)
-                    }.getOrDefault(emptyList()).associateBy { it.title }
-                    updSlice.forEachIndexed { idx, upd ->
-                        if (HomeSessionCache.seenTargets.add(upd.targetPage)) {
-                            val s = summaries[upd.targetPage]
-                            batch += StreamCardData(
-                                id = "upd_${batchStartIdx}_${idx}_${upd.targetPage}",
-                                badge = upd.tag.ifBlank { "官方词条" },
-                                title = upd.title,
-                                subtitle = upd.note.ifBlank { s?.description.orEmpty() },
-                                targetPage = upd.targetPage,
-                                imageUrl = s?.thumbnailUrl
-                            )
-                        }
+    LaunchedEffect(viewModel, listState) {
+        viewModel.effects.collect { effect ->
+            when (effect) {
+                is HomeUiEffect.ShareArticle -> {
+                    val shareUrl = ThbWikiSiteConfig.articleUrl(effect.title)
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, effect.title)
+                        putExtra(Intent.EXTRA_TEXT, "${effect.title}\n$shareUrl")
                     }
+                    context.startActivity(Intent.createChooser(intent, "分享词条"))
                 }
-
-                val djSlice = HomeSessionCache.pendingDoujin.take(1)
-                if (djSlice.isNotEmpty()) {
-                    HomeSessionCache.pendingDoujin.removeAll(djSlice.toSet())
-                    djSlice.forEachIndexed { idx, d ->
-                        if (HomeSessionCache.seenTargets.add(d.targetPage)) {
-                            batch += StreamCardData(
-                                id = "dj_${batchStartIdx}_${idx}_${d.targetPage}",
-                                badge = "二次同人",
-                                title = d.title,
-                                subtitle = d.circle,
-                                targetPage = d.targetPage,
-                                imageUrl = d.coverUrl
-                            )
-                        }
-                    }
-                }
-
-                val needed = (6 - batch.size).coerceAtLeast(0)
-                if (needed > 0) {
-                    val exclude = HomeSessionCache.seenTargets + HomeSessionCache.recentStreamTargets
-                    val discovered = repository.fetchHomeDiscoveryBatch(
-                        count = needed,
-                        excludeTitles = exclude
-                    )
-                    discovered.forEachIndexed { idx, s ->
-                        if (HomeSessionCache.seenTargets.add(s.title)) {
-                            batch += StreamCardData(
-                                id = "exp_${batchStartIdx}_${idx}_${s.title}",
-                                badge = inferDiscoveryBadge(s),
-                                title = s.displayTitle,
-                                subtitle = s.description.ifBlank { "探索幻想乡词条与设定资料" },
-                                targetPage = s.title,
-                                imageUrl = s.thumbnailUrl
-                            )
-                        }
-                    }
-                }
-
-                if (batch.isNotEmpty()) {
-                    val shuffledBatch = batch.shuffled()
-                    HomeSessionCache.recordRecent(
-                        HomeSessionCache.recentStreamTargets,
-                        shuffledBatch.map { it.targetPage },
-                        maxSize = 120
-                    )
-                    val remaining = (MAX_HOME_STREAM_CARDS - streamCards.size).coerceAtLeast(0)
-                    val updated = streamCards + shuffledBatch.take(remaining)
-                    streamCards = updated
-                    HomeSessionCache.streamCards = updated
+                is HomeUiEffect.ScrollToTop -> {
+                    if (effect.smooth) listState.animateScrollToItem(0)
+                    else listState.scrollToItem(0)
                 }
             }
-            isLoadingMoreCards = false
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        if (portal == null) {
-            refresh()
         }
     }
 
@@ -601,28 +216,20 @@ fun HomeScreen(
         }
             .distinctUntilChanged()
             .collect { (lastVisible, total) ->
-                if (total > 0 && lastVisible >= total - 3 && streamCards.size < MAX_HOME_STREAM_CARDS) {
-                    loadNextStreamBatch()
+                if (total > 0 && lastVisible >= total - 3 && streamCards.size < HomeViewModel.MAX_HOME_STREAM_CARDS) {
+                    viewModel.loadNextStreamBatch()
                 }
             }
     }
 
-    var allNewsSheetTab by remember { mutableStateOf<Int?>(null) }
-
-    fun sharePage(title: String) {
-        val shareUrl = ThbWikiSiteConfig.articleUrl(title)
-        val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, title)
-            putExtra(Intent.EXTRA_TEXT, "$title\n$shareUrl")
-        }
-        context.startActivity(Intent.createChooser(intent, "分享词条"))
-    }
-
     val adaptive = rememberThbAdaptiveMetrics()
+    val homeCacheWindow = remember {
+        LazyLayoutCacheWindow(aheadFraction = 0.6f, behindFraction = 0.35f)
+    }
 
     LazyColumn(
         state = listState,
+        cacheWindow = homeCacheWindow,
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
@@ -639,8 +246,7 @@ fun HomeScreen(
                 onOpenSearch = onOpenSearch,
                 onOpenSettings = onOpenSettings,
                 onRollRandom = {
-                    diceSpinCount += 1
-                    refresh()
+                    viewModel.rollRandom()
                 },
                 onOpenArticle = onOpenArticle,
                 sharedTransitionScope = sharedTransitionScope,
@@ -654,8 +260,7 @@ fun HomeScreen(
                 adaptive = adaptive,
                 onOpenArticle = onOpenArticle,
                 onRollRandomFeed = {
-                    diceSpinCount += 1
-                    refresh()
+                    viewModel.rollRandom()
                 }
             )
         }
@@ -688,7 +293,7 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
-                            FilledTonalButton(onClick = { refresh() }) {
+                            FilledTonalButton(onClick = { viewModel.refresh() }) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("重新加载")
@@ -759,7 +364,7 @@ fun HomeScreen(
                         officialUpdates = data.officialUpdates,
                         adaptive = adaptive,
                         onOpenArticle = onOpenArticle,
-                        onShowAllSheet = { tab -> allNewsSheetTab = tab },
+                        onShowAllSheet = { tab -> viewModel.setAllNewsSheetTab(tab) },
                         latestRecentChange = latestRecentChange,
                         onOpenRecentChanges = onOpenRecentChanges,
                         onOpenDiscussionBoard = {
@@ -805,7 +410,7 @@ fun HomeScreen(
                                 subtitle = pick.summary.ifBlank { "探索东方Project官方词条与设定资料。" },
                                 imageUrl = pick.coverUrl,
                                 onClick = { onOpenArticle(pick.targetPage) },
-                                onShare = { sharePage(pick.targetPage) },
+                                onShare = { viewModel.sharePage(pick.targetPage) },
                                 modifier = if (adaptive.isMediumOrWider) {
                                     Modifier.widthIn(max = 720.dp)
                                 } else {
@@ -824,12 +429,7 @@ fun HomeScreen(
                         loadedCount = streamCards.size,
                         adaptive = adaptive,
                         onRollRandom = {
-                            diceSpinCount += 1
-                            scope.launch {
-                                if (reduceMotion) listState.scrollToItem(0)
-                                else listState.animateScrollToItem(0)
-                            }
-                            refresh()
+                            viewModel.rollRandom(scrollToTop = true, reduceMotion = reduceMotion)
                         }
                     )
                 }
@@ -863,7 +463,7 @@ fun HomeScreen(
                                             imageUrl = card.imageUrl,
                                             toneIndex = idx,
                                             onClick = { onOpenArticle(card.targetPage) },
-                                            onShare = { sharePage(card.targetPage) },
+                                            onShare = { viewModel.sharePage(card.targetPage) },
                                             horizontalPadding = 0.dp
                                         )
                                     }
@@ -885,7 +485,7 @@ fun HomeScreen(
                             imageUrl = card.imageUrl,
                             toneIndex = idx,
                             onClick = { onOpenArticle(card.targetPage) },
-                            onShare = { sharePage(card.targetPage) }
+                            onShare = { viewModel.sharePage(card.targetPage) }
                         )
                     }
                 }
@@ -903,15 +503,10 @@ fun HomeScreen(
                         isLoadingMoreCards -> {
                             ExpressiveLoadingView(message = "少女祈祷中…")
                         }
-                        streamCards.size >= MAX_HOME_STREAM_CARDS -> {
+                        streamCards.size >= HomeViewModel.MAX_HOME_STREAM_CARDS -> {
                             FilledTonalButton(
                                 onClick = {
-                                    diceSpinCount += 1
-                                    scope.launch {
-                                        if (reduceMotion) listState.scrollToItem(0)
-                                        else listState.animateScrollToItem(0)
-                                    }
-                                    refresh()
+                                    viewModel.rollRandom(scrollToTop = true, reduceMotion = reduceMotion)
                                 },
                                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
                             ) {
@@ -938,8 +533,11 @@ fun HomeScreen(
             hotNews = enrichedHotNews.ifEmpty { portal?.hotNews.orEmpty() },
             officialUpdates = portal?.officialUpdates.orEmpty(),
             initialTab = initialTab,
-            onDismiss = { allNewsSheetTab = null },
+            onDismiss = { viewModel.setAllNewsSheetTab(null) },
             onOpenArticle = onOpenArticle
         )
     }
 }
+
+internal fun inferHomeDiscoveryBadge(summary: WikiPageSummary): String =
+    HomeViewModel.inferHomeDiscoveryBadge(summary)

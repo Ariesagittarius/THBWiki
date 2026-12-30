@@ -2,12 +2,17 @@ package cc.thbwiki.reader.ui.components.editor
 
 import android.content.Context
 import android.graphics.Typeface
+import android.view.KeyEvent
 import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -17,423 +22,275 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
+import cc.thbwiki.reader.data.editor.EditorCompletionItem
+import cc.thbwiki.reader.data.editor.EditorDocumentMode
+import cc.thbwiki.reader.data.editor.FoldedRegionEntry
+import cc.thbwiki.reader.ui.components.editor.json.JsonSoraLanguage
+import cc.thbwiki.reader.ui.components.editor.lua.ScribuntoLuaLanguage
+import cc.thbwiki.reader.data.editor.LocalEditorPreferences
+import cc.thbwiki.reader.data.editor.ScannedWikitextLink
+import cc.thbwiki.reader.data.editor.WikitextAutoCloseEngine
+import cc.thbwiki.reader.data.editor.WikitextBlockScanner
+import cc.thbwiki.reader.data.editor.WikitextCursorContext
+import cc.thbwiki.reader.data.editor.WikitextFoldManager
+import cc.thbwiki.reader.data.editor.WikitextFoldableBlock
+import cc.thbwiki.reader.data.editor.WikitextLintIssue
+import cc.thbwiki.reader.data.editor.WikitextLintSeverity
+import cc.thbwiki.reader.data.editor.WikitextSelectionMatcher
+import cc.thbwiki.reader.data.editor.WikitextSiteInfo
+import cc.thbwiki.reader.data.editor.detectWikitextCursorContext
 import cc.thbwiki.reader.data.settings.WikiEditFont
 import cc.thbwiki.reader.ui.theme.LocalThbDarkTheme
+import cc.thbwiki.reader.ui.theme.loadMapleMonoTypeface
 import io.github.rosemoe.sora.event.ContentChangeEvent
+import io.github.rosemoe.sora.event.EditorMotionEvent
+import io.github.rosemoe.sora.event.KeyBindingEvent
+import io.github.rosemoe.sora.event.LongPressEvent
+import io.github.rosemoe.sora.event.PublishSearchResultEvent
+import io.github.rosemoe.sora.event.ScrollEvent
 import io.github.rosemoe.sora.event.SelectionChangeEvent
 import io.github.rosemoe.sora.event.SubscriptionReceipt
-import io.github.rosemoe.sora.langs.textmate.TextMateColorScheme
-import io.github.rosemoe.sora.langs.textmate.TextMateLanguage
-import io.github.rosemoe.sora.langs.textmate.registry.GrammarRegistry
-import io.github.rosemoe.sora.langs.textmate.registry.ThemeRegistry
-import io.github.rosemoe.sora.langs.textmate.registry.model.DefaultGrammarDefinition
-import io.github.rosemoe.sora.langs.textmate.registry.model.ThemeModel
+import io.github.rosemoe.sora.lang.diagnostic.DiagnosticDetail
+import io.github.rosemoe.sora.lang.diagnostic.DiagnosticRegion
+import io.github.rosemoe.sora.lang.diagnostic.DiagnosticsContainer
+import io.github.rosemoe.sora.lang.diagnostic.Quickfix
+import io.github.rosemoe.sora.util.IntPair
+import io.github.rosemoe.sora.util.LongArrayList
 import io.github.rosemoe.sora.widget.CodeEditor
-import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
-import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonArray
-import kotlinx.serialization.json.buildJsonObject
-import org.eclipse.tm4e.core.registry.IGrammarSource
-import org.eclipse.tm4e.core.registry.IThemeSource
-import java.util.Locale
+import io.github.rosemoe.sora.widget.EditorSearcher
+import io.github.rosemoe.sora.widget.component.EditorAutoCompletion
+import io.github.rosemoe.sora.widget.style.DiagnosticIndicatorStyle
+import java.util.regex.Pattern
+import java.util.regex.PatternSyntaxException
 
-internal const val WIKITEXT_GRAMMAR_ASSET_PATH = "textmate/wikitext.tmLanguage.json"
-internal const val WIKITEXT_SCOPE_NAME = "text.wikitext.thbwiki"
+@Immutable
+data class EditorCursorSnapshot(
+    val text: String = "",
+    val cursorOffset: Int = 0,
+    val selectionEnd: Int = 0,
+    val isSelected: Boolean = false,
+    val selectedText: String = "",
+    val isComposingIme: Boolean = false,
+    val revision: Long = 0L
+)
 
 /**
- * Generates a dynamic TextMate JSON theme directly from the active Material 3 [ColorScheme],
- * ensuring Light mode, Dark mode, all 6 THBWiki seed palettes, and Android 12+ Dynamic Color
- * harmonize across headings, templates, links, tags, comments, and THBWiki DSL directives.
+ * Pure Kotlin diagnostic entry model used by the multi-channel merger so red-link validation,
+ * offline WikiLint, and template static-analysis diagnostics coexist cleanly without overwriting
+ * each other.
  */
-object WikitextMd3ThemeBuilder {
+@Immutable
+data class MergedEditorDiagnostic(
+    val channel: DiagnosticChannel,
+    val startOffset: Int,
+    val endOffset: Int,
+    val severity: Short,
+    val briefMessage: String,
+    val detailedMessage: String,
+    val quickfixTitle: String? = null,
+    val quickfixStart: Int = 0,
+    val quickfixEnd: Int = 0,
+    val quickfixReplacement: String? = null
+)
 
-    internal fun Color.toHexRgb(): String {
-        val argb = this.toArgb()
-        return String.format(Locale.US, "#%06X", argb and 0xFFFFFF)
+enum class DiagnosticChannel {
+    LINKS,
+    LOCAL_LINT,
+    TEMPLATE_ANALYSIS
+}
+
+/**
+ * Pure JVM-testable merger combining independent diagnostic channels while deduplicating
+ * identical spans and preserving deterministic ordering.
+ */
+object EditorDiagnosticsMerger {
+
+    fun merge(
+        textLength: Int,
+        channels: Map<DiagnosticChannel, List<MergedEditorDiagnostic>>
+    ): List<MergedEditorDiagnostic> {
+        if (textLength <= 0 || channels.isEmpty()) return emptyList()
+        val combined = ArrayList<MergedEditorDiagnostic>()
+        for (channel in DiagnosticChannel.entries) {
+            val list = channels[channel] ?: continue
+            for (d in list) {
+                val start = d.startOffset.coerceIn(0, textLength)
+                val end = d.endOffset.coerceIn(start, textLength)
+                if (end <= start) continue
+                combined.add(d.copy(startOffset = start, endOffset = end))
+            }
+        }
+        return combined
+            .distinctBy { Triple(it.startOffset, it.endOffset, it.briefMessage) }
+            .sortedWith(compareBy<MergedEditorDiagnostic> { it.startOffset }.thenBy { it.severity })
     }
 
-    /**
-     * Emits Android `Color.parseColor` compatible `#AARRGGBB` hex for translucent editor chrome colors.
-     * Note: Sora's `TextMateColorScheme.applyVSCTheme` passes `colors` values directly into
-     * `android.graphics.Color.parseColor(String)`, which expects `#RRGGBB` or `#AARRGGBB`.
-     */
-    internal fun Color.toHexArgb(): String {
-        val argb = this.toArgb()
-        val a = (argb ushr 24) and 0xFF
-        val r = (argb shr 16) and 0xFF
-        val g = (argb shr 8) and 0xFF
-        val b = argb and 0xFF
-        return String.format(Locale.US, "#%02X%02X%02X%02X", a, r, g, b)
+    fun countErrors(diagnostics: List<MergedEditorDiagnostic>): Int =
+        diagnostics.count { it.severity == DiagnosticRegion.SEVERITY_ERROR }
+
+    fun resolveLineOneBased(text: CharSequence, offset: Int): Int {
+        if (text.isEmpty() || offset <= 0) return 1
+        val limit = offset.coerceAtMost(text.length)
+        var line = 1
+        for (i in 0 until limit) {
+            if (text[i] == '\n') line++
+        }
+        return line
+    }
+}
+
+/**
+ * Pure JVM-testable state machine tracking active CJK/IME pre-edit composition without getting
+ * permanently wedged by Sora 0.23.7's `ComposingText.shiftOnDelete` (which leaves 0-length
+ * `startIndex == endIndex >= 0` spans marked as composing) or post-commit `setComposingRegion`
+ * underlines from Gboard/Sogou/OEM Chinese IMEs.
+ */
+internal class ImeComposingTracker {
+    @Volatile
+    private var activeComposing: Boolean = false
+
+    val isComposing: Boolean
+        get() = activeComposing
+
+    fun onSetComposingText(text: CharSequence?) {
+        activeComposing = !text.isNullOrEmpty()
     }
 
-    private fun tokenRule(
-        name: String,
-        scopes: List<String>,
-        foreground: Color,
-        fontStyle: String? = null
-    ): JsonObject = buildJsonObject {
-        put("name", JsonPrimitive(name))
-        put("scope", JsonArray(scopes.map { JsonPrimitive(it) }))
-        put(
-            "settings",
-            buildJsonObject {
-                put("foreground", JsonPrimitive(foreground.toHexRgb()))
-                if (!fontStyle.isNullOrBlank()) {
-                    put("fontStyle", JsonPrimitive(fontStyle))
+    fun onCommitText() {
+        activeComposing = false
+    }
+
+    fun onFinishComposingText() {
+        activeComposing = false
+    }
+
+    fun onDeleteSurroundingText() {
+        activeComposing = false
+    }
+
+    fun onSetComposingRegion() {
+        // Post-commit underline / prediction region is not active pinyin composition;
+        // do not lock out WikiLink/Template completion because of it.
+    }
+
+    fun onResetOrProgrammaticEdit() {
+        activeComposing = false
+    }
+}
+
+/**
+ * [CodeEditor] subclass with:
+ * 1. Immediate, non-sticky IME composition tracking (`setComposingText`, `finishComposingText`,
+ *    `commitText`, `deleteSurroundingText`) so Chinese IME composing guards stay exact without
+ *    permanently blocking WikiLink completion after accepting a completion item.
+ * 2. Native `highlightSelectionMatches` via `computeMatchedPositions` without interfering with
+ *    `editorSearcher`.
+ */
+private class ThbSoraCodeEditor(
+    context: Context,
+    private val onImeCompositionEvent: () -> Unit
+) : CodeEditor(context) {
+
+    @Volatile
+    var highlightSelectionMatchesEnabled: Boolean = true
+
+    val imeComposingTracker = ImeComposingTracker()
+
+    fun isActivelyComposingIme(): Boolean = imeComposingTracker.isComposing
+
+    fun resetImeComposingState() {
+        imeComposingTracker.onResetOrProgrammaticEdit()
+    }
+
+    override fun computeMatchedPositions(line: Int, positions: LongArrayList) {
+        super.computeMatchedPositions(line, positions)
+        if (positions.size() > 0 || !highlightSelectionMatchesEnabled) return
+        val cur = cursor ?: return
+        if (!cur.isSelected || cur.leftLine != cur.rightLine) return
+        val contentLine = runCatching { text.getLine(cur.leftLine) }.getOrNull() ?: return
+        val leftCol = cur.leftColumn.coerceIn(0, contentLine.length)
+        val rightCol = cur.rightColumn.coerceIn(leftCol, contentLine.length)
+        if (rightCol <= leftCol) return
+        val needle = contentLine.subSequence(leftCol, rightCol).toString()
+        if (!WikitextSelectionMatcher.isEligibleSelection(needle)) return
+        val targetLine = runCatching { text.getLine(line) }.getOrNull() ?: return
+        val ranges = WikitextSelectionMatcher.findLineMatches(targetLine, needle)
+        for (range in ranges) {
+            positions.add(IntPair.pack(range.first, range.last + 1))
+        }
+    }
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
+        imeComposingTracker.onResetOrProgrammaticEdit()
+        val base = super.onCreateInputConnection(outAttrs) ?: return null
+        return object : InputConnectionWrapper(base, false) {
+            override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                imeComposingTracker.onSetComposingText(text)
+                return super.setComposingText(text, newCursorPosition).also {
+                    onImeCompositionEvent()
                 }
             }
-        )
-    }
 
-    fun buildThemeJson(colorScheme: ColorScheme, isDark: Boolean): String {
-        val bg = colorScheme.surfaceContainerLowest
-        val fg = colorScheme.onSurface
-        val muted = colorScheme.onSurfaceVariant
-        val headingColor = colorScheme.primary
-        val headingPunct = lerp(colorScheme.primary, colorScheme.outline, 0.42f)
-        val templateNameColor = colorScheme.secondary
-        val templateParamColor = colorScheme.tertiary
-        val linkColor = colorScheme.primary
-        val linkLabelColor = lerp(colorScheme.onSurface, colorScheme.primary, if (isDark) 0.34f else 0.28f)
-        val externalLinkColor = colorScheme.tertiary
-        val tagColor = lerp(colorScheme.error, colorScheme.primary, if (isDark) 0.32f else 0.24f)
-        val dslKeywordColor = colorScheme.tertiary
-        val commentColor = lerp(muted, bg, if (isDark) 0.22f else 0.16f)
-        val punctColor = lerp(muted, colorScheme.outline, 0.35f)
-        val tableOpColor = lerp(colorScheme.secondary, colorScheme.outline, 0.25f)
-        val selectionBg = colorScheme.primary.copy(alpha = if (isDark) 0.30f else 0.20f)
-        val activeLineBg = colorScheme.surfaceContainerLow
-
-        val root = buildJsonObject {
-            put("name", JsonPrimitive(if (isDark) "THBWiki MD3E Dark" else "THBWiki MD3E Light"))
-            put("type", JsonPrimitive(if (isDark) "dark" else "light"))
-            put(
-                "colors",
-                buildJsonObject {
-                    put("editor.background", JsonPrimitive(bg.toHexRgb()))
-                    put("editor.foreground", JsonPrimitive(fg.toHexRgb()))
-                    put("editor.lineHighlightBackground", JsonPrimitive(activeLineBg.toHexRgb()))
-                    put("editor.selectionBackground", JsonPrimitive(selectionBg.toHexArgb()))
-                    put("editorCursor.foreground", JsonPrimitive(colorScheme.primary.toHexRgb()))
-                    put("editorLineNumber.foreground", JsonPrimitive(muted.copy(alpha = 0.65f).toHexArgb()))
-                    put("editorLineNumber.activeForeground", JsonPrimitive(colorScheme.primary.toHexRgb()))
-                    put("editorGutter.background", JsonPrimitive(colorScheme.surfaceContainerLow.toHexRgb()))
-                    put("editorIndentGuide.background", JsonPrimitive(colorScheme.outlineVariant.toHexRgb()))
+            override fun finishComposingText(): Boolean {
+                imeComposingTracker.onFinishComposingText()
+                return super.finishComposingText().also {
+                    onImeCompositionEvent()
                 }
-            )
-            put(
-                "tokenColors",
-                buildJsonArray {
-                    add(
-                        tokenRule(
-                            name = "Wikitext Comments",
-                            scopes = listOf(
-                                "comment.block.html.wikitext",
-                                "punctuation.definition.comment.wikitext"
-                            ),
-                            foreground = commentColor,
-                            fontStyle = "italic"
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Wikitext Headings",
-                            scopes = listOf(
-                                "markup.heading.wikitext",
-                                "entity.name.section.wikitext"
-                            ),
-                            foreground = headingColor,
-                            fontStyle = "bold"
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Heading Punctuation",
-                            scopes = listOf("punctuation.definition.heading.wikitext"),
-                            foreground = headingPunct,
-                            fontStyle = "bold"
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "THBWiki DSL & Magic Words",
-                            scopes = listOf("keyword.control.dsl.thbwiki"),
-                            foreground = dslKeywordColor,
-                            fontStyle = "bold"
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Templates & Parser Functions",
-                            scopes = listOf(
-                                "entity.name.function.template.wikitext",
-                                "support.function.parser.wikitext"
-                            ),
-                            foreground = templateNameColor,
-                            fontStyle = "bold"
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Template Parameters",
-                            scopes = listOf(
-                                "variable.other.parameter.wikitext",
-                                "variable.parameter.template.wikitext"
-                            ),
-                            foreground = templateParamColor
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Internal Wiki Links",
-                            scopes = listOf(
-                                "entity.name.link.wikitext",
-                                "support.type.namespace.wikitext",
-                                "variable.other.anchor.wikitext"
-                            ),
-                            foreground = linkColor
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Link Display Labels",
-                            scopes = listOf("string.other.link.title.wikitext"),
-                            foreground = linkLabelColor
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "External Links",
-                            scopes = listOf("markup.underline.link.external.wikitext"),
-                            foreground = externalLinkColor,
-                            fontStyle = "underline"
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Ref / Nowiki / HTML Tags",
-                            scopes = listOf(
-                                "entity.name.tag.ref.wikitext",
-                                "entity.name.tag.nowiki.wikitext",
-                                "entity.name.tag.html.wikitext"
-                            ),
-                            foreground = tagColor,
-                            fontStyle = "bold"
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Tag Attributes",
-                            scopes = listOf("entity.other.attribute-name.wikitext"),
-                            foreground = templateParamColor
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Attribute Strings",
-                            scopes = listOf("string.quoted.double.wikitext"),
-                            foreground = templateNameColor
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Verbatim / Nowiki Body",
-                            scopes = listOf("markup.raw.verbatim.wikitext"),
-                            foreground = muted
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Bold Italic",
-                            scopes = listOf(
-                                "markup.bold.italic.wikitext",
-                                "markup.bold.italic.content.wikitext"
-                            ),
-                            foreground = fg,
-                            fontStyle = "bold italic"
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Bold",
-                            scopes = listOf(
-                                "markup.bold.wikitext",
-                                "markup.bold.content.wikitext"
-                            ),
-                            foreground = fg,
-                            fontStyle = "bold"
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Italic",
-                            scopes = listOf(
-                                "markup.italic.wikitext",
-                                "markup.italic.content.wikitext"
-                            ),
-                            foreground = fg,
-                            fontStyle = "italic"
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Tables & Lists",
-                            scopes = listOf(
-                                "keyword.operator.table.wikitext",
-                                "punctuation.definition.list.wikitext",
-                                "punctuation.separator.hr.wikitext"
-                            ),
-                            foreground = tableOpColor,
-                            fontStyle = "bold"
-                        )
-                    )
-                    add(
-                        tokenRule(
-                            name = "Wikitext Delimiters & Punctuation",
-                            scopes = listOf(
-                                "punctuation.definition.template.begin.wikitext",
-                                "punctuation.definition.template.end.wikitext",
-                                "punctuation.definition.template-var.begin.wikitext",
-                                "punctuation.definition.template-var.end.wikitext",
-                                "punctuation.definition.link.begin.wikitext",
-                                "punctuation.definition.link.end.wikitext",
-                                "punctuation.definition.tag.begin.wikitext",
-                                "punctuation.definition.tag.end.wikitext",
-                                "punctuation.definition.bold.wikitext",
-                                "punctuation.definition.italic.wikitext",
-                                "punctuation.definition.bold-italic.wikitext",
-                                "punctuation.separator.pipe.wikitext",
-                                "punctuation.separator.key-value.wikitext"
-                            ),
-                            foreground = punctColor
-                        )
-                    )
+            }
+
+            override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+                imeComposingTracker.onCommitText()
+                return super.commitText(text, newCursorPosition).also {
+                    onImeCompositionEvent()
                 }
-            )
-        }
-        return root.toString()
-    }
-}
+            }
 
-/**
- * Custom [TextMateColorScheme] that synchronizes all Sora Editor UI surface, gutter,
- * cursor, selection, delimiter, and popup colors with the active Material 3 [ColorScheme].
- */
-private class ThbMd3TextMateColorScheme(
-    themeRegistry: ThemeRegistry,
-    themeModel: ThemeModel,
-    initialMd3Scheme: ColorScheme,
-    initialDarkMode: Boolean
-) : TextMateColorScheme(themeRegistry, themeModel) {
+            override fun setComposingRegion(start: Int, end: Int): Boolean {
+                imeComposingTracker.onSetComposingRegion()
+                return super.setComposingRegion(start, end).also {
+                    onImeCompositionEvent()
+                }
+            }
 
-    // Explicitly nullable because super.<init>() -> EditorColorScheme.<init>() invokes overridden
-    // applyDefault() before subclass fields are initialized; nullable prevents R8/kotlinc elision.
-    private var md3Scheme: ColorScheme? = null
-    private var darkMode: Boolean = false
+            override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+                imeComposingTracker.onDeleteSurroundingText()
+                return super.deleteSurroundingText(beforeLength, afterLength).also {
+                    onImeCompositionEvent()
+                }
+            }
 
-    init {
-        md3Scheme = initialMd3Scheme
-        darkMode = initialDarkMode
-        applyMd3ChromeColors()
-    }
+            override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean {
+                imeComposingTracker.onDeleteSurroundingText()
+                return super.deleteSurroundingTextInCodePoints(beforeLength, afterLength).also {
+                    onImeCompositionEvent()
+                }
+            }
 
-    fun updateMd3Palette(colorScheme: ColorScheme, isDark: Boolean) {
-        md3Scheme = colorScheme
-        darkMode = isDark
-        applyMd3ChromeColors()
-    }
-
-    override fun applyDefault() {
-        super.applyDefault()
-        // Re-apply MD3 chrome slots whenever super resets defaults during theme changes
-        if (md3Scheme != null) {
-            applyMd3ChromeColors()
-        }
-    }
-
-    private fun applyMd3ChromeColors() {
-        val cs = md3Scheme ?: return
-        applyMd3ChromeToScheme(this, cs, darkMode)
-    }
-}
-
-private fun applyMd3ChromeToScheme(
-    target: EditorColorScheme,
-    cs: ColorScheme,
-    darkMode: Boolean
-) {
-    val bg = cs.surfaceContainerLowest.toArgb()
-    val gutterBg = cs.surfaceContainerLow.toArgb()
-    val currentLineBg = cs.surfaceContainerLow.toArgb()
-    val textNormal = cs.onSurface.toArgb()
-    val lineNum = cs.onSurfaceVariant.copy(alpha = 0.62f).toArgb()
-    val lineNumActive = cs.primary.toArgb()
-    val divider = cs.outlineVariant.copy(alpha = 0.65f).toArgb()
-    val selectionBg = cs.primary.copy(alpha = if (darkMode) 0.30f else 0.20f).toArgb()
-    val cursorColor = cs.primary.toArgb()
-    val scrollThumb = cs.outline.copy(alpha = 0.45f).toArgb()
-    val scrollThumbPressed = cs.primary.copy(alpha = 0.72f).toArgb()
-    val scrollTrack = Color.Transparent.toArgb()
-    val popupBg = cs.surfaceContainerHigh.toArgb()
-    val popupIcon = cs.onSurface.toArgb()
-    val delimBg = cs.primaryContainer.copy(alpha = if (darkMode) 0.45f else 0.65f).toArgb()
-    val delimFg = cs.onPrimaryContainer.toArgb()
-
-    target.setColor(EditorColorScheme.WHOLE_BACKGROUND, bg)
-    target.setColor(EditorColorScheme.LINE_NUMBER_BACKGROUND, gutterBg)
-    target.setColor(EditorColorScheme.LINE_NUMBER, lineNum)
-    target.setColor(EditorColorScheme.LINE_NUMBER_CURRENT, lineNumActive)
-    target.setColor(EditorColorScheme.LINE_DIVIDER, divider)
-    target.setColor(EditorColorScheme.CURRENT_LINE, currentLineBg)
-    target.setColor(EditorColorScheme.TEXT_NORMAL, textNormal)
-    target.setColor(EditorColorScheme.SELECTION_INSERT, cursorColor)
-    target.setColor(EditorColorScheme.SELECTION_HANDLE, cursorColor)
-    target.setColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND, selectionBg)
-    target.setColor(EditorColorScheme.TEXT_SELECTED, textNormal)
-    target.setColor(EditorColorScheme.SCROLL_BAR_THUMB, scrollThumb)
-    target.setColor(EditorColorScheme.SCROLL_BAR_THUMB_PRESSED, scrollThumbPressed)
-    target.setColor(EditorColorScheme.SCROLL_BAR_TRACK, scrollTrack)
-    target.setColor(EditorColorScheme.TEXT_ACTION_WINDOW_BACKGROUND, popupBg)
-    target.setColor(EditorColorScheme.TEXT_ACTION_WINDOW_ICON_COLOR, popupIcon)
-    target.setColor(EditorColorScheme.HIGHLIGHTED_DELIMITERS_BACKGROUND, delimBg)
-    target.setColor(EditorColorScheme.HIGHLIGHTED_DELIMITERS_FOREGROUND, delimFg)
-    target.setColor(EditorColorScheme.HIGHLIGHTED_DELIMITERS_UNDERLINE, cursorColor)
-    target.setColor(EditorColorScheme.NON_PRINTABLE_CHAR, cs.outlineVariant.toArgb())
-    target.setColor(EditorColorScheme.BLOCK_LINE, cs.outlineVariant.copy(alpha = 0.55f).toArgb())
-    target.setColor(EditorColorScheme.BLOCK_LINE_CURRENT, cs.primary.copy(alpha = 0.65f).toArgb())
-    target.setColor(EditorColorScheme.LINE_NUMBER_PANEL, cs.secondaryContainer.toArgb())
-    target.setColor(EditorColorScheme.LINE_NUMBER_PANEL_TEXT, cs.onSecondaryContainer.toArgb())
-    target.setColor(EditorColorScheme.UNDERLINE, cs.tertiary.toArgb())
-}
-
-private object WikitextGrammarCache {
-    @Volatile
-    private var cachedGrammarJson: String? = null
-
-    fun loadGrammarJson(context: Context): String {
-        cachedGrammarJson?.let { return it }
-        return synchronized(this) {
-            cachedGrammarJson ?: context.assets
-                .open(WIKITEXT_GRAMMAR_ASSET_PATH)
-                .bufferedReader(Charsets.UTF_8)
-                .use { it.readText() }
-                .also { cachedGrammarJson = it }
+            override fun endBatchEdit(): Boolean {
+                return super.endBatchEdit().also { stillInBatch ->
+                    if (!stillInBatch) {
+                        onImeCompositionEvent()
+                    }
+                }
+            }
         }
     }
 }
 
 /**
- * Lifecycle-safe owner of a single Sora [CodeEditor] instance with isolated [GrammarRegistry]
- * and [ThemeRegistry] so switching between Edit / Preview / Diff preserves Undo/Redo history,
- * cursor position, and scroll state, while exiting the editor releases all native/TextMate
- * resources with zero memory leaks.
+ * Lifecycle-safe owner of a single Sora [CodeEditor] instance powered by [WikitextSimpleLanguage]
+ * and [WikitextMd3ColorScheme].
+ *
+ * Guarantees:
+ * - Preserves Undo/Redo stack, cursor position, scroll state, and fold state across Edit / Preview / Diff
+ *   tab switches and non-destructive overlay jumps.
+ * - Always expands active folds via [foldManager] before reporting canonical Wikitext via [onUserTextChanged]
+ *   so Preview, Diff, Draft persistence, and Publish are 100% lossless.
+ * - Merges link diagnostics, local WikiLint diagnostics, and template static-analysis diagnostics in a
+ *   single [DiagnosticsContainer] without overwriting one another.
  */
 @Stable
 class WikitextEditorController(
@@ -442,18 +299,43 @@ class WikitextEditorController(
     initialDark: Boolean,
     initialFontScale: Float,
     initialEditFont: WikiEditFont = WikiEditFont.MONOSPACE,
-    private val onUserTextChanged: (String) -> Unit
+    initialSiteInfo: WikitextSiteInfo = WikitextSiteInfo.BUILTIN_FALLBACK,
+    initialLocalPrefs: LocalEditorPreferences = LocalEditorPreferences(),
+    private val onUserTextChanged: (String) -> Unit,
+    private val onJumpShortcutTriggered: () -> Unit = {},
+    private val onFindShortcutTriggered: (openReplace: Boolean) -> Unit = {},
+    private val onLongPressAtOffset: (Int) -> Unit = {}
 ) {
-    val editor: CodeEditor = CodeEditor(context)
+    private val contextSyncRunnable = Runnable { syncCursorSnapshot() }
+    private val structureRefreshRunnable = Runnable { refreshStructuralBlocksAndSticky() }
 
-    private var themeRegistry: ThemeRegistry? = null
-    private var grammarRegistry: GrammarRegistry? = null
-    private var textMateColorScheme: ThbMd3TextMateColorScheme? = null
-    private var textMateLanguage: TextMateLanguage? = null
+    private val thbEditor = ThbSoraCodeEditor(context) {
+        scheduleContextSync()
+    }
+    val editor: CodeEditor = thbEditor
+
+    val foldManager = WikitextFoldManager()
+
+    private var md3ColorScheme: WikitextMd3ColorScheme? = null
+    private var wikitextLanguage: WikitextSimpleLanguage? = null
+    private var luaLanguage: ScribuntoLuaLanguage? = null
+    private var jsonLanguage: JsonSoraLanguage? = null
+    private var activeDocumentMode: EditorDocumentMode = EditorDocumentMode.WIKITEXT
     private val receipts = mutableListOf<SubscriptionReceipt<*>>()
+
+    private var currentLocalPrefs: LocalEditorPreferences = initialLocalPrefs
+    private var currentSiteInfo: WikitextSiteInfo = initialSiteInfo
+    private var imeFocusMode: Boolean = false
+
+    // Multi-channel diagnostic cache keyed by DiagnosticChannel + document text snapshot
+    private val channelDiagnostics = LinkedHashMap<DiagnosticChannel, List<MergedEditorDiagnostic>>()
+    private val channelExpectedText = HashMap<DiagnosticChannel, String>()
 
     @Volatile
     private var suppressChangeCallbacks = false
+
+    @Volatile
+    private var isApplyingAutoClose = false
 
     @Volatile
     private var released = false
@@ -461,8 +343,12 @@ class WikitextEditorController(
     val isReleased: Boolean
         get() = released
 
-    private var themeRevision = 0
     private var lastAppliedThemeSignature: Int = 0
+    private var snapshotRevision: Long = 0L
+    private var cachedContentRef: Any? = null
+    private var cachedDocumentVersion: Long = Long.MIN_VALUE
+    private var cachedDocumentText: String = ""
+    private var lastSelectionNeedle: String = ""
 
     var canUndo by mutableStateOf(false)
         private set
@@ -472,114 +358,372 @@ class WikitextEditorController(
         private set
     var cursorColumn by mutableIntStateOf(1)
         private set
+    var cursorSnapshot by mutableStateOf(EditorCursorSnapshot())
+        private set
+    var activeFoldCount by mutableIntStateOf(0)
+        private set
+    var firstVisibleLine by mutableIntStateOf(0)
+        private set
+    var scannedBlocks by mutableStateOf<List<WikitextFoldableBlock>>(emptyList())
+        private set
+    var activeStickyScopes by mutableStateOf<List<WikitextFoldableBlock>>(emptyList())
+        private set
+    var totalDiagnosticCount by mutableIntStateOf(0)
+        private set
+    var errorDiagnosticCount by mutableIntStateOf(0)
+        private set
+    var mergedDiagnostics by mutableStateOf<List<MergedEditorDiagnostic>>(emptyList())
+        private set
+    var searchMatchCount by mutableIntStateOf(0)
+        private set
+    var searchCurrentIndex by mutableIntStateOf(-1)
+        private set
+    var searchRegexError by mutableStateOf(false)
+        private set
+    var hasActiveSearch by mutableStateOf(false)
+        private set
 
     init {
-        configureEditorSurface(initialFontScale, initialEditFont)
-        applyFallbackMd3Scheme(initialColorScheme, initialDark)
-        setupTextMateEngine(context, initialColorScheme, initialDark)
+        configureEditorSurface(initialFontScale, initialEditFont, initialLocalPrefs)
+        setupWikitextEngine(initialColorScheme, initialDark, initialSiteInfo, initialLocalPrefs)
         subscribeEditorEvents()
     }
 
-    private fun applyFallbackMd3Scheme(colorScheme: ColorScheme, isDark: Boolean) {
-        runCatching {
-            val fallback = EditorColorScheme()
-            applyMd3ChromeToScheme(fallback, colorScheme, isDark)
-            editor.colorScheme = fallback
-        }
-    }
-
-    private fun configureEditorSurface(fontScale: Float, editFont: WikiEditFont) {
+    private fun configureEditorSurface(
+        fontScale: Float,
+        editFont: WikiEditFont,
+        prefs: LocalEditorPreferences
+    ) {
         runCatching {
             editor.apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                isWordwrap = true
-                isLineNumberEnabled = true
-                setPinLineNumber(true)
-                setHighlightCurrentLine(true)
-                setLineSpacing(0f, 1.34f)
-                typefaceText = editFont.toAndroidTypeface()
-                typefaceLineNumber = Typeface.MONOSPACE
+                setLineSpacing(0f, 1.30f)
+                typefaceText = editFont.toAndroidTypeface(editor.context)
+                typefaceLineNumber = loadMapleMonoTypeface(editor.context)
                 setTextSize((14.5f * fontScale).coerceIn(12f, 21f))
                 isUndoEnabled = true
                 isEditable = true
+                searcher.setCyclicJumping(true)
+                diagnosticIndicatorStyle = DiagnosticIndicatorStyle.WAVY_LINE
+                getComponent(EditorAutoCompletion::class.java).isEnabled = false
+                props.autoIndent = false
+                props.stickyScrollMaxLines = 1
+                props.stickyScrollPreferInnerScope = false
+                props.stickyScrollAutoCollapse = true
             }
+            applyLocalPreferencesInternal(prefs)
         }
     }
 
-    private fun setupTextMateEngine(
-        context: Context,
+    private fun setupWikitextEngine(
         colorScheme: ColorScheme,
-        isDark: Boolean
+        isDark: Boolean,
+        siteInfo: WikitextSiteInfo,
+        prefs: LocalEditorPreferences
     ) {
-        var createdThemeRegistry: ThemeRegistry? = null
-        var createdGrammarRegistry: GrammarRegistry? = null
-        var createdLanguage: TextMateLanguage? = null
         runCatching {
-            val tReg = ThemeRegistry().also { createdThemeRegistry = it }
-            val gReg = GrammarRegistry(null).also { createdGrammarRegistry = it }
-
-            val themeModel = buildLoadedThemeModel(colorScheme, isDark)
-            // Bind theme into isolated GrammarRegistry BEFORE loading grammar / dispatching listeners
-            // so TM4E token color IDs match ThbMd3TextMateColorScheme's Theme color map.
-            gReg.setTheme(themeModel)
-            tReg.loadTheme(themeModel, false)
-            tReg.setTheme(themeModel)
-
-            val scheme = ThbMd3TextMateColorScheme(tReg, themeModel, colorScheme, isDark)
-            editor.colorScheme = scheme
-
-            val grammarJson = WikitextGrammarCache.loadGrammarJson(context)
-            val grammarSource = IGrammarSource.fromString(IGrammarSource.ContentType.JSON, grammarJson)
-            val grammarDef = DefaultGrammarDefinition.withGrammarSource(
-                grammarSource,
-                "wikitext",
-                WIKITEXT_SCOPE_NAME
+            val scheme = WikitextMd3ColorScheme(colorScheme, isDark)
+            val lang = WikitextSimpleLanguage(
+                initialSiteInfo = siteInfo,
+                initialAutoCloseEnabled = prefs.autoCloseBracketsAndTags,
+                initialHighlightSpecialChars = prefs.showInvisibleChars,
+                initialEnableColorPreview = prefs.enableColorPreview
             )
-            val lang = TextMateLanguage.create(
-                grammarDef,
-                gReg,
-                tReg,
-                false
-            ).also { createdLanguage = it }
-            lang.isAutoCompleteEnabled = false
+            editor.colorScheme = scheme
             editor.setEditorLanguage(lang)
+            md3ColorScheme = scheme
+            wikitextLanguage = lang
+            lastAppliedThemeSignature = computeThemeSignature(colorScheme, isDark)
+        }
+    }
 
-            themeRegistry = tReg
-            grammarRegistry = gReg
-            textMateColorScheme = scheme
-            textMateLanguage = lang
-            lastAppliedThemeSignature = computeThemeSignature(colorScheme, isDark)
-        }.onFailure {
-            // Graceful fallback: dispose any partial TextMate resources and preserve a usable MD3 editor
-            runCatching { editor.setEditorLanguage(null) }
-            runCatching { createdLanguage?.destroy() }
-            runCatching { createdGrammarRegistry?.dispose() }
-            runCatching { createdThemeRegistry?.dispose() }
-            themeRegistry = null
-            grammarRegistry = null
-            textMateColorScheme = null
-            textMateLanguage = null
-            applyFallbackMd3Scheme(colorScheme, isDark)
-            lastAppliedThemeSignature = computeThemeSignature(colorScheme, isDark)
+    fun updateDocumentMode(mode: EditorDocumentMode) {
+        if (released || activeDocumentMode == mode) return
+        activeDocumentMode = mode
+        runCatching {
+            when (mode) {
+                EditorDocumentMode.SCRIBUNTO_LUA -> {
+                    val lang = luaLanguage ?: ScribuntoLuaLanguage().also { luaLanguage = it }
+                    editor.setEditorLanguage(lang)
+                    editor.props.autoIndent = true
+                    scannedBlocks = emptyList()
+                    activeStickyScopes = emptyList()
+                }
+                EditorDocumentMode.JSON -> {
+                    val lang = jsonLanguage ?: JsonSoraLanguage().also { jsonLanguage = it }
+                    editor.setEditorLanguage(lang)
+                    editor.props.autoIndent = true
+                    scannedBlocks = emptyList()
+                    activeStickyScopes = emptyList()
+                }
+                EditorDocumentMode.WIKITEXT -> {
+                    wikitextLanguage?.let { editor.setEditorLanguage(it) }
+                    editor.props.autoIndent = false
+                    scheduleStructureRefresh()
+                }
+            }
         }
     }
 
     private fun subscribeEditorEvents() {
         runCatching {
-            receipts += editor.subscribeEvent(ContentChangeEvent::class.java) { _, _ ->
+            receipts += editor.subscribeEvent(ContentChangeEvent::class.java) { event, _ ->
                 if (released) return@subscribeEvent
+                // Always invalidate before reading: Sora's Content.replace() increments
+                // documentVersion once before firing both ACTION_DELETE and ACTION_INSERT.
+                invalidateLiveTextCache()
                 refreshToolbarMetrics()
                 if (!suppressChangeCallbacks) {
-                    onUserTextChanged(editor.text.toString())
+                    val liveDisplay = readLiveTextCached()
+                    // Handle safe post-insert auto-closing (`>` closing tags & `{{{` upgrade) — Wikitext only
+                    if (activeDocumentMode == EditorDocumentMode.WIKITEXT &&
+                        !isApplyingAutoClose &&
+                        currentLocalPrefs.autoCloseBracketsAndTags &&
+                        event.action == ContentChangeEvent.ACTION_INSERT &&
+                        event.changedText.length == 1
+                    ) {
+                        val autoClose = WikitextAutoCloseEngine.computeAutoCloseAfterInsert(
+                            textAfterInsert = liveDisplay,
+                            insertStart = event.changeStart.index,
+                            insertedText = event.changedText,
+                            isComposingIme = thbEditor.isActivelyComposingIme(),
+                            extensionTags = currentSiteInfo.extensionTags
+                        )
+                        if (autoClose != null) {
+                            isApplyingAutoClose = true
+                            try {
+                                val content = editor.text
+                                val safePos = autoClose.insertOffset.coerceIn(0, content.length)
+                                val posObj = content.indexer.getCharPosition(safePos)
+                                content.beginBatchEdit()
+                                try {
+                                    content.insert(posObj.line, posObj.column, autoClose.textToInsert)
+                                } finally {
+                                    content.endBatchEdit()
+                                }
+                                val targetPos = content.indexer.getCharPosition(
+                                    autoClose.cursorOffsetAfter.coerceIn(0, content.length)
+                                )
+                                editor.setSelection(targetPos.line, targetPos.column)
+                            } finally {
+                                isApplyingAutoClose = false
+                            }
+                            return@subscribeEvent
+                        }
+                    }
+
+                    activeFoldCount = foldManager.syncWithDisplayText(liveDisplay)
+                    val canonicalText = foldManager.expandAll(liveDisplay)
+                    onUserTextChanged(canonicalText)
+                    scheduleContextSync()
+                    scheduleStructureRefresh()
                 }
             }
-            receipts += editor.subscribeEvent(SelectionChangeEvent::class.java) { _, _ ->
+
+            receipts += editor.subscribeEvent(SelectionChangeEvent::class.java) { event, _ ->
                 if (released) return@subscribeEvent
+                if (event.cause == SelectionChangeEvent.CAUSE_TAP ||
+                    event.cause == SelectionChangeEvent.CAUSE_LONG_PRESS ||
+                    event.cause == SelectionChangeEvent.CAUSE_SEARCH
+                ) {
+                    thbEditor.resetImeComposingState()
+                }
                 refreshToolbarMetrics()
+                if (hasActiveSearch) {
+                    refreshSearchMetrics()
+                }
+                if (currentLocalPrefs.highlightSelectionMatches) {
+                    val sel = getSelectedText()
+                    if (sel != lastSelectionNeedle) {
+                        lastSelectionNeedle = sel
+                        editor.invalidate()
+                    }
+                }
+                if (!suppressChangeCallbacks) {
+                    scheduleContextSync()
+                }
             }
+
+            receipts += editor.subscribeEvent(LongPressEvent::class.java) { event, _ ->
+                if (released) return@subscribeEvent
+                if (event.motionRegion == EditorMotionEvent.REGION_TEXT &&
+                    event.motionBound == EditorMotionEvent.IN_BOUND
+                ) {
+                    thbEditor.resetImeComposingState()
+                    onLongPressAtOffset(event.index)
+                }
+            }
+
+            receipts += editor.subscribeEvent(ScrollEvent::class.java) { _, _ ->
+                if (released) return@subscribeEvent
+                val topLine = runCatching { editor.firstVisibleLine }.getOrDefault(0)
+                if (topLine != firstVisibleLine) {
+                    firstVisibleLine = topLine
+                    if (currentLocalPrefs.stickyScroll) {
+                        activeStickyScopes = WikitextBlockScanner.findStickyScopes(scannedBlocks, topLine, maxScopes = 2)
+                    }
+                }
+            }
+
+            receipts += editor.subscribeEvent(PublishSearchResultEvent::class.java) { _, _ ->
+                if (released) return@subscribeEvent
+                refreshSearchMetrics()
+            }
+
+            receipts += editor.subscribeEvent(KeyBindingEvent::class.java) { event, _ ->
+                if (released || !editor.isEditable) return@subscribeEvent
+                if (handleExternalKeyboardShortcut(event)) {
+                    event.intercept()
+                }
+            }
+        }
+    }
+
+    private fun handleExternalKeyboardShortcut(event: KeyBindingEvent): Boolean {
+        val ctrl = event.isCtrlPressed
+        val shift = event.isShiftPressed
+        val keyCode = event.keyCode
+        return when {
+            ctrl && !shift && keyCode == KeyEvent.KEYCODE_F -> {
+                onFindShortcutTriggered(false)
+                true
+            }
+            ctrl && !shift && keyCode == KeyEvent.KEYCODE_H -> {
+                onFindShortcutTriggered(true)
+                true
+            }
+            ctrl && !shift && keyCode == KeyEvent.KEYCODE_B -> {
+                insertOrWrap("'''", "'''")
+                true
+            }
+            ctrl && !shift && keyCode == KeyEvent.KEYCODE_I -> {
+                insertOrWrap("''", "''")
+                true
+            }
+            ctrl && shift && keyCode == KeyEvent.KEYCODE_X -> {
+                insertOrWrap("<s>", "</s>")
+                true
+            }
+            ctrl && !shift && keyCode == KeyEvent.KEYCODE_K -> {
+                insertOrWrap("[[", "]]")
+                true
+            }
+            ctrl && !shift && keyCode == KeyEvent.KEYCODE_SLASH -> {
+                insertOrWrap("<!-- ", " -->")
+                true
+            }
+            ctrl && shift && keyCode == KeyEvent.KEYCODE_R -> {
+                insertOrWrap("<ref>", "</ref>")
+                true
+            }
+            ctrl && !shift && keyCode in KeyEvent.KEYCODE_1..KeyEvent.KEYCODE_4 -> {
+                val level = (keyCode - KeyEvent.KEYCODE_1) + 2 // Ctrl+1 -> H2 (==), Ctrl+2 -> H3 (===)...
+                toggleHeadingLevelAtCursor(level)
+                true
+            }
+            (ctrl && shift && keyCode == KeyEvent.KEYCODE_O) || keyCode == KeyEvent.KEYCODE_F12 -> {
+                onJumpShortcutTriggered()
+                true
+            }
+            else -> false
+        }
+    }
+
+    private fun scheduleContextSync() {
+        if (released) return
+        editor.removeCallbacks(contextSyncRunnable)
+        editor.post(contextSyncRunnable)
+    }
+
+    private fun scheduleStructureRefresh() {
+        if (released) return
+        editor.removeCallbacks(structureRefreshRunnable)
+        editor.postDelayed(structureRefreshRunnable, 220L)
+    }
+
+    private fun refreshStructuralBlocksAndSticky() {
+        if (released) return
+        if (activeDocumentMode != EditorDocumentMode.WIKITEXT) {
+            scannedBlocks = emptyList()
+            activeStickyScopes = emptyList()
+            return
+        }
+        runCatching {
+            val text = readLiveTextCached()
+            val blocks = if (text.length <= 200_000) {
+                WikitextBlockScanner.scanBlocks(text)
+            } else {
+                emptyList()
+            }
+            scannedBlocks = blocks
+            val topLine = runCatching { editor.firstVisibleLine }.getOrDefault(0)
+            firstVisibleLine = topLine
+            activeStickyScopes = if (currentLocalPrefs.stickyScroll) {
+                WikitextBlockScanner.findStickyScopes(blocks, topLine, maxScopes = 2)
+            } else {
+                emptyList()
+            }
+        }
+    }
+
+    private fun invalidateLiveTextCache() {
+        cachedContentRef = null
+        cachedDocumentVersion = Long.MIN_VALUE
+    }
+
+    private fun readLiveTextCached(): String {
+        val content = editor.text
+        val version = content.documentVersion
+        if (cachedContentRef !== content || version != cachedDocumentVersion) {
+            cachedDocumentText = content.toString()
+            cachedContentRef = content
+            cachedDocumentVersion = version
+        }
+        return cachedDocumentText
+    }
+
+    /**
+     * Atomically flushes the final post-edit canonical text after a programmatic `content.replace`
+     * batch so intermediate `ACTION_DELETE` events never leak empty/partial text to ViewModel.
+     */
+    private fun commitProgrammaticUserEdit() {
+        invalidateLiveTextCache()
+        val liveDisplay = readLiveTextCached()
+        activeFoldCount = foldManager.syncWithDisplayText(liveDisplay)
+        val canonicalText = foldManager.expandAll(liveDisplay)
+        onUserTextChanged(canonicalText)
+        refreshToolbarMetrics()
+        syncCursorSnapshot()
+        scheduleContextSync()
+        scheduleStructureRefresh()
+    }
+
+    private fun syncCursorSnapshot() {
+        if (released) return
+        runCatching {
+            val composing = thbEditor.isActivelyComposingIme()
+            val cursor = editor.cursor
+            val textStr = readLiveTextCached()
+            val selStart = cursor.left.coerceIn(0, textStr.length)
+            val selEnd = cursor.right.coerceIn(selStart, textStr.length)
+            val selected = if (cursor.isSelected && selEnd > selStart) {
+                textStr.substring(selStart, selEnd)
+            } else {
+                ""
+            }
+            snapshotRevision += 1L
+            cursorSnapshot = EditorCursorSnapshot(
+                text = textStr,
+                cursorOffset = selStart,
+                selectionEnd = selEnd,
+                isSelected = cursor.isSelected,
+                selectedText = selected,
+                isComposingIme = composing,
+                revision = snapshotRevision
+            )
         }
     }
 
@@ -592,16 +736,6 @@ class WikitextEditorController(
             cursorLine = cursor.leftLine + 1
             cursorColumn = cursor.leftColumn + 1
         }
-    }
-
-    private fun buildLoadedThemeModel(colorScheme: ColorScheme, isDark: Boolean): ThemeModel {
-        themeRevision += 1
-        val themeJson = WikitextMd3ThemeBuilder.buildThemeJson(colorScheme, isDark)
-        val source = IThemeSource.fromString(IThemeSource.ContentType.JSON, themeJson)
-        val model = ThemeModel(source, "thbwiki_md3_$themeRevision")
-        model.isDark = isDark
-        model.load()
-        return model
     }
 
     private fun computeThemeSignature(cs: ColorScheme, isDark: Boolean): Int {
@@ -620,27 +754,79 @@ class WikitextEditorController(
         val sig = computeThemeSignature(colorScheme, isDark)
         if (sig == lastAppliedThemeSignature) return
         lastAppliedThemeSignature = sig
-        val tReg = themeRegistry
-        val gReg = grammarRegistry
-        val scheme = textMateColorScheme
-        if (tReg == null || gReg == null || scheme == null) {
-            applyFallbackMd3Scheme(colorScheme, isDark)
-            runCatching { editor.invalidate() }
-            return
-        }
         runCatching {
-            val newModel = buildLoadedThemeModel(colorScheme, isDark)
-            // Update isolated GrammarRegistry before dispatching ThemeRegistry listeners
-            gReg.setTheme(newModel)
-            tReg.loadTheme(newModel, false)
-            tReg.setTheme(newModel)
-            scheme.updateMd3Palette(colorScheme, isDark)
-            textMateLanguage?.analyzeManager?.rerun()
+            val scheme = md3ColorScheme
+            if (scheme != null) {
+                scheme.updateMd3Palette(colorScheme, isDark)
+            } else {
+                val created = WikitextMd3ColorScheme(colorScheme, isDark)
+                md3ColorScheme = created
+                editor.colorScheme = created
+            }
+            wikitextLanguage?.analyzeManager?.rerun()
             editor.invalidate()
-        }.onFailure {
-            applyFallbackMd3Scheme(colorScheme, isDark)
-            runCatching { editor.invalidate() }
         }
+    }
+
+    fun applySiteInfo(siteInfo: WikitextSiteInfo) {
+        if (released) return
+        currentSiteInfo = siteInfo
+        runCatching {
+            wikitextLanguage?.updateSiteInfo(siteInfo)
+        }
+    }
+
+    fun applyLocalPreferences(prefs: LocalEditorPreferences) {
+        if (released || prefs == currentLocalPrefs) return
+        currentLocalPrefs = prefs
+        runCatching {
+            applyLocalPreferencesInternal(prefs)
+            wikitextLanguage?.updateOptions(
+                autoCloseEnabled = prefs.autoCloseBracketsAndTags,
+                highlightSpecialChars = prefs.showInvisibleChars,
+                enableColorPreview = prefs.enableColorPreview
+            )
+            if (!prefs.stickyScroll) {
+                activeStickyScopes = emptyList()
+            } else {
+                activeStickyScopes = WikitextBlockScanner.findStickyScopes(scannedBlocks, firstVisibleLine, maxScopes = 2)
+            }
+            editor.invalidate()
+        }
+    }
+
+    fun setCompactFocusMode(imeVisible: Boolean) {
+        if (released || imeFocusMode == imeVisible) return
+        imeFocusMode = imeVisible
+        runCatching {
+            editor.props.stickyScroll = currentLocalPrefs.stickyScroll && !imeFocusMode
+            editor.invalidate()
+        }
+    }
+
+    private fun applyLocalPreferencesInternal(prefs: LocalEditorPreferences) {
+        editor.isLineNumberEnabled = prefs.showLineNumbers
+        editor.setPinLineNumber(prefs.showLineNumbers)
+        editor.isWordwrap = prefs.wordWrap
+        editor.setHighlightCurrentLine(prefs.highlightCurrentLine)
+        editor.nonPrintablePaintingFlags = if (prefs.showInvisibleChars) {
+            CodeEditor.FLAG_DRAW_WHITESPACE_LEADING or
+                CodeEditor.FLAG_DRAW_WHITESPACE_TRAILING or
+                CodeEditor.FLAG_DRAW_WHITESPACE_INNER or
+                CodeEditor.FLAG_DRAW_WHITESPACE_FOR_EMPTY_LINE or
+                CodeEditor.FLAG_DRAW_LINE_SEPARATOR
+        } else {
+            0
+        }
+        editor.props.symbolPairAutoCompletion = prefs.autoCloseBracketsAndTags
+        editor.isHighlightBracketPair = prefs.bracketMatching
+        editor.props.highlightMatchingDelimiters = prefs.bracketMatching
+        editor.props.boldMatchingDelimiters = prefs.bracketMatching
+        thbEditor.highlightSelectionMatchesEnabled = prefs.highlightSelectionMatches
+        editor.props.stickyScroll = prefs.stickyScroll && !imeFocusMode
+        editor.isBlockLineEnabled = prefs.showIndentGuides
+        editor.isHighlightCurrentBlock = prefs.showIndentGuides
+        editor.props.drawSideBlockLine = prefs.showIndentGuides
     }
 
     fun applyFontScale(fontScale: Float) {
@@ -653,7 +839,7 @@ class WikitextEditorController(
     fun applyEditFont(editFont: WikiEditFont) {
         if (released) return
         runCatching {
-            val target = editFont.toAndroidTypeface()
+            val target = editFont.toAndroidTypeface(editor.context)
             if (editor.typefaceText != target) {
                 editor.typefaceText = target
                 editor.invalidate()
@@ -670,29 +856,482 @@ class WikitextEditorController(
 
     /**
      * Loads external text (from server or draft restore) into Sora Editor without echoing back
-     * into the user-edit state handler.
+     * into the user-edit state handler. Clears any previous fold session.
      */
     fun setTextProgrammatically(newText: String) {
         if (released) return
         runCatching {
-            if (editor.text.toString() == newText) {
+            val currentCanonical = foldManager.expandAll(readLiveTextCached())
+            if (foldManager.activeFoldCount == 0 && currentCanonical == newText) {
                 refreshToolbarMetrics()
                 return
             }
+            foldManager.clear()
+            activeFoldCount = 0
             suppressChangeCallbacks = true
             try {
                 editor.setText(newText)
             } finally {
                 suppressChangeCallbacks = false
+                invalidateLiveTextCache()
             }
+            thbEditor.resetImeComposingState()
+            editor.restartInput()
+            val actualText = readLiveTextCached()
             refreshToolbarMetrics()
+            refreshStructuralBlocksAndSticky()
+            cursorSnapshot = EditorCursorSnapshot(
+                text = actualText,
+                cursorOffset = editor.cursor.left,
+                selectionEnd = editor.cursor.right,
+                isSelected = editor.cursor.isSelected,
+                selectedText = "",
+                isComposingIme = false,
+                revision = ++snapshotRevision
+            )
         }
     }
 
     /**
-     * Inserts a Wikitext delimiter pair (`prefix` + `suffix`), wrapping any active selection
-     * or placing the cursor squarely inside the delimiters when nothing is selected.
+     * Replaces the entire document in a single atomic batch edit so Sora Editor's Undo/Redo stack
+     * preserves the change (used by single-hunk revert in Diff mode).
      */
+    fun applyUndoableFullTextChange(newText: String) {
+        if (released || !editor.isEditable) return
+        runCatching {
+            foldManager.clear()
+            activeFoldCount = 0
+            val content = editor.text
+            if (content.toString() == newText) {
+                refreshToolbarMetrics()
+                return
+            }
+            suppressChangeCallbacks = true
+            try {
+                content.beginBatchEdit()
+                try {
+                    content.replace(0, content.length, newText)
+                } finally {
+                    content.endBatchEdit()
+                }
+            } finally {
+                suppressChangeCallbacks = false
+            }
+            thbEditor.resetImeComposingState()
+            editor.restartInput()
+            commitProgrammaticUserEdit()
+        }
+    }
+
+    fun getSelectedText(): String {
+        if (released) return ""
+        return runCatching {
+            val cursor = editor.cursor
+            if (!cursor.isSelected) return ""
+            val content = editor.text
+            val start = cursor.left.coerceIn(0, content.length)
+            val end = cursor.right.coerceIn(start, content.length)
+            content.subSequence(start, end).toString()
+        }.getOrDefault("")
+    }
+
+    /**
+     * Returns the full lossless canonical Wikitext (expanding any active fold placeholders).
+     */
+    fun getCanonicalText(): String {
+        if (released) return ""
+        return foldManager.expandAll(readLiveTextCached())
+    }
+
+    // --- Lossless Code Folding Actions ---
+
+    fun foldAllRefs(): Int {
+        if (released || !editor.isEditable) return 0
+        return runCatching {
+            val currentDisplay = readLiveTextCached()
+            val result = foldManager.foldAllRefs(currentDisplay)
+            if (result.foldedCount <= 0) return 0
+            applyFoldDisplayTransform(result.newDisplayText)
+            result.foldedCount
+        }.getOrDefault(0)
+    }
+
+    fun foldBlock(block: WikitextFoldableBlock): Boolean {
+        if (released || !editor.isEditable) return false
+        return runCatching {
+            val currentDisplay = readLiveTextCached()
+            val result = foldManager.foldBlock(currentDisplay, block)
+            if (result.foldedCount <= 0) return false
+            applyFoldDisplayTransform(result.newDisplayText)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun unfoldById(foldId: Int): Boolean {
+        if (released || !editor.isEditable) return false
+        return runCatching {
+            val currentDisplay = readLiveTextCached()
+            val next = foldManager.unfoldById(currentDisplay, foldId)
+            if (next == currentDisplay) return false
+            applyFoldDisplayTransform(next)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun unfoldAll(): Boolean {
+        if (released || !editor.isEditable || foldManager.activeFoldCount == 0) return false
+        return runCatching {
+            val currentDisplay = readLiveTextCached()
+            val expanded = foldManager.unfoldAll(currentDisplay)
+            if (expanded == currentDisplay) {
+                activeFoldCount = 0
+                return false
+            }
+            applyFoldDisplayTransform(expanded)
+            true
+        }.getOrDefault(false)
+    }
+
+    fun findFoldAtCursor(): FoldedRegionEntry? {
+        if (released || foldManager.activeFoldCount == 0) return null
+        val snap = cursorSnapshot
+        return foldManager.findFoldAtOffset(snap.text, snap.cursorOffset)
+    }
+
+    private fun applyFoldDisplayTransform(newDisplayText: String) {
+        val content = editor.text
+        val prevCursorOffset = editor.cursor.left.coerceIn(0, newDisplayText.length)
+        suppressChangeCallbacks = true
+        try {
+            content.beginBatchEdit()
+            try {
+                content.replace(0, content.length, newDisplayText)
+            } finally {
+                content.endBatchEdit()
+            }
+            val pos = content.indexer.getCharPosition(prevCursorOffset.coerceIn(0, content.length))
+            editor.setSelection(pos.line, pos.column)
+        } finally {
+            suppressChangeCallbacks = false
+        }
+        val live = readLiveTextCached()
+        activeFoldCount = foldManager.syncWithDisplayText(live)
+        thbEditor.resetImeComposingState()
+        editor.restartInput()
+        refreshToolbarMetrics()
+        refreshStructuralBlocksAndSticky()
+        syncCursorSnapshot()
+    }
+
+    // --- Navigation & Formatting ---
+
+    fun jumpToLine(lineZeroBased: Int) {
+        if (released) return
+        runCatching {
+            val safeLine = lineZeroBased.coerceIn(0, (editor.lineCount - 1).coerceAtLeast(0))
+            editor.jumpToLine(safeLine)
+            editor.setSelection(safeLine, 0)
+            editor.requestFocus()
+            refreshToolbarMetrics()
+            scheduleContextSync()
+        }
+    }
+
+    fun jumpToOffset(offset: Int) {
+        if (released) return
+        runCatching {
+            val content = editor.text
+            val pos = content.indexer.getCharPosition(offset.coerceIn(0, content.length))
+            editor.jumpToLine(pos.line)
+            editor.setSelection(pos.line, pos.column)
+            editor.requestFocus()
+            refreshToolbarMetrics()
+            scheduleContextSync()
+        }
+    }
+
+    fun toggleHeadingLevelAtCursor(level: Int) {
+        if (released || !editor.isEditable) return
+        runCatching {
+            val content = editor.text
+            val line = editor.cursor.leftLine.coerceIn(0, (content.lineCount - 1).coerceAtLeast(0))
+            val lineStart = content.getCharIndex(line, 0)
+            val lineLen = content.getColumnCount(line)
+            val lineEnd = lineStart + lineLen
+            val rawLine = content.subSequence(lineStart, lineEnd).toString()
+            val formatted = WikitextAutoCloseEngine.toggleHeadingLine(rawLine, level)
+            if (formatted == rawLine) return
+            suppressChangeCallbacks = true
+            try {
+                content.beginBatchEdit()
+                try {
+                    content.replace(lineStart, lineEnd, formatted)
+                } finally {
+                    content.endBatchEdit()
+                }
+            } finally {
+                suppressChangeCallbacks = false
+            }
+            val targetOffset = (lineStart + formatted.length).coerceIn(0, content.length)
+            val pos = content.indexer.getCharPosition(targetOffset)
+            editor.setSelection(pos.line, pos.column)
+            thbEditor.resetImeComposingState()
+            editor.restartInput()
+            editor.requestFocus()
+            commitProgrammaticUserEdit()
+        }
+    }
+
+    // --- Unified Multi-Channel Diagnostics (Links + Local WikiLint + Template Static Analysis) ---
+
+    fun applyLinkDiagnostics(
+        expectedText: String,
+        scannedLinks: List<ScannedWikitextLink>,
+        missingTitles: Set<String>
+    ) {
+        if (released) return
+        runCatching {
+            if (editor.text.length != expectedText.length) return
+            val currentText = readLiveTextCached()
+            if (currentText != expectedText) return
+
+            val entries = ArrayList<MergedEditorDiagnostic>()
+            if (missingTitles.isNotEmpty() && scannedLinks.isNotEmpty()) {
+                for (link in scannedLinks) {
+                    if (link.normalizedTitle !in missingTitles) continue
+                    val severity = if (link.isFile) {
+                        DiagnosticRegion.SEVERITY_WARNING
+                    } else {
+                        DiagnosticRegion.SEVERITY_ERROR
+                    }
+                    val cleanDisplay = if (link.isFile) {
+                        link.normalizedTitle.removePrefix("File:")
+                    } else {
+                        link.normalizedTitle
+                    }
+                    entries.add(
+                        MergedEditorDiagnostic(
+                            channel = DiagnosticChannel.LINKS,
+                            startOffset = link.startIndex,
+                            endOffset = link.endIndex,
+                            severity = severity,
+                            briefMessage = if (link.isFile) "缺失文件：$cleanDisplay" else "红链：$cleanDisplay",
+                            detailedMessage = if (link.isFile) {
+                                "THBWiki 暂未找到文件「$cleanDisplay」，请核对文件名或确认是否尚待上传。"
+                            } else {
+                                "词条「$cleanDisplay」在 THBWiki 上尚未创建（红链）。"
+                            }
+                        )
+                    )
+                }
+            }
+            channelDiagnostics[DiagnosticChannel.LINKS] = entries
+            channelExpectedText[DiagnosticChannel.LINKS] = expectedText
+            rebuildMergedDiagnostics(currentText)
+        }
+    }
+
+    fun applyLocalLintDiagnostics(
+        expectedText: String,
+        issues: List<WikitextLintIssue>
+    ) {
+        applyLintChannelDiagnostics(DiagnosticChannel.LOCAL_LINT, expectedText, issues)
+    }
+
+    fun applyTemplateDiagnostics(
+        expectedText: String,
+        issues: List<WikitextLintIssue>
+    ) {
+        applyLintChannelDiagnostics(DiagnosticChannel.TEMPLATE_ANALYSIS, expectedText, issues)
+    }
+
+    private fun applyLintChannelDiagnostics(
+        channel: DiagnosticChannel,
+        expectedText: String,
+        issues: List<WikitextLintIssue>
+    ) {
+        if (released) return
+        runCatching {
+            if (editor.text.length != expectedText.length) return
+            val currentText = readLiveTextCached()
+            if (currentText != expectedText) return
+            channelDiagnostics[channel] = issues.map { issue ->
+                MergedEditorDiagnostic(
+                    channel = channel,
+                    startOffset = issue.startOffset,
+                    endOffset = issue.endOffset,
+                    severity = when (issue.severity) {
+                        WikitextLintSeverity.ERROR -> DiagnosticRegion.SEVERITY_ERROR
+                        WikitextLintSeverity.WARNING -> DiagnosticRegion.SEVERITY_WARNING
+                        WikitextLintSeverity.INFO -> DiagnosticRegion.SEVERITY_TYPO
+                    },
+                    briefMessage = issue.briefMessage,
+                    detailedMessage = issue.detailedMessage,
+                    quickfixTitle = issue.quickfix?.title,
+                    quickfixStart = issue.quickfix?.replaceStart ?: 0,
+                    quickfixEnd = issue.quickfix?.replaceEnd ?: 0,
+                    quickfixReplacement = issue.quickfix?.replacement
+                )
+            }
+            channelExpectedText[channel] = expectedText
+            rebuildMergedDiagnostics(currentText)
+        }
+    }
+
+    fun clearDiagnosticChannel(channel: DiagnosticChannel) {
+        if (released) return
+        runCatching {
+            channelDiagnostics.remove(channel)
+            channelExpectedText.remove(channel)
+            rebuildMergedDiagnostics(readLiveTextCached())
+        }
+    }
+
+    fun clearDiagnostics() {
+        if (released) return
+        runCatching {
+            channelDiagnostics.clear()
+            channelExpectedText.clear()
+            mergedDiagnostics = emptyList()
+            totalDiagnosticCount = 0
+            errorDiagnosticCount = 0
+            editor.diagnostics = null
+        }
+    }
+
+    fun applyQuickfix(diagnostic: MergedEditorDiagnostic) {
+        val replacement = diagnostic.quickfixReplacement ?: return
+        applyCompletionReplacement(
+            replaceStart = diagnostic.quickfixStart,
+            replaceEnd = diagnostic.quickfixEnd,
+            insertion = replacement,
+            cursorOffsetInInsertion = replacement.length
+        )
+    }
+
+    private fun rebuildMergedDiagnostics(currentText: String) {
+        // Keep only channels whose snapshot still matches currentText
+        val activeChannels = LinkedHashMap<DiagnosticChannel, List<MergedEditorDiagnostic>>()
+        for ((ch, list) in channelDiagnostics) {
+            if (channelExpectedText[ch] == currentText && list.isNotEmpty()) {
+                activeChannels[ch] = list
+            }
+        }
+        val merged = EditorDiagnosticsMerger.merge(currentText.length, activeChannels)
+        mergedDiagnostics = merged
+        totalDiagnosticCount = merged.size
+        errorDiagnosticCount = EditorDiagnosticsMerger.countErrors(merged)
+        if (merged.isEmpty()) {
+            editor.diagnostics = null
+            return
+        }
+        val docVer = editor.text.documentVersion
+        val container = DiagnosticsContainer()
+        var nextId = 1L
+        for (item in merged) {
+            val quickfixes = if (!item.quickfixTitle.isNullOrBlank() && item.quickfixReplacement != null) {
+                val title = item.quickfixTitle
+                val rStart = item.quickfixStart
+                val rEnd = item.quickfixEnd
+                val rep = item.quickfixReplacement
+                listOf(
+                    Quickfix(title, docVer) {
+                        applyCompletionReplacement(
+                            replaceStart = rStart,
+                            replaceEnd = rEnd,
+                            insertion = rep,
+                            cursorOffsetInInsertion = rep.length
+                        )
+                    }
+                )
+            } else {
+                emptyList()
+            }
+            val detail = DiagnosticDetail(
+                briefMessage = item.briefMessage,
+                detailedMessage = item.detailedMessage,
+                quickfixes = quickfixes
+            )
+            container.addDiagnostic(
+                DiagnosticRegion(item.startOffset, item.endOffset, item.severity, nextId++, detail)
+            )
+        }
+        editor.diagnostics = container
+    }
+
+    // --- Completions & Edits ---
+
+    fun applyCompletion(
+        expectedContext: WikitextCursorContext,
+        item: EditorCompletionItem
+    ) {
+        if (released || !editor.isEditable || thbEditor.isActivelyComposingIme()) return
+        runCatching {
+            val cursor = editor.cursor
+            if (cursor.isSelected) return
+            val liveText = readLiveTextCached()
+            val liveCtx = detectWikitextCursorContext(
+                text = liveText,
+                cursorIndex = cursor.left,
+                isComposingIme = false
+            ) ?: return
+            if (liveCtx::class != expectedContext::class) return
+            if (liveCtx is WikitextCursorContext.TemplateParam &&
+                expectedContext is WikitextCursorContext.TemplateParam &&
+                liveCtx.templateName != expectedContext.templateName
+            ) {
+                return
+            }
+            val (insertion, cursorOffset) = computeCompletionInsertion(
+                context = liveCtx,
+                item = item,
+                fullText = liveText
+            )
+            if (insertion.isNotEmpty()) {
+                applyCompletionReplacement(
+                    replaceStart = liveCtx.replaceStart,
+                    replaceEnd = liveCtx.replaceEnd,
+                    insertion = insertion,
+                    cursorOffsetInInsertion = cursorOffset
+                )
+            }
+        }
+    }
+
+    fun applyCompletionReplacement(
+        replaceStart: Int,
+        replaceEnd: Int,
+        insertion: String,
+        cursorOffsetInInsertion: Int = insertion.length
+    ) {
+        if (released || !editor.isEditable || thbEditor.isActivelyComposingIme()) return
+        runCatching {
+            val content = editor.text
+            val safeStart = replaceStart.coerceIn(0, content.length)
+            val safeEnd = replaceEnd.coerceIn(safeStart, content.length)
+            suppressChangeCallbacks = true
+            try {
+                content.beginBatchEdit()
+                try {
+                    content.replace(safeStart, safeEnd, insertion)
+                } finally {
+                    content.endBatchEdit()
+                }
+            } finally {
+                suppressChangeCallbacks = false
+            }
+            val targetOffset = (safeStart + cursorOffsetInInsertion).coerceIn(0, content.length)
+            val pos = content.indexer.getCharPosition(targetOffset)
+            editor.setSelection(pos.line, pos.column)
+            // Always reset both Sora's internal ComposingText and Android IME state after
+            // programmatic replacement so subsequent `[[...` completions never wedge permanently.
+            thbEditor.resetImeComposingState()
+            editor.restartInput()
+            editor.requestFocus()
+            commitProgrammaticUserEdit()
+        }
+    }
+
     fun insertOrWrap(prefix: String, suffix: String = "") {
         if (released || !editor.isEditable) return
         runCatching {
@@ -709,8 +1348,12 @@ class WikitextEditorController(
                 val cursorPos = prefix.length.coerceIn(0, combined.length)
                 editor.insertText(combined, cursorPos)
             }
+            thbEditor.resetImeComposingState()
+            editor.restartInput()
             editor.requestFocus()
             refreshToolbarMetrics()
+            syncCursorSnapshot()
+            scheduleContextSync()
         }
     }
 
@@ -720,6 +1363,8 @@ class WikitextEditorController(
             if (editor.canUndo()) {
                 editor.undo()
                 refreshToolbarMetrics()
+                scheduleContextSync()
+                scheduleStructureRefresh()
             }
         }
     }
@@ -730,30 +1375,151 @@ class WikitextEditorController(
             if (editor.canRedo()) {
                 editor.redo()
                 refreshToolbarMetrics()
+                scheduleContextSync()
+                scheduleStructureRefresh()
             }
+        }
+    }
+
+    fun updateSearch(
+        query: String,
+        matchCase: Boolean,
+        useRegex: Boolean,
+        wholeWord: Boolean
+    ) {
+        if (released) return
+        if (query.isEmpty()) {
+            stopSearch()
+            return
+        }
+        if (useRegex) {
+            try {
+                Pattern.compile(query)
+            } catch (_: PatternSyntaxException) {
+                runCatching { editor.searcher.stopSearch() }
+                hasActiveSearch = false
+                searchMatchCount = 0
+                searchCurrentIndex = -1
+                searchRegexError = true
+                return
+            }
+        }
+        val searchType = when {
+            useRegex -> EditorSearcher.SearchOptions.TYPE_REGULAR_EXPRESSION
+            wholeWord -> EditorSearcher.SearchOptions.TYPE_WHOLE_WORD
+            else -> EditorSearcher.SearchOptions.TYPE_NORMAL
+        }
+        searchRegexError = false
+        hasActiveSearch = true
+        runCatching {
+            editor.searcher.search(
+                query,
+                EditorSearcher.SearchOptions(searchType, !matchCase)
+            )
+            refreshSearchMetrics()
+        }.onFailure {
+            searchRegexError = useRegex
+            hasActiveSearch = false
+            searchMatchCount = 0
+            searchCurrentIndex = -1
+        }
+    }
+
+    fun stopSearch() {
+        if (released) return
+        runCatching { editor.searcher.stopSearch() }
+        hasActiveSearch = false
+        searchMatchCount = 0
+        searchCurrentIndex = -1
+        searchRegexError = false
+    }
+
+    fun gotoNextSearchMatch(): Boolean {
+        if (released || !hasActiveSearch) return false
+        return runCatching {
+            val searcher = editor.searcher
+            if (!searcher.hasQuery()) return@runCatching false
+            val moved = searcher.gotoNext()
+            refreshSearchMetrics()
+            moved
+        }.getOrDefault(false)
+    }
+
+    fun gotoPreviousSearchMatch(): Boolean {
+        if (released || !hasActiveSearch) return false
+        return runCatching {
+            val searcher = editor.searcher
+            if (!searcher.hasQuery()) return@runCatching false
+            val moved = searcher.gotoPrevious()
+            refreshSearchMetrics()
+            moved
+        }.getOrDefault(false)
+    }
+
+    fun replaceCurrentSearchMatch(replacement: String): Boolean {
+        if (released || !editor.isEditable || !hasActiveSearch) return false
+        return runCatching {
+            val searcher = editor.searcher
+            if (!searcher.hasQuery() || searcher.matchedPositionCount <= 0) return@runCatching false
+            if (!searcher.isMatchedPositionSelected()) {
+                if (!searcher.gotoNext()) return@runCatching false
+            }
+            searcher.replaceCurrentMatch(replacement)
+            refreshToolbarMetrics()
+            refreshSearchMetrics()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun replaceAllSearchMatches(replacement: String): Boolean {
+        if (released || !editor.isEditable || !hasActiveSearch) return false
+        return runCatching {
+            val searcher = editor.searcher
+            if (!searcher.hasQuery() || searcher.matchedPositionCount <= 0) return@runCatching false
+            searcher.replaceAll(replacement) {
+                refreshToolbarMetrics()
+                refreshSearchMetrics()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun refreshSearchMetrics() {
+        if (released) return
+        runCatching {
+            val searcher = editor.searcher
+            if (!searcher.hasQuery()) {
+                searchMatchCount = 0
+                searchCurrentIndex = -1
+                return
+            }
+            searchMatchCount = searcher.matchedPositionCount.coerceAtLeast(0)
+            searchCurrentIndex = searcher.currentMatchedPositionIndex
         }
     }
 
     fun release() {
         if (released) return
         released = true
+        runCatching { editor.searcher.stopSearch() }
+        editor.removeCallbacks(contextSyncRunnable)
+        editor.removeCallbacks(structureRefreshRunnable)
         receipts.forEach { runCatching { it.unsubscribe() } }
         receipts.clear()
+        foldManager.clear()
+        channelDiagnostics.clear()
+        channelExpectedText.clear()
         runCatching { (editor.parent as? ViewGroup)?.removeView(editor) }
         runCatching { editor.setEditorLanguage(null) }
-        runCatching { textMateLanguage?.destroy() }
-        textMateLanguage = null
+        runCatching { wikitextLanguage?.destroy() }
+        wikitextLanguage = null
+        md3ColorScheme = null
         runCatching { editor.release() }
-        runCatching { grammarRegistry?.dispose() }
-        runCatching { themeRegistry?.dispose() }
-        grammarRegistry = null
-        themeRegistry = null
-        textMateColorScheme = null
     }
 }
 
-private fun WikiEditFont.toAndroidTypeface(): Typeface = when (this) {
-    WikiEditFont.MONOSPACE -> Typeface.MONOSPACE
+private fun WikiEditFont.toAndroidTypeface(context: Context): Typeface = when (this) {
+    WikiEditFont.MONOSPACE -> loadMapleMonoTypeface(context)
     WikiEditFont.SANS_SERIF -> Typeface.SANS_SERIF
     WikiEditFont.SERIF -> Typeface.SERIF
 }
@@ -762,12 +1528,20 @@ private fun WikiEditFont.toAndroidTypeface(): Typeface = when (this) {
 fun rememberWikitextEditorController(
     fontScale: Float,
     editFont: WikiEditFont = WikiEditFont.MONOSPACE,
-    onUserTextChanged: (String) -> Unit
+    siteInfo: WikitextSiteInfo = WikitextSiteInfo.BUILTIN_FALLBACK,
+    localPrefs: LocalEditorPreferences = LocalEditorPreferences(),
+    onUserTextChanged: (String) -> Unit,
+    onJumpShortcutTriggered: () -> Unit = {},
+    onFindShortcutTriggered: (openReplace: Boolean) -> Unit = {},
+    onLongPressAtOffset: (Int) -> Unit = {}
 ): WikitextEditorController {
     val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
     val isDark = LocalThbDarkTheme.current
     val latestCallback by rememberUpdatedState(onUserTextChanged)
+    val latestJumpCallback by rememberUpdatedState(onJumpShortcutTriggered)
+    val latestFindCallback by rememberUpdatedState(onFindShortcutTriggered)
+    val latestLongPressCallback by rememberUpdatedState(onLongPressAtOffset)
 
     val controller = remember {
         WikitextEditorController(
@@ -776,12 +1550,25 @@ fun rememberWikitextEditorController(
             initialDark = isDark,
             initialFontScale = fontScale,
             initialEditFont = editFont,
-            onUserTextChanged = { latestCallback(it) }
+            initialSiteInfo = siteInfo,
+            initialLocalPrefs = localPrefs,
+            onUserTextChanged = { latestCallback(it) },
+            onJumpShortcutTriggered = { latestJumpCallback() },
+            onFindShortcutTriggered = { latestFindCallback(it) },
+            onLongPressAtOffset = { latestLongPressCallback(it) }
         )
     }
 
     LaunchedEffect(colorScheme, isDark) {
         controller.applyTheme(colorScheme, isDark)
+    }
+
+    LaunchedEffect(siteInfo) {
+        controller.applySiteInfo(siteInfo)
+    }
+
+    LaunchedEffect(localPrefs) {
+        controller.applyLocalPreferences(localPrefs)
     }
 
     LaunchedEffect(fontScale) {

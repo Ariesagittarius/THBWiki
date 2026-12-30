@@ -33,6 +33,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,14 +43,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.TableCell
@@ -68,6 +75,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlin.math.abs
 import kotlin.math.round
+import kotlin.math.roundToInt
 
 /**
  * Pure, JVM-testable column layout result for [DataTableEditorialBlock].
@@ -89,7 +97,7 @@ internal data class ResolvedTableColumnLayout(
  *   keeps horizontal scrolling active.
  */
 internal object DataTableColumnLayoutCalculator {
-    const val ROW_HORIZONTAL_PADDING_DP: Float = 16f
+    const val ROW_HORIZONTAL_PADDING_DP: Float = 0f
 
     fun estimateNaturalColumnWidthsDp(table: WikiBlock.DataTable): List<Float> {
         val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0)
@@ -238,9 +246,91 @@ internal object DataTableColumnLayoutCalculator {
  *   so sorted results keep their full context (stage, character, spellcard, etc.).
  */
 /**
- * Splits large non-sortable, non-collapsible [WikiBlock.DataTable] blocks into rowSpan-safe
- * logical chunks so `LazyColumn` can virtualize and recycle long wiki tables (e.g. `官方作品`)
- * instead of composing 50–400 rows synchronously in a single frame.
+ * Hoisted sort state for virtualized (chunk-split) [WikiBlock.DataTable] feeds so tapping a
+ * sortable header in chunk 0 sorts the entire multi-thousand-row table globally.
+ */
+@Immutable
+data class DataTableSortState(
+    val sortCol: Int = -1,
+    val sortAsc: Boolean = true
+) {
+    val isSorted: Boolean get() = sortCol >= 0
+}
+
+/**
+ * Pure, JVM-testable Decorate-Sort-Undecorate (DSU) row sorter for [WikiBlock.DataTable].
+ * Pre-extracts cell plain text and numeric sort keys in O(N) before sorting so 5,000+ row tables
+ * avoid O(N log N) repeated span traversal during comparison.
+ */
+internal object DataTableRowSorter {
+    private class DecoratedRow(
+        val row: List<TableCell>,
+        val meta: TableRowMeta?,
+        val originalIndex: Int,
+        val text: String,
+        val isBlank: Boolean,
+        val numericValue: Double?
+    )
+
+    fun sortRows(
+        rows: List<List<TableCell>>,
+        rowMetas: List<TableRowMeta>,
+        sortCol: Int,
+        sortAsc: Boolean
+    ): Pair<List<List<TableCell>>, List<TableRowMeta>> {
+        if (sortCol < 0 || rows.size < 2) {
+            return rows to rowMetas
+        }
+        val decorated = ArrayList<DecoratedRow>(rows.size)
+        for (idx in rows.indices) {
+            val row = rows[idx]
+            val text = row.getOrNull(sortCol)?.let { extractCellPlainText(it) }.orEmpty()
+            val blank = text.isBlank()
+            val num = if (!blank) text.replace(",", "").toDoubleOrNull() else null
+            decorated.add(
+                DecoratedRow(
+                    row = row,
+                    meta = rowMetas.getOrNull(idx),
+                    originalIndex = idx,
+                    text = text,
+                    isBlank = blank,
+                    numericValue = num
+                )
+            )
+        }
+        val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
+        decorated.sortWith { a, b ->
+            if (a.isBlank && b.isBlank) return@sortWith a.originalIndex.compareTo(b.originalIndex)
+            if (a.isBlank) return@sortWith 1
+            if (b.isBlank) return@sortWith -1
+            val cmp = if (a.numericValue != null && b.numericValue != null) {
+                a.numericValue.compareTo(b.numericValue)
+            } else {
+                collator.compare(a.text, b.text)
+            }
+            if (cmp != 0) {
+                if (sortAsc) cmp else -cmp
+            } else {
+                a.originalIndex.compareTo(b.originalIndex)
+            }
+        }
+        val sortedRows = ArrayList<List<TableCell>>(decorated.size)
+        val sortedMetas = if (rowMetas.isNotEmpty()) ArrayList<TableRowMeta>(decorated.size) else emptyList()
+        for (item in decorated) {
+            sortedRows.add(item.row)
+            if (sortedMetas is MutableList) {
+                sortedMetas.add(item.meta ?: TableRowMeta())
+            }
+        }
+        return sortedRows to sortedMetas
+    }
+}
+
+/**
+ * Splits large non-collapsible [WikiBlock.DataTable] blocks (both plain and sortable) into
+ * rowSpan-safe logical chunks so `LazyColumn` can virtualize and recycle long wiki tables
+ * (e.g. `同人社团列表` with 5,000–6,500+ rows or `官方作品`) instead of composing hundreds or
+ * thousands of rows synchronously in a single frame.
  */
 internal object DataTableChunkSplitter {
     const val CHUNK_THRESHOLD_ROWS = 12
@@ -248,15 +338,27 @@ internal object DataTableChunkSplitter {
 
     fun shouldSplit(table: WikiBlock.DataTable): Boolean {
         if (table.rows.size <= CHUNK_THRESHOLD_ROWS) return false
-        if (table.sortable) return false
         if (table.rowMetas.any { it.toggleTargetId != null || it.collapsibleGroupId != null }) return false
         return true
     }
 
-    fun splitForLazyFeed(table: WikiBlock.DataTable): List<WikiBlock.DataTable> {
+    fun splitForLazyFeed(
+        table: WikiBlock.DataTable,
+        sortState: DataTableSortState = DataTableSortState()
+    ): List<WikiBlock.DataTable> {
         if (!shouldSplit(table)) return listOf(table)
         val colCount = maxOf(table.headers.size, table.rows.maxOfOrNull { it.size } ?: 0)
-        val cappedRows = table.rows.take(400)
+        val isSorted = sortState.isSorted && table.headers.isNotEmpty()
+        val (effectiveRows, effectiveMetas) = if (isSorted) {
+            DataTableRowSorter.sortRows(
+                rows = table.rows,
+                rowMetas = table.rowMetas,
+                sortCol = sortState.sortCol,
+                sortAsc = sortState.sortAsc
+            )
+        } else {
+            table.rows to table.rowMetas
+        }
         val chunks = mutableListOf<WikiBlock.DataTable>()
         val curRows = mutableListOf<List<TableCell>>()
         val curMetas = mutableListOf<TableRowMeta>()
@@ -267,18 +369,18 @@ internal object DataTableChunkSplitter {
                 headers = if (isFirst) table.headers else emptyList(),
                 rows = curRows.toList(),
                 caption = if (isFirst) table.caption else "",
-                sortable = false,
-                rowMetas = curMetas.toList()
+                sortable = if (isFirst) table.sortable else false,
+                rowMetas = if (effectiveMetas.isNotEmpty()) curMetas.toList() else emptyList()
             )
             curRows.clear()
             curMetas.clear()
         }
 
-        for (idx in cappedRows.indices) {
-            val row = cappedRows[idx]
-            val meta = table.rowMetas.getOrNull(idx) ?: TableRowMeta()
+        for (idx in effectiveRows.indices) {
+            val row = effectiveRows[idx]
+            val meta = effectiveMetas.getOrNull(idx)
             val isBannerRow = row.size == 1 && colCount >= 2
-            val isRowSpanContinuation = !isBannerRow && row.firstOrNull()?.isRowSpanContinuation == true
+            val isRowSpanContinuation = !isSorted && !isBannerRow && row.firstOrNull()?.isRowSpanContinuation == true
 
             val shouldBreakBefore = curRows.isNotEmpty() && !isRowSpanContinuation && (
                 (isBannerRow && curRows.size >= 2) ||
@@ -288,11 +390,164 @@ internal object DataTableChunkSplitter {
                 flushChunk(isFirst = chunks.isEmpty())
             }
             curRows += row
-            curMetas += meta
+            if (meta != null) curMetas += meta
         }
         flushChunk(isFirst = chunks.isEmpty())
         return chunks
     }
+}
+
+/**
+ * Pure JVM-testable 2D HTML table grid geometry calculator supporting arbitrary `colspan`
+ * and `rowspan` without Compose `IntrinsicSize` (keeping nested `SubcomposeLayout` crash-free).
+ */
+internal data class GridCellSpec(
+    val rowIndex: Int,
+    val colIndex: Int,
+    val rowSpan: Int,
+    val colSpan: Int,
+    val measuredHeightPx: Int,
+    val verticalAlign: String? = null
+)
+
+internal data class GridCellPlacement(
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+    val contentOffsetY: Int
+)
+
+internal data class GridLayoutResult(
+    val rowHeightsPx: IntArray,
+    val rowOffsetsPx: IntArray,
+    val totalHeightPx: Int,
+    val placements: List<GridCellPlacement>
+)
+
+internal object DataTableGridLayoutCalculator {
+    fun computeEffectiveRowSpan(
+        rows: List<List<TableCell>>,
+        startRow: Int,
+        colIndex: Int
+    ): Int {
+        var span = 1
+        var r = startRow + 1
+        while (r < rows.size) {
+            val nextCell = rows[r].getOrNull(colIndex) ?: break
+            if (!nextCell.isRowSpanContinuation) break
+            span++
+            r++
+        }
+        return span
+    }
+
+    fun compute(
+        rowCount: Int,
+        colWidthsPx: IntArray,
+        specs: List<GridCellSpec>
+    ): GridLayoutResult {
+        if (rowCount <= 0 || colWidthsPx.isEmpty()) {
+            return GridLayoutResult(
+                rowHeightsPx = IntArray(0),
+                rowOffsetsPx = IntArray(0),
+                totalHeightPx = 0,
+                placements = emptyList()
+            )
+        }
+
+        val colOffsetsPx = IntArray(colWidthsPx.size)
+        var accX = 0
+        for (c in colWidthsPx.indices) {
+            colOffsetsPx[c] = accX
+            accX += colWidthsPx[c]
+        }
+
+        val rowHeightsPx = IntArray(rowCount)
+        // Pass 1: Single-row cells establish baseline row heights
+        for (spec in specs) {
+            if (spec.rowSpan <= 1 && spec.rowIndex in 0 until rowCount) {
+                if (spec.measuredHeightPx > rowHeightsPx[spec.rowIndex]) {
+                    rowHeightsPx[spec.rowIndex] = spec.measuredHeightPx
+                }
+            }
+        }
+        // Pass 2: Multi-row spanned cells expand spanned rows evenly when taller than their sum
+        val multiRowSpecs = specs.filter { it.rowSpan > 1 }.sortedBy { it.rowSpan }
+        for (spec in multiRowSpecs) {
+            if (spec.rowIndex !in 0 until rowCount) continue
+            val endRow = (spec.rowIndex + spec.rowSpan - 1).coerceAtMost(rowCount - 1)
+            var currentSpanSum = 0
+            for (r in spec.rowIndex..endRow) currentSpanSum += rowHeightsPx[r]
+            if (spec.measuredHeightPx > currentSpanSum) {
+                val deficit = spec.measuredHeightPx - currentSpanSum
+                val spanLen = endRow - spec.rowIndex + 1
+                val base = deficit / spanLen
+                val rem = deficit % spanLen
+                for (offset in 0 until spanLen) {
+                    rowHeightsPx[spec.rowIndex + offset] += base + if (offset < rem) 1 else 0
+                }
+            }
+        }
+
+        val rowOffsetsPx = IntArray(rowCount)
+        var accY = 0
+        for (r in 0 until rowCount) {
+            rowOffsetsPx[r] = accY
+            accY += rowHeightsPx[r]
+        }
+
+        val placements = specs.map { spec ->
+            val safeCol = spec.colIndex.coerceIn(0, colWidthsPx.lastIndex)
+            val endCol = (safeCol + spec.colSpan.coerceAtLeast(1) - 1).coerceAtMost(colWidthsPx.lastIndex)
+            var cellW = 0
+            for (c in safeCol..endCol) cellW += colWidthsPx[c]
+
+            val safeRow = spec.rowIndex.coerceIn(0, rowCount - 1)
+            val endRow = (safeRow + spec.rowSpan.coerceAtLeast(1) - 1).coerceAtMost(rowCount - 1)
+            var cellH = 0
+            for (r in safeRow..endRow) cellH += rowHeightsPx[r]
+
+            val contentOffsetY = when (spec.verticalAlign) {
+                "top" -> 0
+                "bottom" -> (cellH - spec.measuredHeightPx).coerceAtLeast(0)
+                else -> ((cellH - spec.measuredHeightPx) / 2).coerceAtLeast(0)
+            }
+            GridCellPlacement(
+                x = colOffsetsPx[safeCol],
+                y = rowOffsetsPx[safeRow],
+                width = cellW,
+                height = cellH,
+                contentOffsetY = contentOffsetY
+            )
+        }
+
+        return GridLayoutResult(
+            rowHeightsPx = rowHeightsPx,
+            rowOffsetsPx = rowOffsetsPx,
+            totalHeightPx = accY,
+            placements = placements
+        )
+    }
+}
+
+private sealed interface TableBodySegment {
+    data class ToggleRow(val row: List<TableCell>, val toggleGroupId: String) : TableBodySegment
+    data class BannerRow(val row: List<TableCell>) : TableBodySegment
+    data class GridBlock(val rows: List<List<TableCell>>, val logicalGroupIndices: List<Int>) : TableBodySegment
+}
+
+private data class GridCellEntry(
+    val rowIndex: Int,
+    val colIndex: Int,
+    val rowSpan: Int,
+    val colSpan: Int,
+    val cell: TableCell,
+    val bgColor: Color
+)
+
+private class GridDrawState {
+    var placements: List<GridCellPlacement> = emptyList()
 }
 
 @Composable
@@ -308,7 +563,9 @@ fun DataTableEditorialBlock(
     onImageClick: (GalleryImage) -> Unit,
     modifier: Modifier = Modifier,
     precomputedColumnWidthsDp: List<Float>? = null,
-    sharedScrollState: ScrollState? = null
+    sharedScrollState: ScrollState? = null,
+    externalSortState: DataTableSortState? = null,
+    onExternalSortChange: ((DataTableSortState) -> Unit)? = null
 ) {
     Column(
         modifier = modifier
@@ -331,25 +588,33 @@ fun DataTableEditorialBlock(
         val hasCustomRowFolding = remember(table) {
             table.rowMetas.any { it.toggleTargetId != null || it.collapsibleGroupId != null }
         }
-        val groupRowCounts = remember(table) {
-            table.rowMetas.mapNotNull { it.collapsibleGroupId }.groupingBy { it }.eachCount()
+        val groupRowCounts = remember(table, hasCustomRowFolding) {
+            if (!hasCustomRowFolding) emptyMap()
+            else table.rowMetas.mapNotNull { it.collapsibleGroupId }.groupingBy { it }.eachCount()
         }
-        var expandedGroups by remember(table) {
+        var expandedGroups by remember(table, hasCustomRowFolding) {
             mutableStateOf(
-                table.rowMetas
+                if (!hasCustomRowFolding) emptySet()
+                else table.rowMetas
                     .filter { it.collapsibleGroupId != null && !it.initiallyCollapsed }
                     .mapNotNull { it.collapsibleGroupId }
                     .toSet()
             )
         }
 
-        val canSort = table.headers.isNotEmpty() && table.rows.size >= 2 && !hasCustomRowFolding
-        var sortCol by remember(table) { mutableIntStateOf(-1) }
-        var sortAsc by remember(table) { mutableStateOf(true) }
+        val useExternalSort = externalSortState != null
+        val canSort = table.headers.isNotEmpty() &&
+            !hasCustomRowFolding &&
+            (onExternalSortChange != null || table.rows.size >= 2)
+        var localSortCol by remember(table) { mutableIntStateOf(-1) }
+        var localSortAsc by remember(table) { mutableStateOf(true) }
+        val sortCol = externalSortState?.sortCol ?: localSortCol
+        val sortAsc = externalSortState?.sortAsc ?: localSortAsc
         val isSorted = sortCol >= 0
 
-        val displayRows = remember(table, sortCol, sortAsc, expandedGroups) {
-            val indexed = table.rows.take(400).mapIndexed { idx, row ->
+        val displayRows = remember(table, sortCol, sortAsc, expandedGroups, useExternalSort) {
+            val baseRows = if (useExternalSort) table.rows else table.rows.take(400)
+            val indexed = baseRows.mapIndexed { idx, row ->
                 row to table.rowMetas.getOrNull(idx)
             }
             val visible = if (hasCustomRowFolding) {
@@ -360,23 +625,14 @@ fun DataTableEditorialBlock(
             } else {
                 indexed
             }
-            if (sortCol < 0) return@remember visible
-            val collator = java.text.Collator.getInstance(java.util.Locale.CHINA)
-            visible.sortedWith { (r1, _), (r2, _) ->
-                val s1 = r1.getOrNull(sortCol)?.let { extractCellPlainText(it) }.orEmpty()
-                val s2 = r2.getOrNull(sortCol)?.let { extractCellPlainText(it) }.orEmpty()
-                if (s1.isBlank() && s2.isBlank()) return@sortedWith 0
-                if (s1.isBlank()) return@sortedWith 1
-                if (s2.isBlank()) return@sortedWith -1
-                val n1 = s1.replace(",", "").toDoubleOrNull()
-                val n2 = s2.replace(",", "").toDoubleOrNull()
-                val cmp = if (n1 != null && n2 != null) {
-                    n1.compareTo(n2)
-                } else {
-                    collator.compare(s1, s2)
-                }
-                if (sortAsc) cmp else -cmp
-            }
+            if (useExternalSort || sortCol < 0) return@remember visible
+            val (sortedRows, sortedMetas) = DataTableRowSorter.sortRows(
+                rows = visible.map { it.first },
+                rowMetas = visible.map { it.second ?: TableRowMeta() },
+                sortCol = sortCol,
+                sortAsc = sortAsc
+            )
+            sortedRows.mapIndexed { idx, row -> row to sortedMetas.getOrNull(idx) }
         }
 
         val reduceMotion = LocalThbReduceMotion.current
@@ -423,11 +679,11 @@ fun DataTableEditorialBlock(
                         )
                 ) {
                     if (table.headers.isNotEmpty()) {
+                        val headerBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)
                         Row(
                             modifier = Modifier
                                 .width(totalTableWidth)
-                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f))
-                                .padding(vertical = 10.dp, horizontal = 8.dp),
+                                .background(MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                         for (colIdx in 0 until colCount) {
@@ -436,25 +692,39 @@ fun DataTableEditorialBlock(
                             val isActiveSort = sortCol == colIdx
                             val spanCount = cell.colSpan.coerceIn(1, colCount - colIdx)
                             val colW = (0 until spanCount).fold(0.dp) { acc, off -> acc + columnWidths[colIdx + off] }
+                            val headerToneBg = resolveCellSemanticToneBackground(cell.semanticTone)
                             Row(
                                 modifier = Modifier
                                     .width(colW)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .then(if (headerToneBg != null) Modifier.background(headerToneBg) else Modifier)
+                                    .drawBehind {
+                                        if (colIdx > 0) {
+                                            drawLine(
+                                                color = headerBorderColor,
+                                                start = Offset(0f, 0f),
+                                                end = Offset(0f, size.height),
+                                                strokeWidth = 0.5.dp.toPx()
+                                            )
+                                        }
+                                    }
                                     .then(
                                         if (canSort && spanCount == 1) {
                                             Modifier.clickable {
-                                                if (sortCol != colIdx) {
-                                                    sortCol = colIdx
-                                                    sortAsc = true
-                                                } else if (sortAsc) {
-                                                    sortAsc = false
+                                                val nextState = when {
+                                                    sortCol != colIdx -> DataTableSortState(colIdx, true)
+                                                    sortAsc -> DataTableSortState(colIdx, false)
+                                                    else -> DataTableSortState(-1, true)
+                                                }
+                                                if (onExternalSortChange != null) {
+                                                    onExternalSortChange(nextState)
                                                 } else {
-                                                    sortCol = -1
+                                                    localSortCol = nextState.sortCol
+                                                    localSortAsc = nextState.sortAsc
                                                 }
                                             }
                                         } else Modifier
                                     )
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    .padding(horizontal = 10.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
@@ -495,60 +765,149 @@ fun DataTableEditorialBlock(
                         }
                     }
                 }
-                var logicalGroupIdx = -1
-                displayRows.forEachIndexed { rIdx, (row, rowMeta) ->
-                    val isBannerRow = row.size == 1 && colCount >= 2
-                    val toggleGroupId = rowMeta?.toggleTargetId
-                    val isRowSpanGroupContinuation = !isSorted && !isBannerRow &&
-                        row.firstOrNull()?.isRowSpanContinuation == true
-                    if (!isRowSpanGroupContinuation) {
-                        logicalGroupIdx++
+                val bodySegments = remember(displayRows, colCount, isSorted) {
+                    val segments = mutableListOf<TableBodySegment>()
+                    val pendingRows = mutableListOf<List<TableCell>>()
+                    val pendingGroups = mutableListOf<Int>()
+                    var logicalGroupIdx = -1
+
+                    fun flushGrid() {
+                        if (pendingRows.isNotEmpty()) {
+                            segments += TableBodySegment.GridBlock(
+                                rows = pendingRows.toList(),
+                                logicalGroupIndices = pendingGroups.toList()
+                            )
+                            pendingRows.clear()
+                            pendingGroups.clear()
+                        }
                     }
-                    if (rIdx > 0 || table.headers.isNotEmpty()) {
+
+                    displayRows.forEach { (row, rowMeta) ->
+                        val isBannerRow = row.size == 1 && colCount >= 2
+                        val toggleGroupId = rowMeta?.toggleTargetId
+                        val isRowSpanGroupContinuation = !isSorted && !isBannerRow &&
+                            row.firstOrNull()?.isRowSpanContinuation == true
+                        if (!isRowSpanGroupContinuation) {
+                            logicalGroupIdx++
+                        }
+                        when {
+                            toggleGroupId != null -> {
+                                flushGrid()
+                                segments += TableBodySegment.ToggleRow(row, toggleGroupId)
+                            }
+                            isBannerRow -> {
+                                flushGrid()
+                                segments += TableBodySegment.BannerRow(row)
+                            }
+                            else -> {
+                                pendingRows += row
+                                pendingGroups += logicalGroupIdx
+                            }
+                        }
+                    }
+                    flushGrid()
+                    segments
+                }
+
+                bodySegments.forEachIndexed { segIdx, segment ->
+                    if (segIdx > 0 || table.headers.isNotEmpty()) {
                         HorizontalDivider(
                             modifier = Modifier.width(totalTableWidth),
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(
-                                alpha = if (isRowSpanGroupContinuation) 0.22f else 0.48f
-                            ),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
                             thickness = 0.5.dp
                         )
                     }
-                    if (toggleGroupId != null) {
-                        val isGroupExpanded = toggleGroupId in expandedGroups
-                        val childCount = groupRowCounts[toggleGroupId] ?: 0
-                        val toggleCell = row.firstOrNull { !it.isColSpanContinuation } ?: TableCell(isHeader = true)
-                        val chevronRotation by animateFloatAsState(
-                            targetValue = if (isGroupExpanded) 180f else 0f,
-                            animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
-                            label = "tableGroupChevron"
-                        )
-                        val toggleRowBg by animateColorAsState(
-                            targetValue = if (isGroupExpanded) {
-                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.52f)
-                            } else {
-                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.34f)
-                            },
-                            animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
-                            label = "tableGroupBg"
-                        )
-                        Row(
-                            modifier = Modifier
-                                .width(totalTableWidth)
-                                .background(toggleRowBg)
-                                .clickable {
-                                    expandedGroups = if (isGroupExpanded) {
-                                        expandedGroups - toggleGroupId
-                                    } else {
-                                        expandedGroups + toggleGroupId
+                    when (segment) {
+                        is TableBodySegment.ToggleRow -> {
+                            val toggleGroupId = segment.toggleGroupId
+                            val isGroupExpanded = toggleGroupId in expandedGroups
+                            val childCount = groupRowCounts[toggleGroupId] ?: 0
+                            val toggleCell = segment.row.firstOrNull { !it.isColSpanContinuation } ?: TableCell(isHeader = true)
+                            val chevronRotation by animateFloatAsState(
+                                targetValue = if (isGroupExpanded) 180f else 0f,
+                                animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
+                                label = "tableGroupChevron"
+                            )
+                            val toggleRowBg by animateColorAsState(
+                                targetValue = if (isGroupExpanded) {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.52f)
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.34f)
+                                },
+                                animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec(),
+                                label = "tableGroupBg"
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .width(totalTableWidth)
+                                    .background(toggleRowBg)
+                                    .clickable {
+                                        expandedGroups = if (isGroupExpanded) {
+                                            expandedGroups - toggleGroupId
+                                        } else {
+                                            expandedGroups + toggleGroupId
+                                        }
+                                    }
+                                    .padding(vertical = 9.dp, horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    TableCellView(
+                                        cell = toggleCell,
+                                        isHeaderRow = true,
+                                        fontScale = fontScale,
+                                        revealedHeimuIds = revealedHeimuIds,
+                                        onToggleHeimu = onToggleHeimu,
+                                        onWikiLinkClick = onWikiLinkClick,
+                                        onRedLinkClick = onRedLinkClick,
+                                        onExternalLinkClick = onExternalLinkClick,
+                                        onFootnoteClick = onFootnoteClick,
+                                        onImageClick = onImageClick
+                                    )
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Text(
+                                            text = when {
+                                                isGroupExpanded -> "收起"
+                                                childCount > 0 -> "展开 ($childCount)"
+                                                else -> "展开"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ExpandMore,
+                                            contentDescription = if (isGroupExpanded) "收起" else "展开",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier
+                                                .size(16.dp)
+                                                .rotate(chevronRotation)
+                                        )
                                     }
                                 }
-                                .padding(vertical = 9.dp, horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(modifier = Modifier.weight(1f)) {
+                            }
+                        }
+                        is TableBodySegment.BannerRow -> {
+                            val bannerCell = segment.row.first()
+                            val bannerToneBg = resolveCellSemanticToneBackground(bannerCell.semanticTone)
+                            Box(
+                                modifier = Modifier
+                                    .width(totalTableWidth)
+                                    .background(bannerToneBg ?: MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.36f))
+                                    .padding(vertical = 9.dp, horizontal = 14.dp),
+                                contentAlignment = if (bannerCell.alignCenter) Alignment.Center else Alignment.CenterStart
+                            ) {
                                 TableCellView(
-                                    cell = toggleCell,
+                                    cell = bannerCell.copy(semanticTone = null),
                                     isHeaderRow = true,
                                     fontScale = fontScale,
                                     revealedHeimuIds = revealedHeimuIds,
@@ -560,48 +919,15 @@ fun DataTableEditorialBlock(
                                     onImageClick = onImageClick
                                 )
                             }
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.82f)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Text(
-                                        text = when {
-                                            isGroupExpanded -> "收起"
-                                            childCount > 0 -> "展开 ($childCount)"
-                                            else -> "展开"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    Icon(
-                                        imageVector = Icons.Rounded.ExpandMore,
-                                        contentDescription = if (isGroupExpanded) "收起" else "展开",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier
-                                            .size(16.dp)
-                                            .rotate(chevronRotation)
-                                    )
-                                }
-                            }
                         }
-                    } else if (isBannerRow) {
-                        val bannerCell = row.first()
-                        val bannerToneBg = resolveCellSemanticToneBackground(bannerCell.semanticTone)
-                        Box(
-                            modifier = Modifier
-                                .width(totalTableWidth)
-                                .background(bannerToneBg ?: MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.36f))
-                                .padding(vertical = 9.dp, horizontal = 14.dp),
-                            contentAlignment = if (bannerCell.alignCenter) Alignment.Center else Alignment.CenterStart
-                        ) {
-                            TableCellView(
-                                cell = bannerCell.copy(semanticTone = null),
-                                isHeaderRow = true,
+                        is TableBodySegment.GridBlock -> {
+                            DataTableGridSection(
+                                rows = segment.rows,
+                                logicalGroupIndices = segment.logicalGroupIndices,
+                                colCount = colCount,
+                                columnWidths = columnWidths,
+                                totalTableWidth = totalTableWidth,
+                                isSorted = isSorted,
                                 fontScale = fontScale,
                                 revealedHeimuIds = revealedHeimuIds,
                                 onToggleHeimu = onToggleHeimu,
@@ -612,64 +938,222 @@ fun DataTableEditorialBlock(
                                 onImageClick = onImageClick
                             )
                         }
-                    } else {
-                        Row(
-                            modifier = Modifier
-                                .width(totalTableWidth)
-                                .background(
-                                    if (logicalGroupIdx % 2 == 1) {
-                                        MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f)
-                                    } else {
-                                        Color.Transparent
-                                    }
-                                )
-                                .padding(
-                                    top = if (isRowSpanGroupContinuation) 6.dp else 10.dp,
-                                    bottom = 10.dp,
-                                    start = 8.dp,
-                                    end = 8.dp
-                                ),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            for (colIdx in 0 until colCount) {
-                                val cell = row.getOrNull(colIdx) ?: TableCell()
-                                if (cell.isColSpanContinuation) continue
-                                val spanCount = cell.colSpan.coerceIn(1, colCount - colIdx)
-                                val cellWidth = (0 until spanCount).fold(0.dp) { acc, off ->
-                                    acc + columnWidths[colIdx + off]
-                                }
-                                val hideMergedContent = !isSorted && cell.isRowSpanContinuation
-                                if (hideMergedContent) {
-                                    Box(
-                                        modifier = Modifier
-                                            .width(cellWidth)
-                                            .padding(horizontal = 6.dp)
-                                    )
-                                } else {
-                                    TableCellView(
-                                        cell = cell,
-                                        isHeaderRow = cell.isHeader,
-                                        fontScale = fontScale,
-                                        revealedHeimuIds = revealedHeimuIds,
-                                        onToggleHeimu = onToggleHeimu,
-                                        onWikiLinkClick = onWikiLinkClick,
-                                        onRedLinkClick = onRedLinkClick,
-                                        onExternalLinkClick = onExternalLinkClick,
-                                        onFootnoteClick = onFootnoteClick,
-                                        onImageClick = onImageClick,
-                                        modifier = Modifier
-                                            .width(cellWidth)
-                                            .padding(horizontal = 6.dp)
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }
         }
     }
 }
+}
+
+@Composable
+private fun DataTableGridSection(
+    rows: List<List<TableCell>>,
+    logicalGroupIndices: List<Int>,
+    colCount: Int,
+    columnWidths: List<Dp>,
+    totalTableWidth: Dp,
+    isSorted: Boolean,
+    fontScale: Float,
+    revealedHeimuIds: Set<String>,
+    onToggleHeimu: (String) -> Unit,
+    onWikiLinkClick: (String) -> Unit,
+    onRedLinkClick: (String) -> Unit,
+    onExternalLinkClick: (String) -> Unit,
+    onFootnoteClick: (String) -> Unit,
+    onImageClick: (GalleryImage) -> Unit
+) {
+    if (rows.isEmpty() || colCount <= 0) return
+
+    val headerTint = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.38f)
+    val zebraTint = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.45f)
+    val gridLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.36f)
+    val isDark = cc.thbwiki.reader.ui.theme.LocalThbDarkTheme.current
+    val errorContainer = MaterialTheme.colorScheme.errorContainer
+    val primaryContainer = MaterialTheme.colorScheme.primaryContainer
+    val surfaceContainerHighest = MaterialTheme.colorScheme.surfaceContainerHighest
+
+    fun resolveToneColor(tone: String?): Color? {
+        if (tone.isNullOrBlank()) return null
+        return when (tone.lowercase()) {
+            "danger" -> errorContainer.copy(alpha = if (isDark) 0.46f else 0.55f)
+            "success" -> if (isDark) Color(0xFF1E4A35).copy(alpha = 0.58f) else Color(0xFFD6F3E1)
+            "info" -> primaryContainer.copy(alpha = if (isDark) 0.44f else 0.55f)
+            "warning" -> if (isDark) Color(0xFF564015).copy(alpha = 0.58f) else Color(0xFFFFECC2)
+            "neutral" -> surfaceContainerHighest.copy(alpha = 0.80f)
+            else -> null
+        }
+    }
+
+    val entries = remember(
+        rows,
+        logicalGroupIndices,
+        colCount,
+        isSorted,
+        isDark,
+        headerTint,
+        zebraTint,
+        errorContainer,
+        primaryContainer,
+        surfaceContainerHighest
+    ) {
+        val list = mutableListOf<GridCellEntry>()
+        for (r in rows.indices) {
+            val row = rows[r]
+            val groupIdx = logicalGroupIndices.getOrElse(r) { r }
+            for (c in 0 until colCount) {
+                val cell = row.getOrNull(c) ?: TableCell()
+                if (cell.isColSpanContinuation) continue
+                if (!isSorted && cell.isRowSpanContinuation) continue
+                val spanCols = cell.colSpan.coerceIn(1, colCount - c)
+                val spanRows = if (isSorted) {
+                    1
+                } else {
+                    DataTableGridLayoutCalculator.computeEffectiveRowSpan(rows, r, c)
+                }
+                val bgColor = resolveToneColor(cell.semanticTone)
+                    ?: if (cell.isHeader) {
+                        headerTint
+                    } else if (groupIdx % 2 == 1) {
+                        zebraTint
+                    } else {
+                        Color.Transparent
+                    }
+                list += GridCellEntry(
+                    rowIndex = r,
+                    colIndex = c,
+                    rowSpan = spanRows,
+                    colSpan = spanCols,
+                    cell = cell,
+                    bgColor = bgColor
+                )
+            }
+        }
+        list
+    }
+
+    val drawState = remember { GridDrawState() }
+
+    Layout(
+        content = {
+            entries.forEach { entry ->
+                TableCellView(
+                    cell = entry.cell,
+                    isHeaderRow = entry.cell.isHeader,
+                    fontScale = fontScale,
+                    revealedHeimuIds = revealedHeimuIds,
+                    onToggleHeimu = onToggleHeimu,
+                    onWikiLinkClick = onWikiLinkClick,
+                    onRedLinkClick = onRedLinkClick,
+                    onExternalLinkClick = onExternalLinkClick,
+                    onFootnoteClick = onFootnoteClick,
+                    onImageClick = onImageClick,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                )
+            }
+        },
+        modifier = Modifier
+            .width(totalTableWidth)
+            .drawBehind {
+                val placements = drawState.placements
+                if (placements.size != entries.size) return@drawBehind
+                val strokePx = 0.5.dp.toPx()
+                for (i in entries.indices) {
+                    val entry = entries[i]
+                    val p = placements[i]
+                    if (p.width <= 0 || p.height <= 0) continue
+                    if (entry.bgColor != Color.Transparent) {
+                        drawRect(
+                            color = entry.bgColor,
+                            topLeft = Offset(p.x.toFloat(), p.y.toFloat()),
+                            size = Size(p.width.toFloat(), p.height.toFloat())
+                        )
+                    }
+                }
+                for (i in placements.indices) {
+                    val p = placements[i]
+                    if (p.width <= 0 || p.height <= 0) continue
+                    val left = p.x.toFloat()
+                    val top = p.y.toFloat()
+                    val right = (p.x + p.width).toFloat()
+                    val bottom = (p.y + p.height).toFloat()
+                    if (p.y > 0) {
+                        drawLine(
+                            color = gridLineColor,
+                            start = Offset(left, top),
+                            end = Offset(right, top),
+                            strokeWidth = strokePx
+                        )
+                    }
+                    if (p.x > 0) {
+                        drawLine(
+                            color = gridLineColor,
+                            start = Offset(left, top),
+                            end = Offset(left, bottom),
+                            strokeWidth = strokePx
+                        )
+                    }
+                }
+            }
+    ) { measurables, constraints ->
+        val totalW = if (constraints.hasBoundedWidth) {
+            constraints.maxWidth
+        } else {
+            totalTableWidth.roundToPx()
+        }
+        val colWidthsPx = IntArray(colCount)
+        var allocated = 0
+        for (c in 0 until colCount) {
+            val px = if (c == colCount - 1) {
+                (totalW - allocated).coerceAtLeast(1)
+            } else {
+                columnWidths[c].toPx().roundToInt().coerceAtLeast(1)
+            }
+            colWidthsPx[c] = px
+            allocated += px
+        }
+
+        val placeables = ArrayList<androidx.compose.ui.layout.Placeable>(measurables.size)
+        val specs = ArrayList<GridCellSpec>(measurables.size)
+        for (i in measurables.indices) {
+            val entry = entries[i]
+            val endCol = (entry.colIndex + entry.colSpan - 1).coerceAtMost(colCount - 1)
+            var cellW = 0
+            for (c in entry.colIndex..endCol) cellW += colWidthsPx[c]
+            val safeW = cellW.coerceAtLeast(1)
+            val placeable = measurables[i].measure(
+                Constraints(
+                    minWidth = safeW,
+                    maxWidth = safeW,
+                    minHeight = 0,
+                    maxHeight = Constraints.Infinity
+                )
+            )
+            placeables += placeable
+            specs += GridCellSpec(
+                rowIndex = entry.rowIndex,
+                colIndex = entry.colIndex,
+                rowSpan = entry.rowSpan,
+                colSpan = entry.colSpan,
+                measuredHeightPx = placeable.height,
+                verticalAlign = entry.cell.verticalAlign
+            )
+        }
+
+        val gridResult = DataTableGridLayoutCalculator.compute(
+            rowCount = rows.size,
+            colWidthsPx = colWidthsPx,
+            specs = specs
+        )
+        drawState.placements = gridResult.placements
+
+        layout(totalW, gridResult.totalHeightPx.coerceAtLeast(0)) {
+            for (i in placeables.indices) {
+                val p = gridResult.placements[i]
+                placeables[i].placeRelative(x = p.x, y = p.y + p.contentOffsetY)
+            }
+        }
+    }
 }
 
 @Composable
@@ -686,18 +1170,26 @@ private fun TableCellView(
     onImageClick: (GalleryImage) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val toneBackground = resolveCellSemanticToneBackground(cell.semanticTone)
-    val cellModifier = if (toneBackground != null) {
-        modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(toneBackground)
-            .padding(horizontal = 7.dp, vertical = 5.dp)
-    } else {
-        modifier
+    val isImageOnlyCell = cell.images.isNotEmpty() &&
+        cell.spans.isEmpty() &&
+        cell.listItems.isEmpty() &&
+        cell.blocks.isEmpty() &&
+        cell.endpointChips == null
+    val columnHorizontalAlign = when (cell.horizontalAlign) {
+        "center" -> Alignment.CenterHorizontally
+        "end" -> Alignment.End
+        "start" -> Alignment.Start
+        else -> if (cell.alignCenter || isImageOnlyCell) Alignment.CenterHorizontally else Alignment.Start
+    }
+    val imageRowArrangement = when (columnHorizontalAlign) {
+        Alignment.CenterHorizontally -> Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+        Alignment.End -> Arrangement.spacedBy(6.dp, Alignment.End)
+        else -> Arrangement.spacedBy(6.dp, Alignment.Start)
     }
     Column(
-        modifier = cellModifier,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalAlignment = columnHorizontalAlign
     ) {
         if (cell.images.isNotEmpty()) {
             val context = LocalContext.current
@@ -705,7 +1197,8 @@ private fun TableCellView(
                 buildString { appendPlainSpans(this, cell.spans) }.trim()
             }
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = imageRowArrangement,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 cell.images.forEach { img ->
@@ -717,14 +1210,14 @@ private fun TableCellView(
                     val imageRequest = remember(resolved.thumbnailUrl) {
                         ImageRequest.Builder(context)
                             .data(resolved.thumbnailUrl)
-                            .size(192)
+                            .size(224)
                             .crossfade(false)
                             .build()
                     }
                     RatedImageGate(
                         imageKey = resolved.fullUrl.ifBlank { resolved.thumbnailUrl },
                         rating = resolved.contentRating,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = RoundedCornerShape(6.dp),
                         minHeight = 0.dp,
                         compact = true
                     ) {
@@ -733,12 +1226,10 @@ private fun TableCellView(
                             contentDescription = resolved.caption,
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
-                                .height(68.dp)
-                                .widthIn(min = 48.dp, max = 88.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                                .height(76.dp)
+                                .widthIn(min = 44.dp, max = 96.dp)
+                                .clip(RoundedCornerShape(6.dp))
                                 .clickable { onImageClick(resolved) }
-                                .padding(3.dp)
                         )
                     }
                 }

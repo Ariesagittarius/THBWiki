@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Build
+import cc.thbwiki.reader.data.network.BilibiliVideoMetadataFetcher
+import cc.thbwiki.reader.data.network.ThbWikiSiteConfig
 
 /**
  * Safe external-browser launcher that prevents THBWiki-Android from intercepting its own
@@ -34,7 +36,37 @@ object ExternalBrowserLauncher {
         "com.google.android.intentresolver"
     )
 
-    fun openInExternalBrowser(context: Context, url: String): Boolean {
+    fun openAppUriOrWebFallback(
+        context: Context,
+        appUri: String?,
+        webUrl: String
+    ): Boolean {
+        val trimmedAppUri = appUri?.trim().orEmpty()
+        if (trimmedAppUri.isNotBlank()) {
+            val parsedAppUri = runCatching { Uri.parse(trimmedAppUri) }.getOrNull()
+            if (parsedAppUri != null) {
+                val appIntent = Intent(Intent.ACTION_VIEW, parsedAppUri).apply {
+                    if (context !is Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
+                if (tryStartActivity(context, appIntent)) {
+                    return true
+                }
+            }
+        }
+        return openInExternalBrowser(
+            context = context,
+            url = webUrl,
+            forceBrowser = false
+        )
+    }
+
+    fun openInExternalBrowser(
+        context: Context,
+        url: String,
+        forceBrowser: Boolean = false
+    ): Boolean {
         val trimmed = url.trim()
         if (trimmed.isBlank()) return false
         val targetUri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return false
@@ -54,6 +86,17 @@ object ExternalBrowserLauncher {
             return tryStartActivity(context, viewFallback)
         }
         if (scheme != "http" && scheme != "https") return false
+
+        // For non-THBWiki third-party URLs (YouTube, Bilibili, Niconico, Pixiv, etc.), prefer
+        // launching an installed native client via Android App Links / deep link before falling
+        // back to the external browser. THBWiki hosts always bypass native dispatch to avoid
+        // self-looping back into THBWiki-Android.
+        val isWikiHost = ThbWikiSiteConfig.isWikiHost(targetUri.host)
+        if (!forceBrowser && !isWikiHost) {
+            if (tryOpenInNativeApp(context, targetUri, trimmed)) {
+                return true
+            }
+        }
 
         val pm = context.packageManager
         val selfPackage = context.packageName
@@ -248,6 +291,38 @@ object ExternalBrowserLauncher {
                 pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
             }
         }.getOrNull()
+
+    private fun tryOpenInNativeApp(context: Context, targetUri: Uri, rawUrl: String): Boolean {
+        // 1. Android 11+ (API 30+): FLAG_ACTIVITY_REQUIRE_NON_BROWSER launches an installed
+        // native app handler (e.g. YouTube, Bilibili, Pixiv, Steam) directly without ever
+        // falling back to a browser or popping an unwanted chooser.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val nativeOnlyIntent = Intent(Intent.ACTION_VIEW, targetUri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_REQUIRE_NON_BROWSER)
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            if (tryStartActivity(context, nativeOnlyIntent)) return true
+        }
+
+        // 2. Bilibili deep-link fallback for devices/ROMs where bilibili.com App Links are not
+        // auto-verified: opens the installed Bilibili client directly on the video page.
+        val host = targetUri.host?.lowercase().orEmpty()
+        if (host == "bilibili.com" || host.endsWith(".bilibili.com")) {
+            val (_, videoId) = BilibiliVideoMetadataFetcher.extractVideoId(rawUrl) ?: return false
+            val biliSchemeUri = Uri.parse("bilibili://video/$videoId")
+            val biliIntent = Intent(Intent.ACTION_VIEW, biliSchemeUri).apply {
+                if (context !is Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            if (tryStartActivity(context, biliIntent)) return true
+        }
+
+        return false
+    }
 
     private fun tryStartActivity(context: Context, intent: Intent): Boolean =
         runCatching {

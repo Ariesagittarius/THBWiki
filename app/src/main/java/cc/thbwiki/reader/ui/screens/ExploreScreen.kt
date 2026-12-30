@@ -31,12 +31,18 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.layout.LazyLayoutCacheWindow
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Groups
@@ -60,13 +66,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import cc.thbwiki.reader.ui.viewmodel.ExploreViewModel
+import cc.thbwiki.reader.ui.viewmodel.thbScreenViewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,7 +84,7 @@ import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.UserProfileFormatters
 import cc.thbwiki.reader.data.model.WikiPageSummary
 import cc.thbwiki.reader.data.model.WikiSiteUserStats
-import cc.thbwiki.reader.data.repository.WikiRepository
+import cc.thbwiki.reader.data.repository.ExploreFeedGateway
 import cc.thbwiki.reader.ui.components.ExpressiveLoadingView
 import cc.thbwiki.reader.ui.components.ExpressiveSpringCard
 import cc.thbwiki.reader.ui.components.NamespacePill
@@ -91,8 +95,6 @@ import cc.thbwiki.reader.ui.components.wikiDirectionalContentTransform
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import cc.thbwiki.reader.ui.theme.rememberThbAdaptiveMetrics
 import coil.compose.AsyncImage
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 val ExploreCategoryTabs = listOf(
     "官方角色",
@@ -105,181 +107,55 @@ val ExploreCategoryTabs = listOf(
     "同人专辑"
 )
 
-internal object ExploreSessionCache {
-    val categoryPages = mutableMapOf<Int, List<WikiPageSummary>>()
-    val nextTokens = mutableMapOf<Int, String?>()
-    val exhaustedTabs = mutableMapOf<Int, Boolean>()
-    val tabSearchQueries = mutableMapOf<Int, String>()
-    val tabSearchResults = mutableMapOf<Int, List<WikiPageSummary>>()
-    val tabLastSearchedQueries = mutableMapOf<Int, String>()
-    val tabScrollPositions = mutableMapOf<Int, Pair<Int, Int>>()
-    var lastConsumedTabRequestSeq: Int = 0
-    var siteUserStats: WikiSiteUserStats? = null
-}
-
 @Composable
 fun ExploreScreen(
-    repository: WikiRepository,
+    gateway: ExploreFeedGateway,
     initialTab: Int = 0,
     tabRequestSeq: Int = 0,
     onOpenArticle: (String) -> Unit,
     onOpenMemberDirectory: () -> Unit = {},
+    onOpenSpecialPages: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val scope = rememberCoroutineScope()
     val reduceMotion = LocalThbReduceMotion.current
     val tabs = ExploreCategoryTabs
-    val clampedInitialTab = initialTab.coerceIn(0, tabs.lastIndex)
-
-    // When entering Explore from an external quick-nav jump (e.g. Home grid), start cleanly at top
-    val hasPendingExternalJump = tabRequestSeq > ExploreSessionCache.lastConsumedTabRequestSeq
-    if (hasPendingExternalJump) {
-        ExploreSessionCache.tabScrollPositions[clampedInitialTab] = 0 to 0
+    val viewModel: ExploreViewModel = thbScreenViewModel { handle ->
+        ExploreViewModel(gateway, handle, tabCount = tabs.size)
     }
-
-    var selectedTab by rememberSaveable { mutableIntStateOf(clampedInitialTab) }
-    var scrollToTopSeq by remember { mutableIntStateOf(0) }
-    var scrollToTopSmooth by remember { mutableStateOf(false) }
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     LaunchedEffect(initialTab, tabRequestSeq) {
-        if (tabRequestSeq > ExploreSessionCache.lastConsumedTabRequestSeq) {
-            val target = initialTab.coerceIn(0, tabs.lastIndex)
-            ExploreSessionCache.lastConsumedTabRequestSeq = tabRequestSeq
-            ExploreSessionCache.tabScrollPositions[target] = 0 to 0
-            selectedTab = target
-            scrollToTopSmooth = false
-            scrollToTopSeq += 1
-        }
+        viewModel.bindExternalTabRequest(initialTab, tabRequestSeq)
     }
 
-    // Per-tab paginated cache & continue cursors hydrated from session cache
-    val cache = remember {
-        mutableStateMapOf<Int, List<WikiPageSummary>>().apply {
-            putAll(ExploreSessionCache.categoryPages)
-        }
-    }
-    val nextTokens = remember {
-        mutableStateMapOf<Int, String?>().apply {
-            putAll(ExploreSessionCache.nextTokens)
-        }
-    }
-    val exhaustedTabs = remember {
-        mutableStateMapOf<Int, Boolean>().apply {
-            putAll(ExploreSessionCache.exhaustedTabs)
-        }
-    }
+    val selectedTab = uiState.selectedTab
+    val cache = uiState.categoryPages
+    val nextTokens = uiState.nextTokens
+    val exhaustedTabs = uiState.exhaustedTabs
+    val isLoadingInitial = uiState.isLoadingInitial
+    val isLoadingMore = uiState.isLoadingMore
+    val errorMsg = uiState.errorMsg
+    val searchQuery = uiState.activeQuery
+    val isSearching = uiState.isSearching
+    val scrollToTopSeq = uiState.scrollToTopSeq
+    val scrollToTopSmooth = uiState.scrollToTopSmooth
 
-    var isLoadingInitial by remember { mutableStateOf(false) }
-    var isLoadingMore by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
-    var siteStats by remember { mutableStateOf(ExploreSessionCache.siteUserStats) }
-
-    LaunchedEffect(Unit) {
-        if (siteStats == null) {
-            runCatching { repository.fetchSiteUserStats() }
-                .onSuccess { fetched ->
-                    siteStats = fetched
-                    ExploreSessionCache.siteUserStats = fetched
-                }
-        }
+    // Targeted scoped TextFieldState hydrated per-tab from ViewModel state
+    val searchFieldState = remember(selectedTab) {
+        TextFieldState(uiState.tabSearchQueries[selectedTab].orEmpty())
     }
-
-    // Targeted scoped search state hydrated per-tab from session cache
-    var searchQuery by remember(selectedTab) {
-        mutableStateOf(ExploreSessionCache.tabSearchQueries[selectedTab].orEmpty())
-    }
-    var searchResults by remember(selectedTab) {
-        mutableStateOf(ExploreSessionCache.tabSearchResults[selectedTab].orEmpty())
-    }
-    var isSearching by remember { mutableStateOf(false) }
-
-    val adaptive = rememberThbAdaptiveMetrics()
-
-    fun loadInitialTab(idx: Int, force: Boolean = false) {
-        if (!force && cache.containsKey(idx)) return
-        scope.launch {
-            isLoadingInitial = true
-            errorMsg = null
-            runCatching { repository.loadExploreCategoryPage(idx, continueToken = null, limit = 24) }
-                .onSuccess { (list, next) ->
-                    cache[idx] = list
-                    nextTokens[idx] = next
-                    exhaustedTabs[idx] = next == null
-                    ExploreSessionCache.categoryPages[idx] = list
-                    ExploreSessionCache.nextTokens[idx] = next
-                    ExploreSessionCache.exhaustedTabs[idx] = next == null
-                }
-                .onFailure { e -> errorMsg = e.message ?: "无法加载图鉴列表" }
-            isLoadingInitial = false
-        }
-    }
-
-    fun loadMoreTab(idx: Int) {
-        if (isLoadingMore || isLoadingInitial) return
-        if (exhaustedTabs[idx] == true) return
-        val token = nextTokens[idx] ?: return
-        scope.launch {
-            isLoadingMore = true
-            runCatching { repository.loadExploreCategoryPage(idx, continueToken = token, limit = 24) }
-                .onSuccess { (more, next) ->
-                    val existing = cache[idx].orEmpty()
-                    val existingTitles = existing.mapTo(HashSet()) { it.title }
-                    val merged = existing + more.filter { it.title !in existingTitles }
-                    cache[idx] = merged
-                    nextTokens[idx] = next
-                    ExploreSessionCache.categoryPages[idx] = merged
-                    ExploreSessionCache.nextTokens[idx] = next
-                    if (next == null || more.isEmpty()) {
-                        exhaustedTabs[idx] = true
-                        ExploreSessionCache.exhaustedTabs[idx] = true
-                    }
-                }
-            isLoadingMore = false
-        }
-    }
-
-    LaunchedEffect(selectedTab) {
-        loadInitialTab(selectedTab)
-    }
-
-    // Debounced server-side targeted search scoped strictly to the active category
-    LaunchedEffect(selectedTab, searchQuery) {
-        ExploreSessionCache.tabSearchQueries[selectedTab] = searchQuery
-        val q = searchQuery.trim()
-        if (q.isBlank()) {
-            searchResults = emptyList()
-            ExploreSessionCache.tabSearchResults.remove(selectedTab)
-            ExploreSessionCache.tabLastSearchedQueries.remove(selectedTab)
-            isSearching = false
-            return@LaunchedEffect
-        }
-        // Instant hit when returning from an article with the same query already resolved
-        val cachedQuery = ExploreSessionCache.tabLastSearchedQueries[selectedTab]
-        val cachedResults = ExploreSessionCache.tabSearchResults[selectedTab]
-        if (cachedQuery == q && cachedResults != null) {
-            searchResults = cachedResults
-            isSearching = false
-            return@LaunchedEffect
-        }
-        isSearching = true
-        delay(320L)
-        val results = runCatching { repository.searchExploreCategory(selectedTab, q, limit = 24) }
-            .getOrDefault(emptyList())
-        // Fallback to instant local match if server incategory index misses newly added entries
-        val resolved = if (results.isNotEmpty()) {
-            results
-        } else {
-            cache[selectedTab].orEmpty().filter {
-                it.displayTitle.contains(q, ignoreCase = true) ||
-                    it.title.contains(q, ignoreCase = true) ||
-                    it.description.contains(q, ignoreCase = true)
+    LaunchedEffect(searchFieldState, selectedTab) {
+        var first = true
+        snapshotFlow { searchFieldState.text.toString() }.collect { next ->
+            if (first) {
+                first = false
+            } else {
+                viewModel.updateSearchQuery(next)
             }
         }
-        searchResults = resolved
-        ExploreSessionCache.tabSearchResults[selectedTab] = resolved
-        ExploreSessionCache.tabLastSearchedQueries[selectedTab] = q
-        isSearching = false
     }
+
+    val adaptive = rememberThbAdaptiveMetrics()
 
     Box(
         modifier = modifier
@@ -307,6 +183,21 @@ fun ExploreScreen(
                     color = MaterialTheme.colorScheme.onBackground,
                     modifier = Modifier.weight(1f)
                 )
+                FilledTonalIconButton(
+                    onClick = onOpenSpecialPages,
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    ),
+                    modifier = Modifier.size(38.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Apps,
+                        contentDescription = "全部特殊页面",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 FilledTonalIconButton(
                     onClick = onOpenMemberDirectory,
                     colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -357,14 +248,8 @@ fun ExploreScreen(
                             )
                         }
                         BasicTextField(
-                            value = searchQuery,
-                            onValueChange = { next ->
-                                searchQuery = next
-                                ExploreSessionCache.tabScrollPositions[selectedTab] = 0 to 0
-                                scrollToTopSmooth = false
-                                scrollToTopSeq += 1
-                            },
-                            singleLine = true,
+                            state = searchFieldState,
+                            lineLimits = TextFieldLineLimits.SingleLine,
                             textStyle = MaterialTheme.typography.bodyMedium.copy(
                                 color = MaterialTheme.colorScheme.onSurface
                             ),
@@ -375,10 +260,8 @@ fun ExploreScreen(
                     if (searchQuery.isNotEmpty()) {
                         IconButton(
                             onClick = {
-                                searchQuery = ""
-                                ExploreSessionCache.tabScrollPositions[selectedTab] = 0 to 0
-                                scrollToTopSmooth = false
-                                scrollToTopSeq += 1
+                                searchFieldState.clearText()
+                                viewModel.updateSearchQuery("")
                             },
                             modifier = Modifier.size(28.dp)
                         ) {
@@ -403,18 +286,7 @@ fun ExploreScreen(
                 tabs.forEachIndexed { idx, label ->
                     Tab(
                         selected = selectedTab == idx,
-                        onClick = {
-                            ExploreSessionCache.tabScrollPositions[idx] = 0 to 0
-                            if (selectedTab != idx) {
-                                selectedTab = idx
-                                scrollToTopSmooth = false
-                                scrollToTopSeq += 1
-                            } else {
-                                // Re-tapping the active tab smoothly scrolls back to top (respecting reduceMotion)
-                                scrollToTopSmooth = !reduceMotion
-                                scrollToTopSeq += 1
-                            }
-                        },
+                        onClick = { viewModel.onTabClick(idx, reduceMotion) },
                         text = {
                             Text(
                                 text = label,
@@ -440,41 +312,37 @@ fun ExploreScreen(
                     .fillMaxWidth()
                     .weight(1f)
             ) { activeTab ->
-                val activeQuery = if (activeTab == selectedTab) {
-                    searchQuery
-                } else {
-                    ExploreSessionCache.tabSearchQueries[activeTab].orEmpty()
-                }
+                val activeQuery = uiState.tabSearchQueries[activeTab].orEmpty()
                 val isQueryActive = activeQuery.isNotBlank()
                 val displayList = if (isQueryActive) {
-                    if (activeTab == selectedTab) searchResults
-                    else ExploreSessionCache.tabSearchResults[activeTab].orEmpty()
+                    uiState.tabSearchResults[activeTab].orEmpty()
                 } else {
                     cache[activeTab].orEmpty()
                 }
 
                 val initialScroll = remember(activeTab) {
-                    ExploreSessionCache.tabScrollPositions[activeTab] ?: (0 to 0)
+                    uiState.tabScrollPositions[activeTab]
                 }
                 val listState = rememberLazyListState(
-                    initialFirstVisibleItemIndex = initialScroll.first,
-                    initialFirstVisibleItemScrollOffset = initialScroll.second
+                    initialFirstVisibleItemIndex = initialScroll?.index ?: 0,
+                    initialFirstVisibleItemScrollOffset = initialScroll?.offset ?: 0
                 )
                 val gridState = rememberLazyGridState(
-                    initialFirstVisibleItemIndex = initialScroll.first,
-                    initialFirstVisibleItemScrollOffset = initialScroll.second
+                    initialFirstVisibleItemIndex = initialScroll?.index ?: 0,
+                    initialFirstVisibleItemScrollOffset = initialScroll?.offset ?: 0
                 )
 
                 DisposableEffect(activeTab, listState, gridState, adaptive.isMediumOrWider) {
                     onDispose {
                         // Persist reading position only when ExploreScreen itself leaves composition
                         // while staying on this tab; switching tabs already resets target tab to (0, 0).
-                        if (activeTab == selectedTab) {
-                            ExploreSessionCache.tabScrollPositions[activeTab] = if (adaptive.isMediumOrWider) {
+                        if (activeTab == viewModel.uiState.value.selectedTab) {
+                            val (idx, off) = if (adaptive.isMediumOrWider) {
                                 gridState.firstVisibleItemIndex to gridState.firstVisibleItemScrollOffset
                             } else {
                                 listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
                             }
+                            viewModel.saveTabScrollPosition(activeTab, idx, off)
                         }
                     }
                 }
@@ -522,7 +390,7 @@ fun ExploreScreen(
 
                 LaunchedEffect(shouldLoadMore, activeTab) {
                     if (shouldLoadMore && activeTab == selectedTab) {
-                        loadMoreTab(activeTab)
+                        viewModel.loadMoreTab(activeTab)
                     }
                 }
 
@@ -556,7 +424,7 @@ fun ExploreScreen(
                         ) {
                             Text(errorMsg ?: "加载失败", color = MaterialTheme.colorScheme.error)
                             Spacer(Modifier.height(8.dp))
-                            TextButton(onClick = { loadInitialTab(activeTab, force = true) }) {
+                            TextButton(onClick = { viewModel.loadInitialTab(activeTab, force = true) }) {
                                 Text("重试")
                             }
                         }
@@ -594,7 +462,7 @@ fun ExploreScreen(
                                         )
                                     }
                                     nextTokens[activeTab] != null -> {
-                                        TextButton(onClick = { loadMoreTab(activeTab) }) {
+                                        TextButton(onClick = { viewModel.loadMoreTab(activeTab) }) {
                                             Text("加载更多")
                                         }
                                     }
@@ -602,10 +470,14 @@ fun ExploreScreen(
                             }
                         }
 
+                        val exploreCacheWindow = remember {
+                            LazyLayoutCacheWindow(aheadFraction = 0.6f, behindFraction = 0.35f)
+                        }
                         if (adaptive.isMediumOrWider) {
                             LazyVerticalGrid(
                                 columns = GridCells.Adaptive(minSize = 320.dp),
                                 state = gridState,
+                                cacheWindow = exploreCacheWindow,
                                 contentPadding = PaddingValues(
                                     start = adaptive.browseHorizontalPadding,
                                     end = adaptive.browseHorizontalPadding,
@@ -631,6 +503,7 @@ fun ExploreScreen(
                         } else {
                             LazyColumn(
                                 state = listState,
+                                cacheWindow = exploreCacheWindow,
                                 contentPadding = PaddingValues(
                                     start = 18.dp,
                                     end = 18.dp,

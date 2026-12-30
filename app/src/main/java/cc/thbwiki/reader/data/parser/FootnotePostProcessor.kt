@@ -15,8 +15,8 @@ import org.jsoup.nodes.Node
  *  1. Extracts all footnote definitions (across default and named ref groups) with rich inline spans.
  *  2. Canonicalizes percent-encoded / MediaWiki dot-hex-encoded footnote IDs so `<sup class="reference">`
  *     links and `ol.references li[id]` definitions always match reliably (including CJK `<ref name="...">`).
- *  3. Strips `.mw-cite-backlink` arrows while preserving `ol.references` in the DOM so dedicated
- *     `注释` / `参考资料` sections render natively alongside instant inline footnote preview sheets.
+ *  3. Preserves `.mw-cite-backlink` inside `ol.references` so the list parser extracts structured
+ *     backlink targets (`#cite_ref-*`) for jumping back from `注释` / `参考资料` to the citing passage.
  */
 object FootnotePostProcessor {
 
@@ -97,9 +97,6 @@ object FootnotePostProcessor {
                 ?: decodedHref
             a.attr("href", "#$canonical")
         }
-
-        // 4. Strip backlink arrows while keeping `ol.references` intact inside the document body
-        root.select("ol.references .mw-cite-backlink").remove()
 
         return footnotes
     }

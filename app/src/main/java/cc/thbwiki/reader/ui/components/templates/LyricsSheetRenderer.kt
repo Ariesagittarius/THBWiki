@@ -35,7 +35,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -45,6 +44,7 @@ import cc.thbwiki.reader.ui.components.WikiRichText
 import cc.thbwiki.reader.ui.components.wikiCollapseHorizontallyTransition
 import cc.thbwiki.reader.ui.components.wikiExpandHorizontallyTransition
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 /**
  * Material 3 Expressive editorial lyrics booklet for THBWiki `模板:歌词信息`
@@ -245,7 +245,7 @@ fun LyricsSheetCard(
                                                     Text(
                                                         text = line.timeCode.substringBefore("."),
                                                         style = MaterialTheme.typography.labelSmall.copy(
-                                                            fontFamily = FontFamily.Monospace,
+                                                            fontFamily = ThbCodeFontFamily,
                                                             fontSize = 10.sp
                                                         ),
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant,

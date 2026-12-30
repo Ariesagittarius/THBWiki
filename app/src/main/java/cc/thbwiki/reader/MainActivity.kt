@@ -18,7 +18,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import cc.thbwiki.reader.analytics.AnalyticsBridge
+import cc.thbwiki.reader.data.editor.EditingCapabilities
 import cc.thbwiki.reader.ui.components.LocalContentRatingPolicy
+import cc.thbwiki.reader.ui.components.LocalEditingCapabilities
+import cc.thbwiki.reader.ui.components.LocalEditingFeaturesEnabled
 import cc.thbwiki.reader.ui.navigation.ThbWikiLinkRouter
 import cc.thbwiki.reader.ui.navigation.ThbWikiNavRoot
 import cc.thbwiki.reader.ui.theme.ThbWikiTheme
@@ -48,6 +51,8 @@ class MainActivity : ComponentActivity() {
             val headingWeightOffset by app.repository.preferences.headingWeightOffset.collectAsState(initial = 0)
             val bodyWeightOffset by app.repository.preferences.bodyWeightOffset.collectAsState(initial = 0)
             val analyticsEnabled by app.repository.preferences.analyticsEnabled.collectAsState(initial = null)
+            val editingFeaturesEnabled by app.repository.preferences.editingFeaturesEnabled.collectAsState(initial = true)
+            val editingCapabilities = EditingCapabilities.fromPreference(editingFeaturesEnabled)
             val readingDisplayDefaults by app.repository.userSettings.readingDisplayDefaults.collectAsState()
 
             val systemDark = isSystemInDarkTheme()
@@ -91,7 +96,9 @@ class MainActivity : ComponentActivity() {
                     onDispose {}
                 }
                 CompositionLocalProvider(
-                    LocalContentRatingPolicy provides readingDisplayDefaults.contentRating
+                    LocalContentRatingPolicy provides readingDisplayDefaults.contentRating,
+                    LocalEditingFeaturesEnabled provides editingCapabilities.editingFeaturesEnabled,
+                    LocalEditingCapabilities provides editingCapabilities
                 ) {
                     ThbWikiNavRoot(
                         repository = app.repository,

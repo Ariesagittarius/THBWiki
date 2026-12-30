@@ -25,8 +25,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
@@ -41,6 +43,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -52,7 +56,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +63,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 /**
  * Full-width Material 3 Expressive floating in-page search capsule.
@@ -214,22 +218,34 @@ fun ArticleInPageSearchBar(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        val searchFieldState = rememberTextFieldState(query)
+                        val latestQuery by rememberUpdatedState(query)
+                        val latestOnQueryChange by rememberUpdatedState(onQueryChange)
+                        LaunchedEffect(query) {
+                            if (searchFieldState.text.toString() != query) {
+                                searchFieldState.setTextAndPlaceCursorAtEnd(query)
+                            }
+                        }
+                        LaunchedEffect(searchFieldState) {
+                            snapshotFlow { searchFieldState.text.toString() }.collect { next ->
+                                if (next != latestQuery) {
+                                    latestOnQueryChange(next)
+                                }
+                            }
+                        }
                         BasicTextField(
-                            value = query,
-                            onValueChange = onQueryChange,
-                            singleLine = true,
+                            state = searchFieldState,
+                            lineLimits = TextFieldLineLimits.SingleLine,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface
                             ),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(
-                                onSearch = {
-                                    if (totalHits > 0) {
-                                        onNextHit()
-                                    }
+                            onKeyboardAction = {
+                                if (totalHits > 0) {
+                                    onNextHit()
                                 }
-                            ),
+                            },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .focusRequester(focusRequester)
@@ -286,7 +302,7 @@ fun ArticleInPageSearchBar(
                                     Text(
                                         text = countText,
                                         style = MaterialTheme.typography.labelMedium.copy(
-                                            fontFamily = FontFamily.Monospace,
+                                            fontFamily = ThbCodeFontFamily,
                                             fontWeight = FontWeight.Bold
                                         ),
                                         color = counterContent,

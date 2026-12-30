@@ -56,7 +56,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
@@ -83,7 +84,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,6 +102,7 @@ import coil.request.ImageRequest
 import coil.size.Precision
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 private val AVATAR_USER_ID_REGEX = Regex("thwikicc_wiki_(\\d+)_")
 
@@ -310,14 +311,9 @@ fun WikiFlowDiscussionBlock(
                         )
                     }
                     Text(
-                        text = "当前讨论板还没有话题",
+                        text = "暂无话题",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "你可以点击上方「发起新话题」开启本页的第一条讨论。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -1093,7 +1089,7 @@ private fun FlowPostNode(
                             Text(
                                 text = floorLabel,
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = ThbCodeFontFamily,
                                     fontWeight = FontWeight.SemiBold
                                 ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1477,7 +1473,10 @@ fun FlowDiscussionComposerSheet(
     onDismiss: () -> Unit,
     onSubmit: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
     val badgeShape = MaterialShapes.Cookie6Sided.toShape()
     val canSubmit = !isSubmitting &&
         bodyDraft.trim().isNotEmpty() &&

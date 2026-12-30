@@ -57,14 +57,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.MusicRoomTrack
+import cc.thbwiki.reader.data.music.MusicPlatformSearchHelper
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 /**
  * Museum-grade Google Arts & Culture + Material 3 Expressive renderer for THBWiki Music Room
@@ -326,6 +327,8 @@ private fun MusicRoomTrackCard(
     val errorText = if (isActive) playback.error else null
 
     val reduceMotion = LocalThbReduceMotion.current
+    val onRequestMusicSearch = LocalMusicSearchRequester.current
+    val musicSearchRequest = remember(track) { MusicPlatformSearchHelper.fromMusicRoomTrack(track) }
     val cardContainerColor by animateColorAsState(
         targetValue = if (isActive) {
             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f)
@@ -392,7 +395,7 @@ private fun MusicRoomTrackCard(
                         Text(
                             text = "%02d".format(track.trackNumber),
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = ThbCodeFontFamily,
                                 fontWeight = FontWeight.Bold
                             ),
                             color = if (isActive) {
@@ -455,6 +458,12 @@ private fun MusicRoomTrackCard(
                             )
                         }
                     }
+                }
+
+                if (onRequestMusicSearch != null && musicSearchRequest != null) {
+                    MusicSearchMicroIconButton(
+                        onClick = { onRequestMusicSearch(musicSearchRequest) }
+                    )
                 }
             }
 
@@ -587,7 +596,7 @@ private fun MusicRoomTrackCard(
                                 Text(
                                     text = statusLine,
                                     style = MaterialTheme.typography.labelMedium.copy(
-                                        fontFamily = if (isActive && durationMs > 0) FontFamily.Monospace else MaterialTheme.typography.labelMedium.fontFamily,
+                                        fontFamily = if (isActive && durationMs > 0) ThbCodeFontFamily else MaterialTheme.typography.labelMedium.fontFamily,
                                         fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal
                                     ),
                                     color = when {
@@ -652,7 +661,7 @@ private fun MusicRoomTrackCard(
                             Text(
                                 text = track.sourceLabel,
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = ThbCodeFontFamily,
                                     fontWeight = FontWeight.SemiBold
                                 ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant

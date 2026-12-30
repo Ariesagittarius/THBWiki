@@ -1,79 +1,70 @@
 package cc.thbwiki.reader.ui.screens.settings
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Shield
-import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.VisibilityOff
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import cc.thbwiki.reader.data.settings.ContentRatingPolicy
 
-private val CONTENT_RATING_OPTIONS = listOf("隐藏", "显示")
-
 @Composable
-internal fun SettingsContentRatingSection(
+internal fun SettingsContentRatingSubScreen(
     policy: ContentRatingPolicy,
     isLoggedIn: Boolean,
+    snackbarHostState: SnackbarHostState,
+    onBack: () -> Unit,
     onRequestLogin: () -> Unit,
     onShowR15Change: (Boolean) -> Unit,
     onShowR18Change: (Boolean) -> Unit,
     onShowR18GChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    NeuralSettingsPageScaffold(
+        title = "内容分级",
+        onBack = onBack,
+        snackbarHostState = snackbarHostState,
+        modifier = modifier
     ) {
-        SettingsSectionHeader(
-            title = "内容分级与安全",
-            badge = "账号同步"
-        )
-
         if (!isLoggedIn) {
-            SettingsLoginRequiredNotice(
-                message = "未登录默认隐藏全部分级图片，登录后可同步站点显示策略",
-                onRequestLogin = onRequestLogin
-            )
+            item(key = "rating_login_notice") {
+                NeuralSettingsLoginNotice(
+                    message = "登录后可同步分级显示设置",
+                    onRequestLogin = onRequestLogin
+                )
+            }
         }
 
-        SettingsGroupedContainer {
-            SettingsConnectedChoiceSegmentedRow(
-                title = "擦边球作品（R-15）",
-                supportingText = "控制标记为 R-15 的封面与词条插图显示方式",
-                options = CONTENT_RATING_OPTIONS,
-                selectedIndex = if (isLoggedIn && policy.showR15) 1 else 0,
-                onSelect = { idx -> onShowR15Change(idx == 1) },
-                leadingIcon = Icons.Rounded.Shield,
-                enabled = isLoggedIn,
-                index = 0,
-                count = 3
-            )
-            SettingsConnectedChoiceSegmentedRow(
-                title = "限制浏览的作品（R-18）",
-                supportingText = "控制标记为 R-18 的图片，隐藏时可单图点按临时查看",
-                options = CONTENT_RATING_OPTIONS,
-                selectedIndex = if (isLoggedIn && policy.showR18) 1 else 0,
-                onSelect = { idx -> onShowR18Change(idx == 1) },
-                leadingIcon = Icons.Rounded.VisibilityOff,
-                enabled = isLoggedIn,
-                index = 1,
-                count = 3
-            )
-            SettingsConnectedChoiceSegmentedRow(
-                title = "猎奇作品（R-18G）",
-                supportingText = "控制标记为 R-18G 的高敏感图片显示方式",
-                options = CONTENT_RATING_OPTIONS,
-                selectedIndex = if (isLoggedIn && policy.showR18G) 1 else 0,
-                onSelect = { idx -> onShowR18GChange(idx == 1) },
-                leadingIcon = Icons.Rounded.WarningAmber,
-                enabled = isLoggedIn,
-                index = 2,
-                count = 3
-            )
+        item(key = "rating_switches") {
+            NeuralSettingsCard {
+                NeuralSettingsSwitchRow(
+                    title = "显示 R-15 内容",
+                    subtitle = "直接显示 R-15 图片",
+                    leadingIcon = Icons.Outlined.Shield,
+                    checked = isLoggedIn && policy.showR15,
+                    onCheckedChange = onShowR15Change,
+                    enabled = isLoggedIn
+                )
+                NeuralSettingsDivider()
+                NeuralSettingsSwitchRow(
+                    title = "显示 R-18 内容",
+                    subtitle = "直接显示 R-18 图片",
+                    leadingIcon = Icons.Outlined.VisibilityOff,
+                    checked = isLoggedIn && policy.showR18,
+                    onCheckedChange = onShowR18Change,
+                    enabled = isLoggedIn
+                )
+                NeuralSettingsDivider()
+                NeuralSettingsSwitchRow(
+                    title = "显示 R-18G 内容",
+                    subtitle = "直接显示 R-18G 图片",
+                    leadingIcon = Icons.Outlined.WarningAmber,
+                    checked = isLoggedIn && policy.showR18G,
+                    onCheckedChange = onShowR18GChange,
+                    enabled = isLoggedIn
+                )
+            }
         }
     }
 }

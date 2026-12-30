@@ -1,51 +1,682 @@
 package cc.thbwiki.reader.ui.screens.settings
 
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material3.ButtonGroupDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.ToggleButtonDefaults
-import androidx.compose.material3.TonalToggleButton
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import cc.thbwiki.reader.ui.components.WikiSegmentedItemContainer
+import androidx.compose.ui.unit.sp
+import cc.thbwiki.reader.ui.theme.rememberThbAdaptiveMetrics
+
+/**
+ * Neutral, monochrome-first design tokens inspired by Gemini's Neural Expressive settings UI.
+ * Avoids heavy tonal surface tinting so grouped cards stay calm and readable in both light and dark themes.
+ */
+@Immutable
+internal data class SettingsNeuralColors(
+    val isDark: Boolean,
+    val pageBackground: Color,
+    val cardBackground: Color,
+    val menuBackground: Color,
+    val divider: Color,
+    val titleText: Color,
+    val subtitleText: Color,
+    val sectionHeaderText: Color,
+    val iconTint: Color,
+    val chevronTint: Color,
+    val accent: Color,
+    val switchCheckedTrack: Color,
+    val switchCheckedThumb: Color,
+    val switchUncheckedTrack: Color,
+    val switchUncheckedThumb: Color,
+    val switchUncheckedBorder: Color,
+    val destructive: Color
+)
+
+@Composable
+internal fun rememberSettingsNeuralColors(): SettingsNeuralColors {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    return remember(isDark) {
+        if (isDark) {
+            SettingsNeuralColors(
+                isDark = true,
+                pageBackground = Color(0xFF111214),
+                cardBackground = Color(0xFF1C1D20),
+                menuBackground = Color(0xFF25262A),
+                divider = Color(0xFF2C2E33),
+                titleText = Color(0xFFF1F3F4),
+                subtitleText = Color(0xFF9AA0A6),
+                sectionHeaderText = Color(0xFF9AA0A6),
+                iconTint = Color(0xFFE8EAED),
+                chevronTint = Color(0xFF80868B),
+                accent = Color(0xFF8AB4F8),
+                switchCheckedTrack = Color(0xFF8AB4F8),
+                switchCheckedThumb = Color(0xFF062E6F),
+                switchUncheckedTrack = Color(0xFF25262A),
+                switchUncheckedThumb = Color(0xFF9AA0A6),
+                switchUncheckedBorder = Color(0xFF747775),
+                destructive = Color(0xFFF28B82)
+            )
+        } else {
+            SettingsNeuralColors(
+                isDark = false,
+                pageBackground = Color(0xFFF6F6F7),
+                cardBackground = Color(0xFFFFFFFF),
+                menuBackground = Color(0xFFFFFFFF),
+                divider = Color(0xFFECECED),
+                titleText = Color(0xFF141416),
+                subtitleText = Color(0xFF6B6D72),
+                sectionHeaderText = Color(0xFF6B6D72),
+                iconTint = Color(0xFF1A1C1E),
+                chevronTint = Color(0xFF76787D),
+                accent = Color(0xFF1A73E8),
+                switchCheckedTrack = Color(0xFF1A73E8),
+                switchCheckedThumb = Color(0xFFFFFFFF),
+                switchUncheckedTrack = Color(0xFFF3F4F6),
+                switchUncheckedThumb = Color(0xFF5F6368),
+                switchUncheckedBorder = Color(0xFF747775),
+                destructive = Color(0xFFD93025)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun NeuralSettingsPageScaffold(
+    title: String,
+    onBack: () -> Unit,
+    snackbarHostState: SnackbarHostState? = null,
+    modifier: Modifier = Modifier,
+    content: LazyListScope.() -> Unit
+) {
+    val colors = rememberSettingsNeuralColors()
+    val adaptive = rememberThbAdaptiveMetrics()
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = colors.pageBackground,
+        snackbarHost = {
+            if (snackbarHostState != null) {
+                SnackbarHost(
+                    hostState = snackbarHostState,
+                    modifier = Modifier.navigationBarsPadding()
+                )
+            }
+        },
+        topBar = {
+            CenterAlignedTopAppBar(
+                title = {
+                    Text(
+                        text = title,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.titleText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "返回",
+                            tint = colors.titleText,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                    containerColor = colors.pageBackground,
+                    scrolledContainerColor = colors.pageBackground
+                )
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.pageBackground)
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .widthIn(max = adaptive.browseMaxWidth)
+                    .fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = adaptive.browseHorizontalPadding,
+                    end = adaptive.browseHorizontalPadding,
+                    top = 8.dp,
+                    bottom = 36.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                content = content
+            )
+        }
+    }
+}
+
+@Composable
+internal fun NeuralSettingsSectionLabel(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = rememberSettingsNeuralColors()
+    Text(
+        text = text,
+        fontSize = 13.5.sp,
+        fontWeight = FontWeight.Medium,
+        color = colors.sectionHeaderText,
+        modifier = modifier.padding(start = 12.dp, top = 4.dp, bottom = 6.dp)
+    )
+}
+
+@Composable
+internal fun NeuralSettingsCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = rememberSettingsNeuralColors()
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = colors.cardBackground,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            content = content
+        )
+    }
+}
+
+@Composable
+internal fun NeuralSettingsDivider(
+    modifier: Modifier = Modifier
+) {
+    val colors = rememberSettingsNeuralColors()
+    HorizontalDivider(
+        thickness = 0.6.dp,
+        color = colors.divider,
+        modifier = modifier.padding(horizontal = 18.dp)
+    )
+}
+
+@Composable
+internal fun NeuralSettingsNavRow(
+    title: String,
+    onClick: () -> Unit,
+    leadingIcon: ImageVector? = null,
+    subtitle: String? = null,
+    trailingValue: String? = null,
+    isExternal: Boolean = false,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val colors = rememberSettingsNeuralColors()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.48f)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 18.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = colors.iconTint,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(16.dp))
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal,
+                color = colors.titleText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    color = colors.subtitleText
+                )
+            }
+        }
+
+        if (!trailingValue.isNullOrBlank()) {
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = trailingValue,
+                fontSize = 14.5.sp,
+                color = colors.subtitleText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Spacer(Modifier.width(6.dp))
+        Icon(
+            imageVector = if (isExternal) {
+                Icons.AutoMirrored.Rounded.OpenInNew
+            } else {
+                Icons.AutoMirrored.Rounded.KeyboardArrowRight
+            },
+            contentDescription = null,
+            tint = colors.chevronTint,
+            modifier = Modifier.size(if (isExternal) 18.dp else 20.dp)
+        )
+    }
+}
+
+@Composable
+internal fun NeuralSettingsPickerRow(
+    title: String,
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    leadingIcon: ImageVector? = null,
+    subtitle: String? = null,
+    selectedDisplayOverride: String? = null,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val colors = rememberSettingsNeuralColors()
+    var expanded by remember { mutableStateOf(false) }
+    val safeIndex = selectedIndex.coerceIn(0, (options.size - 1).coerceAtLeast(0))
+    val currentLabel = selectedDisplayOverride ?: options.getOrElse(safeIndex) { "" }
+
+    Box(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .alpha(if (enabled) 1f else 0.48f)
+                .clickable(enabled = enabled, role = Role.Button) { expanded = true }
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 18.dp, vertical = 15.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = colors.iconTint,
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(16.dp))
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = title,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = colors.titleText,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        fontSize = 13.5.sp,
+                        lineHeight = 18.sp,
+                        color = colors.subtitleText
+                    )
+                }
+            }
+
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = currentLabel,
+                fontSize = 14.5.sp,
+                color = colors.subtitleText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Rounded.UnfoldMore,
+                contentDescription = null,
+                tint = colors.chevronTint,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            shape = RoundedCornerShape(16.dp),
+            containerColor = colors.menuBackground
+        ) {
+            options.forEachIndexed { idx, label ->
+                val isSelected = idx == selectedIndex
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = label,
+                            fontSize = 15.sp,
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isSelected) colors.accent else colors.titleText
+                        )
+                    },
+                    trailingIcon = if (isSelected) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    } else null,
+                    onClick = {
+                        expanded = false
+                        onSelect(idx)
+                    }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun NeuralSettingsSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    leadingIcon: ImageVector? = null,
+    subtitle: String? = null,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val colors = rememberSettingsNeuralColors()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.48f)
+            .clickable(enabled = enabled, role = Role.Switch) { onCheckedChange(!checked) }
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = colors.iconTint,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(16.dp))
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal,
+                color = colors.titleText
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    color = colors.subtitleText
+                )
+            }
+        }
+
+        Spacer(Modifier.width(14.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = if (enabled) onCheckedChange else null,
+            enabled = enabled,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colors.switchCheckedThumb,
+                checkedTrackColor = colors.switchCheckedTrack,
+                checkedBorderColor = Color.Transparent,
+                uncheckedThumbColor = colors.switchUncheckedThumb,
+                uncheckedTrackColor = colors.switchUncheckedTrack,
+                uncheckedBorderColor = colors.switchUncheckedBorder
+            )
+        )
+    }
+}
+
+@Composable
+internal fun NeuralSettingsInfoRow(
+    title: String,
+    value: String,
+    leadingIcon: ImageVector? = null,
+    subtitle: String? = null,
+    onClick: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val colors = rememberSettingsNeuralColors()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(role = Role.Button, onClick = onClick)
+                } else {
+                    Modifier
+                }
+            )
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 18.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = colors.iconTint,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(16.dp))
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal,
+                color = colors.titleText,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    color = colors.subtitleText
+                )
+            }
+        }
+
+        Spacer(Modifier.width(12.dp))
+        Text(
+            text = value,
+            fontSize = 14.5.sp,
+            color = colors.subtitleText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+internal fun NeuralSettingsActionRow(
+    title: String,
+    onClick: () -> Unit,
+    leadingIcon: ImageVector? = null,
+    subtitle: String? = null,
+    isDestructive: Boolean = false,
+    isLoading: Boolean = false,
+    enabled: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val colors = rememberSettingsNeuralColors()
+    val fg = if (isDestructive) colors.destructive else colors.titleText
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .alpha(if (enabled && !isLoading) 1f else 0.55f)
+            .clickable(enabled = enabled && !isLoading, role = Role.Button, onClick = onClick)
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 18.dp, vertical = 15.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (leadingIcon != null) {
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = if (isDestructive) colors.destructive else colors.iconTint,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(Modifier.width(16.dp))
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Normal,
+                color = fg
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    color = colors.subtitleText
+                )
+            }
+        }
+
+        if (isLoading) {
+            Spacer(Modifier.width(12.dp))
+            CircularProgressIndicator(
+                strokeWidth = 2.dp,
+                color = colors.accent,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
+@Composable
+internal fun NeuralSettingsLoginNotice(
+    message: String,
+    onRequestLogin: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = rememberSettingsNeuralColors()
+    NeuralSettingsCard(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(role = Role.Button, onClick = onRequestLogin)
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = message,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
+                color = colors.subtitleText,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = "登录",
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.accent
+            )
+        }
+    }
+}
 
 @Composable
 internal fun SettingsSectionHeader(
@@ -56,29 +687,24 @@ internal fun SettingsSectionHeader(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 4.dp, vertical = 2.dp),
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.primary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false)
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.primary
         )
         if (!badge.isNullOrBlank()) {
             Surface(
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f)
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer
             ) {
                 Text(
                     text = badge,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
-                    maxLines = 1,
-                    softWrap = false,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                 )
             }
@@ -86,457 +712,14 @@ internal fun SettingsSectionHeader(
     }
 }
 
-/**
- * Outer MD3E grouped container (`RoundedCornerShape(24.dp)` + `ListItemDefaults.SegmentedGap`)
- * wrapping [SegmentedListItem] and [WikiSegmentedItemContainer] rows.
- */
 @Composable
 internal fun SettingsGroupedContainer(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp)),
-        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
         content = content
     )
-}
-
-@Composable
-internal fun SettingsLoginRequiredNotice(
-    message: String,
-    onRequestLogin: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Lock,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
-            Text(
-                text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = onRequestLogin) {
-                Text("登录", fontWeight = FontWeight.Bold)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun SettingsSwitchSegmentedRow(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-    index: Int,
-    count: Int,
-    modifier: Modifier = Modifier,
-    supportingText: String? = null,
-    leadingIcon: ImageVector? = null,
-    iconTint: Color = MaterialTheme.colorScheme.primary,
-    enabled: Boolean = true
-) {
-    SegmentedListItem(
-        onClick = { if (enabled) onCheckedChange(!checked) },
-        enabled = enabled,
-        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
-        colors = ListItemDefaults.segmentedColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        leadingContent = leadingIcon?.let { icon ->
-            {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (enabled) iconTint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        },
-        supportingContent = supportingText?.takeIf { it.isNotBlank() }?.let { sub ->
-            {
-                Text(
-                    text = sub,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (enabled) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                    }
-                )
-            }
-        },
-        trailingContent = {
-            Switch(
-                checked = checked,
-                onCheckedChange = onCheckedChange,
-                enabled = enabled
-            )
-        },
-        content = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = if (enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                }
-            )
-        },
-        modifier = modifier.semantics { role = Role.Switch }
-    )
-}
-
-@Composable
-internal fun SettingsActionSegmentedRow(
-    title: String,
-    onClick: () -> Unit,
-    index: Int,
-    count: Int,
-    modifier: Modifier = Modifier,
-    supportingText: String? = null,
-    leadingIcon: ImageVector? = null,
-    iconTint: Color = MaterialTheme.colorScheme.primary,
-    trailingContent: (@Composable () -> Unit)? = null,
-    enabled: Boolean = true
-) {
-    SegmentedListItem(
-        onClick = onClick,
-        enabled = enabled,
-        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
-        colors = ListItemDefaults.segmentedColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        ),
-        leadingContent = leadingIcon?.let { icon ->
-            {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (enabled) iconTint else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f),
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        },
-        supportingContent = supportingText?.takeIf { it.isNotBlank() }?.let { sub ->
-            {
-                Text(
-                    text = sub,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        trailingContent = trailingContent,
-        content = {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = if (enabled) {
-                    MaterialTheme.colorScheme.onSurface
-                } else {
-                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f)
-                }
-            )
-        },
-        modifier = modifier
-    )
-}
-
-@Composable
-internal fun SettingsInfoSegmentedRow(
-    label: String,
-    value: String,
-    index: Int,
-    count: Int,
-    modifier: Modifier = Modifier,
-    leadingIcon: ImageVector? = null
-) {
-    WikiSegmentedItemContainer(
-        index = index,
-        count = count,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 52.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (leadingIcon != null) {
-                Icon(
-                    imageVector = leadingIcon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(19.dp)
-                )
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-internal fun SettingsConnectedChoiceSegmentedRow(
-    title: String,
-    options: List<String>,
-    selectedIndex: Int,
-    onSelect: (Int) -> Unit,
-    index: Int,
-    count: Int,
-    modifier: Modifier = Modifier,
-    supportingText: String? = null,
-    leadingIcon: ImageVector? = null,
-    enabled: Boolean = true
-) {
-    WikiSegmentedItemContainer(
-        index = index,
-        count = count,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .alpha(if (enabled) 1f else 0.52f)
-                .padding(horizontal = 16.dp, vertical = 13.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (leadingIcon != null) {
-                    Icon(
-                        imageVector = leadingIcon,
-                        contentDescription = null,
-                        tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (!supportingText.isNullOrBlank()) {
-                        Text(
-                            text = supportingText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                options.forEachIndexed { optIdx, label ->
-                    val checked = optIdx == selectedIndex
-                    val shapes = when {
-                        options.size == 1 -> ToggleButtonDefaults.shapes()
-                        optIdx == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
-                        optIdx == options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
-                        else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
-                    }
-                    TonalToggleButton(
-                        checked = checked,
-                        onCheckedChange = { if (enabled && !checked) onSelect(optIdx) },
-                        enabled = enabled,
-                        shapes = shapes,
-                        colors = ToggleButtonDefaults.tonalToggleButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 40.dp)
-                            .semantics { role = Role.RadioButton }
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (checked) FontWeight.Bold else FontWeight.Medium
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-internal fun <T> SettingsPresetCapsulesSegmentedRow(
-    title: String,
-    presets: List<Pair<T, String>>,
-    selectedValue: T,
-    onSelect: (T) -> Unit,
-    index: Int,
-    count: Int,
-    modifier: Modifier = Modifier,
-    supportingText: String? = null,
-    leadingIcon: ImageVector? = null,
-    customValueLabel: String? = null,
-    enabled: Boolean = true
-) {
-    val matchesPreset = presets.any { it.first == selectedValue }
-    WikiSegmentedItemContainer(
-        index = index,
-        count = count,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        modifier = modifier
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .alpha(if (enabled) 1f else 0.52f)
-                .padding(horizontal = 16.dp, vertical = 13.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (leadingIcon != null) {
-                    Icon(
-                        imageVector = leadingIcon,
-                        contentDescription = null,
-                        tint = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = title,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        if (!matchesPreset && !customValueLabel.isNullOrBlank()) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.tertiaryContainer
-                            ) {
-                                Text(
-                                    text = customValueLabel,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                    }
-                    if (!supportingText.isNullOrBlank()) {
-                        Text(
-                            text = supportingText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                presets.forEach { (presetValue, label) ->
-                    val selected = selectedValue == presetValue
-                    FilterChip(
-                        selected = selected,
-                        onClick = { if (enabled && !selected) onSelect(presetValue) },
-                        enabled = enabled,
-                        shape = CircleShape,
-                        leadingIcon = if (selected) {
-                            {
-                                Icon(
-                                    imageVector = Icons.Rounded.Check,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        } else null,
-                        label = {
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = enabled,
-                            selected = selected,
-                            borderColor = MaterialTheme.colorScheme.outlineVariant
-                        )
-                    )
-                }
-            }
-        }
-    }
 }

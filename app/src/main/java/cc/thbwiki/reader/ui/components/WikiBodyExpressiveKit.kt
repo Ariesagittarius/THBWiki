@@ -29,8 +29,8 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TonalToggleButton
-import androidx.compose.material3.ToggleButtonDefaults
+import androidx.compose.material3.FilledTonalToggleButton
+import androidx.compose.material3.FilledTonalToggleButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -196,16 +196,16 @@ fun WikiConnectedModeGroup(
         options.forEachIndexed { index, label ->
             val checked = index == selectedIndex
             val shapes = when {
-                options.size == 1 -> ToggleButtonDefaults.shapes()
+                options.size == 1 -> FilledTonalToggleButtonDefaults.shapesFor(minHeight)
                 index == 0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
                 index == options.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
                 else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
             }
-            TonalToggleButton(
+            FilledTonalToggleButton(
                 checked = checked,
                 onCheckedChange = { if (!checked) onSelect(index) },
                 shapes = shapes,
-                colors = ToggleButtonDefaults.tonalToggleButtonColors(
+                colors = FilledTonalToggleButtonDefaults.colors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,

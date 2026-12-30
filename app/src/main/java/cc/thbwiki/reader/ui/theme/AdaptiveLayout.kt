@@ -1,7 +1,7 @@
 package cc.thbwiki.reader.ui.theme
 
 import androidx.compose.material3.adaptive.WindowAdaptiveInfo
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
@@ -11,7 +11,7 @@ import androidx.window.core.layout.WindowSizeClass
 
 /**
  * Single-source-of-truth Material 3 Adaptive window metrics derived strictly from
- * Jetpack's official [currentWindowAdaptiveInfo] & [WindowSizeClass] breakpoints
+ * Jetpack's official [currentWindowAdaptiveInfoV2] & [WindowSizeClass] breakpoints
  * (Compact < 600dp, Medium 600..839dp, Expanded 840..1199dp, Large >= 1200dp).
  *
  * Automatically reacts to tablet orientation changes, foldable posture changes,
@@ -32,7 +32,7 @@ data class ThbAdaptiveMetrics(
 
 @Composable
 fun rememberThbAdaptiveMetrics(
-    adaptiveInfo: WindowAdaptiveInfo = currentWindowAdaptiveInfo()
+    adaptiveInfo: WindowAdaptiveInfo = currentWindowAdaptiveInfoV2()
 ): ThbAdaptiveMetrics {
     val sizeClass = adaptiveInfo.windowSizeClass
     val isMedium = sizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)

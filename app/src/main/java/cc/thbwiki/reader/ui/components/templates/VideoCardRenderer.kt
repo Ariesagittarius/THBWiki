@@ -37,6 +37,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,12 +49,17 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import cc.thbwiki.reader.data.model.WikiBlock
+import cc.thbwiki.reader.data.network.BilibiliVideoMeta
+import cc.thbwiki.reader.data.network.BilibiliVideoMetadataFetcher
 import cc.thbwiki.reader.ui.components.expressivePressMotion
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 
 /**
  * Pure-native Material 3 Expressive 16:9 Cinema Video Card for embedded YouTube / Bilibili / Nico videos.
@@ -131,6 +137,7 @@ fun ExpressiveVideoCard(
     }
 
     val reduceMotion = LocalThbReduceMotion.current
+    val context = LocalContext.current
     val thumbInteraction = remember(primaryLink.watchUrl) { MutableInteractionSource() }
     var mirrorMenuExpanded by remember { mutableStateOf(false) }
     val arrowRotation by animateFloatAsState(
@@ -138,6 +145,36 @@ fun ExpressiveVideoCard(
         animationSpec = if (reduceMotion) snap() else MaterialTheme.motionScheme.fastSpatialSpec(),
         label = "videoMirrorArrow"
     )
+
+    // Viewport-lazy Bilibili cover lookup when the wiki DOM did not embed a static thumbnail
+    val biliWatchUrl = remember(video.links) {
+        video.links.firstOrNull {
+            it.platform.equals("Bilibili", ignoreCase = true) ||
+                it.watchUrl.contains("bilibili.com", ignoreCase = true)
+        }?.watchUrl
+    }
+    var lazyBiliMeta by remember(biliWatchUrl) {
+        mutableStateOf<BilibiliVideoMeta?>(
+            if (video.thumbnailUrl.isNullOrBlank() && biliWatchUrl != null) {
+                BilibiliVideoMetadataFetcher.getCached(biliWatchUrl)
+            } else null
+        )
+    }
+    LaunchedEffect(video.thumbnailUrl, biliWatchUrl) {
+        if (video.thumbnailUrl.isNullOrBlank() && biliWatchUrl != null && lazyBiliMeta == null) {
+            lazyBiliMeta = BilibiliVideoMetadataFetcher.fetchIfNeeded(biliWatchUrl)
+        }
+    }
+    val resolvedThumbUrl = video.thumbnailUrl?.takeIf { it.isNotBlank() } ?: lazyBiliMeta?.coverUrl
+    val isBiliThumb = video.thumbnailUrl.isNullOrBlank() && lazyBiliMeta?.coverUrl != null
+    val resolvedTitle = remember(video.title, lazyBiliMeta) {
+        val fetchedTitle = lazyBiliMeta?.title?.takeIf { it.isNotBlank() }
+        if (fetchedTitle != null && (video.title.isBlank() || video.title.startsWith("Bilibili") || video.title.startsWith("哔哩哔哩") || video.title.startsWith("视频"))) {
+            fetchedTitle
+        } else {
+            video.title
+        }
+    }
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -167,10 +204,21 @@ fun ExpressiveVideoCard(
                     ) { onOpenUrl(primaryLink.watchUrl) },
                 contentAlignment = Alignment.Center
             ) {
-                if (!video.thumbnailUrl.isNullOrBlank()) {
+                if (!resolvedThumbUrl.isNullOrBlank()) {
+                    val thumbRequest = remember(resolvedThumbUrl, isBiliThumb) {
+                        ImageRequest.Builder(context)
+                            .data(resolvedThumbUrl)
+                            .apply {
+                                if (isBiliThumb) {
+                                    addHeader("Referer", BilibiliVideoMetadataFetcher.BILIBILI_REFERER)
+                                }
+                            }
+                            .crossfade(!reduceMotion)
+                            .build()
+                    }
                     AsyncImage(
-                        model = video.thumbnailUrl,
-                        contentDescription = video.title,
+                        model = thumbRequest,
+                        contentDescription = resolvedTitle,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -206,9 +254,11 @@ fun ExpressiveVideoCard(
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
-                            text = video.title,
+                            text = resolvedTitle,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = Color.White
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

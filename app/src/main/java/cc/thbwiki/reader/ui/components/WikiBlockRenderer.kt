@@ -6,6 +6,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,10 +17,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.North
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
 import androidx.compose.material3.carousel.rememberCarouselState
@@ -42,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.FlowPostItem
 import cc.thbwiki.reader.data.model.FlowTopicItem
+import cc.thbwiki.reader.data.model.FootnoteBacklink
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.ListItemNode
 import cc.thbwiki.reader.data.model.WikiBlock
@@ -999,6 +1008,60 @@ fun WikiBlockView(
             )
         }
 
+        is WikiBlock.Thd2HeroCard -> {
+            cc.thbwiki.reader.ui.components.templates.thd2.Thd2HeroCardView(
+                hero = block,
+                onImageClick = onImageClick,
+                modifier = modifier
+            )
+        }
+
+        is WikiBlock.Thd2SkillCard -> {
+            cc.thbwiki.reader.ui.components.templates.thd2.Thd2SkillCardView(
+                skill = block,
+                fontScale = fontScale,
+                revealedHeimuIds = revealedHeimuIds,
+                onToggleHeimu = onToggleHeimu,
+                onWikiLinkClick = onWikiLinkClick,
+                onRedLinkClick = onRedLinkClick,
+                onExternalLinkClick = onExternalLinkClick,
+                onFootnoteClick = onFootnoteClick,
+                onImageClick = onImageClick,
+                modifier = modifier
+            )
+        }
+
+        is WikiBlock.Thd2TalentTree -> {
+            cc.thbwiki.reader.ui.components.templates.thd2.Thd2TalentTreeCard(
+                tree = block,
+                fontScale = fontScale,
+                revealedHeimuIds = revealedHeimuIds,
+                onToggleHeimu = onToggleHeimu,
+                onWikiLinkClick = onWikiLinkClick,
+                onRedLinkClick = onRedLinkClick,
+                onExternalLinkClick = onExternalLinkClick,
+                onFootnoteClick = onFootnoteClick,
+                modifier = modifier
+            )
+        }
+
+        is WikiBlock.Thd2SkillBuild -> {
+            cc.thbwiki.reader.ui.components.templates.thd2.Thd2SkillBuildCard(
+                build = block,
+                onImageClick = onImageClick,
+                modifier = modifier
+            )
+        }
+
+        is WikiBlock.ItemIconStrip -> {
+            cc.thbwiki.reader.ui.components.templates.thd2.ItemIconStripView(
+                strip = block,
+                onWikiLinkClick = onWikiLinkClick,
+                onImageClick = onImageClick,
+                modifier = modifier
+            )
+        }
+
         is WikiBlock.PluginBlock -> {
             when (block.pluginId) {
                 cc.thbwiki.reader.ui.components.plugins.SandboxWebGamePlugin.PLUGIN_ID -> {
@@ -1054,6 +1117,7 @@ fun WikiBlockView(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun NestedListView(
     items: List<ListItemNode>,
@@ -1105,17 +1169,45 @@ internal fun NestedListView(
                                     .padding(top = 1.dp)
                             )
                         }
-                        WikiRichText(
-                            spans = item.spans,
-                            fontScale = fontScale,
-                            revealedHeimuIds = revealedHeimuIds,
-                            onToggleHeimu = onToggleHeimu,
-                            onWikiLinkClick = onWikiLinkClick,
-                            onRedLinkClick = onRedLinkClick,
-                            onExternalLinkClick = onExternalLinkClick,
-                            onFootnoteClick = onFootnoteClick,
-                            modifier = Modifier.weight(1f)
-                        )
+                        if (item.backlinks.size == 1) {
+                            val singleBacklink = item.backlinks.first()
+                            FootnoteBacklinkPill(
+                                backlink = singleBacklink,
+                                showLabel = false,
+                                onClick = { onWikiLinkClick("#${singleBacklink.anchorId}") },
+                                modifier = Modifier.padding(top = 1.dp, end = 6.dp)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            WikiRichText(
+                                spans = item.spans,
+                                fontScale = fontScale,
+                                revealedHeimuIds = revealedHeimuIds,
+                                onToggleHeimu = onToggleHeimu,
+                                onWikiLinkClick = onWikiLinkClick,
+                                onRedLinkClick = onRedLinkClick,
+                                onExternalLinkClick = onExternalLinkClick,
+                                onFootnoteClick = onFootnoteClick,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (item.backlinks.size > 1) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    item.backlinks.forEach { backlink ->
+                                        FootnoteBacklinkPill(
+                                            backlink = backlink,
+                                            showLabel = true,
+                                            onClick = { onWikiLinkClick("#${backlink.anchorId}") }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 if (item.children.isNotEmpty()) {
@@ -1132,6 +1224,45 @@ internal fun NestedListView(
                         onFootnoteClick = onFootnoteClick
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FootnoteBacklinkPill(
+    backlink: FootnoteBacklink,
+    showLabel: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.78f),
+        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(
+                horizontal = if (showLabel) 6.dp else 5.dp,
+                vertical = 3.dp
+            ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.North,
+                contentDescription = "返回原文",
+                modifier = Modifier.size(13.dp)
+            )
+            if (showLabel && backlink.label.isNotBlank() && backlink.label != "↑") {
+                Text(
+                    text = backlink.label,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
             }
         }
     }

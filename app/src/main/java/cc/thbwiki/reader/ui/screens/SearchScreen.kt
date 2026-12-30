@@ -40,9 +40,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,10 +53,13 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.NorthWest
+import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,13 +73,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,31 +95,34 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import cc.thbwiki.reader.data.editor.ArticleEditRequest
+import cc.thbwiki.reader.data.editor.CreatePagePolicy
 import cc.thbwiki.reader.data.model.CirrusSearchScope
 import cc.thbwiki.reader.data.model.SearchResultItem
-import cc.thbwiki.reader.data.repository.WikiRepository
+import cc.thbwiki.reader.data.repository.CreatePageGateway
+import cc.thbwiki.reader.data.repository.SearchGateway
 import cc.thbwiki.reader.ui.components.ExpressiveCategoryChip
 import cc.thbwiki.reader.ui.components.ExpressiveLoadingView
 import cc.thbwiki.reader.ui.components.ExpressiveSpringCard
+import cc.thbwiki.reader.ui.components.LocalEditingCapabilities
 import cc.thbwiki.reader.ui.components.RatedImageGate
 import cc.thbwiki.reader.ui.components.NamespacePill
+import cc.thbwiki.reader.ui.components.editor.CreatePageSheet
 import cc.thbwiki.reader.ui.theme.rememberThbAdaptiveMetrics
+import cc.thbwiki.reader.ui.viewmodel.SearchRootMode
+import cc.thbwiki.reader.ui.viewmodel.SearchViewModel
+import cc.thbwiki.reader.ui.viewmodel.gatewayViewModel
 import coil.compose.AsyncImage
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import org.jsoup.parser.Parser
-
-private enum class SearchMode {
-    FULL_TEXT,
-    SEMANTIC
-}
 
 private enum class SearchContentMode {
     IDLE,
     SUGGESTIONS,
     LOADING,
     RESULTS,
-    EMPTY_RESULTS
+    EMPTY_RESULTS,
+    ERROR
 }
 
 internal object SearchSessionCache {
@@ -142,40 +150,52 @@ internal object SearchSessionCache {
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
-    repository: WikiRepository,
+    gateway: SearchGateway,
+    createPageGateway: CreatePageGateway,
     onBack: () -> Unit,
     onOpenArticle: (String) -> Unit,
+    onOpenEditor: ((ArticleEditRequest) -> Unit)? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     modifier: Modifier = Modifier
 ) {
-    val scope = rememberCoroutineScope()
     val adaptive = rememberThbAdaptiveMetrics()
     val focusRequester = remember { FocusRequester() }
-    val searchHistory by repository.observeSearchHistory().collectAsState(initial = emptyList())
-
-    var searchMode by remember {
-        mutableStateOf(if (SearchSessionCache.mode == 1) SearchMode.SEMANTIC else SearchMode.FULL_TEXT)
+    val viewModel: SearchViewModel = gatewayViewModel(gateway) { g, handle ->
+        SearchViewModel(g, handle)
     }
-    LaunchedEffect(AdvancedSearchSessionCache.pivotVersion) {
-        if (AdvancedSearchSessionCache.pivotVersion > 0 && SearchSessionCache.mode == 1) {
-            searchMode = SearchMode.SEMANTIC
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val searchHistory by viewModel.searchHistory.collectAsStateWithLifecycle(initialValue = emptyList())
+    val editingCapabilities = LocalEditingCapabilities.current
+    val effectiveOnOpenEditor = if (editingCapabilities.canCreatePages) onOpenEditor else null
+    var pendingCreateInitialTitle by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(editingCapabilities.canCreatePages) {
+        if (!editingCapabilities.canCreatePages) {
+            pendingCreateInitialTitle = null
         }
     }
-    var activeScope by remember { mutableStateOf(SearchSessionCache.scope) }
-    var titleOnly by remember { mutableStateOf(SearchSessionCache.titleOnly) }
-    var query by remember { mutableStateOf(SearchSessionCache.query) }
-    var suggestions by remember { mutableStateOf(SearchSessionCache.suggestions) }
-    var results by remember { mutableStateOf(SearchSessionCache.results) }
-    var isSearching by remember { mutableStateOf(false) }
-    var hasSearched by remember { mutableStateOf(SearchSessionCache.hasSearched) }
+
+    LaunchedEffect(AdvancedSearchSessionCache.pivotVersion) {
+        viewModel.consumePivotIfNeeded(AdvancedSearchSessionCache.pivotVersion)
+    }
+
+    val searchMode = uiState.searchMode
+    val activeScope = uiState.activeScope
+    val titleOnly = uiState.titleOnly
+    val query = uiState.query
+    val suggestions = uiState.suggestions
+    val results = uiState.results
+    val isSearching = uiState.isSearching
+    val hasSearched = uiState.hasSearched
+    val fullTextError = uiState.fullTextError
+    val randomKeywords = uiState.randomKeywords
+    val isRefreshingKeywords = uiState.isRefreshingKeywords
+
     val resultsListState = androidx.compose.foundation.lazy.rememberLazyListState(
-        initialFirstVisibleItemIndex = SearchSessionCache.scrollIndex,
-        initialFirstVisibleItemScrollOffset = SearchSessionCache.scrollOffset
+        initialFirstVisibleItemIndex = uiState.initialScrollIndex,
+        initialFirstVisibleItemScrollOffset = uiState.initialScrollOffset
     )
 
-    var randomKeywords by remember { mutableStateOf(SearchSessionCache.randomKeywords) }
-    var isRefreshingKeywords by remember { mutableStateOf(false) }
     var refreshSpinCount by remember { mutableIntStateOf(0) }
     val refreshIconRotation by animateFloatAsState(
         targetValue = refreshSpinCount * 360f,
@@ -183,83 +203,18 @@ fun SearchScreen(
         label = "searchRefreshSpin"
     )
 
-    androidx.compose.runtime.DisposableEffect(resultsListState) {
+    DisposableEffect(resultsListState) {
         onDispose {
-            SearchSessionCache.scrollIndex = resultsListState.firstVisibleItemIndex
-            SearchSessionCache.scrollOffset = resultsListState.firstVisibleItemScrollOffset
-        }
-    }
-
-    fun refreshRandomKeywords() {
-        refreshSpinCount += 1
-        scope.launch {
-            isRefreshingKeywords = true
-            val fresh = repository.fetchRandomKeywords(10)
-            if (fresh.isNotEmpty()) {
-                randomKeywords = fresh
-                SearchSessionCache.randomKeywords = fresh
-            }
-            isRefreshingKeywords = false
+            viewModel.saveFullTextScrollPosition(
+                index = resultsListState.firstVisibleItemIndex,
+                offset = resultsListState.firstVisibleItemScrollOffset
+            )
         }
     }
 
     LaunchedEffect(Unit) {
-        if (searchMode == SearchMode.FULL_TEXT && !hasSearched && query.isBlank()) {
+        if (searchMode == SearchRootMode.FULL_TEXT && !hasSearched && query.isBlank()) {
             runCatching { focusRequester.requestFocus() }
-        }
-        if (randomKeywords.isEmpty()) {
-            refreshRandomKeywords()
-        }
-    }
-
-    // Debounced prefix autocomplete
-    LaunchedEffect(query) {
-        SearchSessionCache.query = query
-        if (query.isBlank()) {
-            suggestions = emptyList()
-            hasSearched = false
-            results = emptyList()
-            SearchSessionCache.suggestions = emptyList()
-            SearchSessionCache.hasSearched = false
-            SearchSessionCache.results = emptyList()
-            SearchSessionCache.scrollIndex = 0
-            SearchSessionCache.scrollOffset = 0
-            return@LaunchedEffect
-        }
-        if (hasSearched && SearchSessionCache.results.isNotEmpty()) {
-            return@LaunchedEffect
-        }
-        delay(220)
-        val fetched = runCatching { repository.searchPrefix(query) }.getOrDefault(emptyList())
-        suggestions = fetched
-        SearchSessionCache.suggestions = fetched
-    }
-
-    fun executeSearch(
-        q: String,
-        targetScope: CirrusSearchScope = activeScope,
-        targetTitleOnly: Boolean = titleOnly
-    ) {
-        val trimmed = q.trim()
-        if (trimmed.isBlank()) return
-        query = trimmed
-        SearchSessionCache.query = trimmed
-        SearchSessionCache.scrollIndex = 0
-        SearchSessionCache.scrollOffset = 0
-        scope.launch {
-            isSearching = true
-            hasSearched = true
-            SearchSessionCache.hasSearched = true
-            val fetched = runCatching {
-                repository.searchFullText(
-                    query = trimmed,
-                    namespaces = targetScope.namespaces,
-                    titleOnly = targetTitleOnly
-                )
-            }.getOrDefault(emptyList())
-            results = fetched
-            SearchSessionCache.results = fetched
-            isSearching = false
         }
     }
 
@@ -306,13 +261,10 @@ fun SearchScreen(
             } else {
                 Modifier
             }
-            if (searchMode == SearchMode.FULL_TEXT) {
+            if (searchMode == SearchRootMode.FULL_TEXT) {
                 OutlinedTextField(
                     value = query,
-                    onValueChange = {
-                        query = it
-                        if (hasSearched) hasSearched = false
-                    },
+                    onValueChange = viewModel::updateQuery,
                     placeholder = { Text("搜索 THBWiki 词条、符卡、歌词…") },
                     singleLine = true,
                     shape = RoundedCornerShape(28.dp),
@@ -332,7 +284,7 @@ fun SearchScreen(
                             label = "searchTrailingIcon"
                         ) { hasText ->
                             if (hasText) {
-                                IconButton(onClick = { query = "" }) {
+                                IconButton(onClick = { viewModel.updateQuery("") }) {
                                     Icon(
                                         Icons.Rounded.Close,
                                         contentDescription = "清空",
@@ -349,7 +301,7 @@ fun SearchScreen(
                         }
                     },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { executeSearch(query) }),
+                    keyboardActions = KeyboardActions(onSearch = { viewModel.executeSearch(query) }),
                     modifier = Modifier
                         .weight(1f)
                         .then(sharedSearchMod)
@@ -390,11 +342,8 @@ fun SearchScreen(
                 .padding(horizontal = 16.dp, vertical = 4.dp)
         ) {
             SegmentedButton(
-                selected = searchMode == SearchMode.FULL_TEXT,
-                onClick = {
-                    searchMode = SearchMode.FULL_TEXT
-                    SearchSessionCache.mode = 0
-                },
+                selected = searchMode == SearchRootMode.FULL_TEXT,
+                onClick = { viewModel.setSearchMode(SearchRootMode.FULL_TEXT) },
                 shape = SegmentedButtonDefaults.itemShape(0, 2),
                 icon = {
                     Icon(
@@ -407,11 +356,8 @@ fun SearchScreen(
                 Text("全文搜索", style = MaterialTheme.typography.labelLarge)
             }
             SegmentedButton(
-                selected = searchMode == SearchMode.SEMANTIC,
-                onClick = {
-                    searchMode = SearchMode.SEMANTIC
-                    SearchSessionCache.mode = 1
-                },
+                selected = searchMode == SearchRootMode.SEMANTIC,
+                onClick = { viewModel.setSearchMode(SearchRootMode.SEMANTIC) },
                 shape = SegmentedButtonDefaults.itemShape(1, 2),
                 icon = {
                     Icon(
@@ -438,9 +384,10 @@ fun SearchScreen(
                 .fillMaxWidth(),
             label = "searchRootModeTransition"
         ) { currentRootMode ->
-            if (currentRootMode == SearchMode.SEMANTIC) {
+            if (currentRootMode == SearchRootMode.SEMANTIC) {
                 AdvancedSearchPane(
-                    repository = repository,
+                    gateway = gateway,
+                    viewModel = viewModel,
                     onOpenArticle = onOpenArticle,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -454,15 +401,7 @@ fun SearchScreen(
                         items(CirrusSearchScope.entries, key = { it.id }) { sc ->
                             FilterChip(
                                 selected = activeScope == sc,
-                                onClick = {
-                                    if (activeScope != sc) {
-                                        activeScope = sc
-                                        SearchSessionCache.scope = sc
-                                        if (hasSearched && query.isNotBlank()) {
-                                            executeSearch(query, targetScope = sc, targetTitleOnly = titleOnly)
-                                        }
-                                    }
-                                },
+                                onClick = { viewModel.selectScope(sc) },
                                 label = { Text(sc.label, style = MaterialTheme.typography.labelMedium) },
                                 shape = RoundedCornerShape(12.dp)
                             )
@@ -470,14 +409,7 @@ fun SearchScreen(
                         item(key = "cirrus_title_only") {
                             FilterChip(
                                 selected = titleOnly,
-                                onClick = {
-                                    val next = !titleOnly
-                                    titleOnly = next
-                                    SearchSessionCache.titleOnly = next
-                                    if (hasSearched && query.isNotBlank()) {
-                                        executeSearch(query, targetScope = activeScope, targetTitleOnly = next)
-                                    }
-                                },
+                                onClick = viewModel::toggleTitleOnly,
                                 label = { Text("仅搜标题", style = MaterialTheme.typography.labelMedium) },
                                 shape = RoundedCornerShape(12.dp)
                             )
@@ -486,6 +418,7 @@ fun SearchScreen(
 
         val contentMode = when {
             isSearching -> SearchContentMode.LOADING
+            fullTextError != null -> SearchContentMode.ERROR
             hasSearched && results.isEmpty() -> SearchContentMode.EMPTY_RESULTS
             hasSearched -> SearchContentMode.RESULTS
             query.isNotBlank() && suggestions.isNotEmpty() -> SearchContentMode.SUGGESTIONS
@@ -537,11 +470,36 @@ fun SearchScreen(
                     ExpressiveLoadingView(message = "少女祈祷中…")
                 }
 
-                SearchContentMode.EMPTY_RESULTS -> {
+                SearchContentMode.ERROR -> {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(36.dp),
+                            .padding(horizontal = 28.dp, vertical = 36.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = fullTextError ?: "搜索失败",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        FilledTonalButton(
+                            onClick = { viewModel.executeSearch(query) },
+                            shape = CircleShape
+                        ) {
+                            Text("重试")
+                        }
+                    }
+                }
+
+                SearchContentMode.EMPTY_RESULTS -> {
+                    val createValidation = remember(query) {
+                        CreatePagePolicy.validateAndNormalizeTitle(query)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 28.dp, vertical = 36.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
@@ -555,6 +513,48 @@ fun SearchScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        if (effectiveOnOpenEditor != null && createValidation.isValid) {
+                            Spacer(Modifier.height(22.dp))
+                            Surface(
+                                shape = RoundedCornerShape(20.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(
+                                    0.65.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "该标题符合 THBWiki 命名规范，可能尚未创建",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    FilledTonalButton(
+                                        onClick = { pendingCreateInitialTitle = createValidation.canonicalTitle },
+                                        shape = CircleShape
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.NoteAdd,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = "新建「${createValidation.canonicalTitle}」",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -584,6 +584,36 @@ fun SearchScreen(
                                     )
                                 )
                             }
+                            if (uiState.hasMoreResults) {
+                                item(
+                                    key = "fulltext_load_more_grid",
+                                    span = { GridItemSpan(maxLineSpan) }
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        FilledTonalButton(
+                                            onClick = viewModel::loadMoreFullTextResults,
+                                            enabled = !uiState.isLoadingMoreResults,
+                                            shape = RoundedCornerShape(16.dp)
+                                        ) {
+                                            if (uiState.isLoadingMoreResults) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("加载中…")
+                                            } else {
+                                                Text("加载更多结果")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } else {
                         LazyColumn(
@@ -605,6 +635,33 @@ fun SearchScreen(
                                         )
                                     )
                                 )
+                            }
+                            if (uiState.hasMoreResults) {
+                                item(key = "fulltext_load_more") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        FilledTonalButton(
+                                            onClick = viewModel::loadMoreFullTextResults,
+                                            enabled = !uiState.isLoadingMoreResults,
+                                            shape = RoundedCornerShape(16.dp)
+                                        ) {
+                                            if (uiState.isLoadingMoreResults) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(16.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text("加载中…")
+                                            } else {
+                                                Text("加载更多结果")
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -632,7 +689,7 @@ fun SearchScreen(
                                         )
                                     )
                                     .clip(RoundedCornerShape(16.dp))
-                                    .clickable { executeSearch(query) }
+                                    .clickable { viewModel.executeSearch(query) }
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
@@ -721,7 +778,7 @@ fun SearchScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.weight(1f)
                                         )
-                                        TextButton(onClick = { scope.launch { repository.clearSearchHistory() } }) {
+                                        TextButton(onClick = viewModel::clearSearchHistory) {
                                             Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(Modifier.width(4.dp))
                                             Text("清空")
@@ -735,7 +792,7 @@ fun SearchScreen(
                                             ExpressiveCategoryChip(
                                                 label = item.query,
                                                 useSecondary = idx % 2 == 0,
-                                                onClick = { executeSearch(item.query) }
+                                                onClick = { viewModel.executeSearch(item.query) }
                                             )
                                         }
                                     }
@@ -756,7 +813,10 @@ fun SearchScreen(
                                         modifier = Modifier.weight(1f)
                                     )
                                     TextButton(
-                                        onClick = { refreshRandomKeywords() },
+                                        onClick = {
+                                            refreshSpinCount += 1
+                                            viewModel.refreshRandomKeywords()
+                                        },
                                         enabled = !isRefreshingKeywords
                                     ) {
                                         Icon(
@@ -820,6 +880,24 @@ fun SearchScreen(
             }
         }
     }
+    }
+
+    pendingCreateInitialTitle?.let { targetTitle ->
+        if (effectiveOnOpenEditor != null) {
+            CreatePageSheet(
+                gateway = createPageGateway,
+                initialTitle = targetTitle,
+                onDismiss = { pendingCreateInitialTitle = null },
+                onLaunchCreateEditor = { req ->
+                    pendingCreateInitialTitle = null
+                    effectiveOnOpenEditor(req)
+                },
+                onOpenExistingArticle = { existing ->
+                    pendingCreateInitialTitle = null
+                    onOpenArticle(existing)
+                }
+            )
+        }
     }
 }
 

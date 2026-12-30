@@ -29,6 +29,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,7 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.platform.LocalAutofillManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -44,6 +45,7 @@ import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.ui.components.WikiRichText
 import cc.thbwiki.reader.ui.components.WikiSegmentedItemContainer
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 /**
  * Material 3 Expressive segmented exhibition booth directory for THBWiki `模板:摊位列表`.
@@ -128,42 +130,44 @@ fun BoothDirectoryCard(
         }
 
         if (directory.booths.size > 6) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                singleLine = true,
-                shape = CircleShape,
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                trailingIcon = {
-                    AnimatedVisibility(
-                        visible = query.isNotEmpty(),
-                        enter = fadeIn(if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec()),
-                        exit = fadeOut(if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec())
-                    ) {
-                        IconButton(onClick = { query = "" }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "清空筛选",
-                                modifier = Modifier.size(17.dp)
-                            )
+            CompositionLocalProvider(LocalAutofillManager provides null) {
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    shape = CircleShape,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    trailingIcon = {
+                        AnimatedVisibility(
+                            visible = query.isNotEmpty(),
+                            enter = fadeIn(if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec()),
+                            exit = fadeOut(if (reduceMotion) snap() else MaterialTheme.motionScheme.fastEffectsSpec())
+                        ) {
+                            IconButton(onClick = { query = "" }) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "清空筛选",
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
                         }
-                    }
-                },
-                placeholder = {
-                    Text(
-                        text = "按摊位号或社团名筛选…",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                },
-                modifier = Modifier.fillMaxWidth()
-            )
+                    },
+                    placeholder = {
+                        Text(
+                            text = "按摊位号或社团名筛选…",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
 
         if (visibleBooths.isEmpty()) {
@@ -204,7 +208,7 @@ fun BoothDirectoryCard(
                                             text = booth.code,
                                             style = MaterialTheme.typography.labelMedium.copy(
                                                 fontWeight = FontWeight.Bold,
-                                                fontFamily = FontFamily.Monospace
+                                                fontFamily = ThbCodeFontFamily
                                             ),
                                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)

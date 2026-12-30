@@ -103,6 +103,7 @@ import okhttp3.Request
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 enum class AudioPlaybackMode(val label: String) {
     PLAYLIST_ORDER("顺序连播"),
@@ -1176,7 +1177,7 @@ fun InlineAudioPlayerBar(
                         Text(
                             text = meta,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = if (isActive && durationMs > 0) FontFamily.Monospace else FontFamily.SansSerif
+                                fontFamily = if (isActive && durationMs > 0) ThbCodeFontFamily else FontFamily.SansSerif
                             ),
                             color = if (errorText != null) {
                                 MaterialTheme.colorScheme.error
@@ -1294,7 +1295,7 @@ fun CompactTableAudioPlayer(
                         text = label,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.SemiBold,
-                            fontFamily = if (isActive && durationMs > 0) FontFamily.Monospace else FontFamily.SansSerif
+                            fontFamily = if (isActive && durationMs > 0) ThbCodeFontFamily else FontFamily.SansSerif
                         ),
                         color = when {
                             errorText != null -> MaterialTheme.colorScheme.error

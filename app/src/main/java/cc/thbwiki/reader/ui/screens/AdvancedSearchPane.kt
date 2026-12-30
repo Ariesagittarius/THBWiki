@@ -90,15 +90,15 @@ import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,10 +106,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cc.thbwiki.reader.data.model.SavedSmwPreset
 import cc.thbwiki.reader.data.model.SmwFilterCondition
 import cc.thbwiki.reader.data.model.SmwOperator
@@ -117,13 +117,16 @@ import cc.thbwiki.reader.data.model.SmwQuerySpec
 import cc.thbwiki.reader.data.model.SmwResultItem
 import cc.thbwiki.reader.data.model.SmwSearchCatalog
 import cc.thbwiki.reader.data.model.SmwSearchTemplate
-import cc.thbwiki.reader.data.repository.WikiRepository
+import cc.thbwiki.reader.data.repository.SearchGateway
 import cc.thbwiki.reader.ui.components.ExpressiveLoadingView
 import cc.thbwiki.reader.ui.components.ExpressiveSpringCard
+import cc.thbwiki.reader.ui.viewmodel.SearchViewModel
+import cc.thbwiki.reader.ui.viewmodel.gatewayViewModel
+import androidx.compose.runtime.mutableIntStateOf
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.UUID
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 internal object AdvancedSearchSessionCache {
     var selectedTemplateId: String = "custom"
@@ -137,6 +140,8 @@ internal object AdvancedSearchSessionCache {
     var builderExpanded: Boolean = true
     var autoRunPending: Boolean = false
     var pivotVersion: Int by mutableIntStateOf(0)
+    var scrollIndex: Int = 0
+    var scrollOffset: Int = 0
 
     fun applyPivotRequest(req: cc.thbwiki.reader.data.model.SmwPivotRequest) {
         selectedTemplateId = req.templateId ?: "custom"
@@ -149,6 +154,8 @@ internal object AdvancedSearchSessionCache {
         hasExecuted = false
         builderExpanded = true
         autoRunPending = true
+        scrollIndex = 0
+        scrollOffset = 0
         pivotVersion++
     }
 }
@@ -175,33 +182,48 @@ private fun templateIcon(templateId: String): ImageVector = when (templateId) {
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun AdvancedSearchPane(
-    repository: WikiRepository,
+    gateway: SearchGateway,
     onOpenArticle: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    viewModel: SearchViewModel = gatewayViewModel(gateway) { g, handle ->
+        SearchViewModel(g, handle)
+    }
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val savedPresets by repository.preferences.savedSmwPresets.collectAsState(initial = emptyList())
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val savedPresets by viewModel.savedSmwPresets.collectAsStateWithLifecycle(initialValue = emptyList())
 
-    var selectedTemplateId by remember { mutableStateOf(AdvancedSearchSessionCache.selectedTemplateId) }
+    val selectedTemplateId = uiState.smwSelectedTemplateId
     val activeTemplate = remember(selectedTemplateId) { SmwSearchCatalog.findTemplate(selectedTemplateId) }
 
-    var conditions by remember { mutableStateOf(AdvancedSearchSessionCache.conditions) }
-    var sortProperty by remember { mutableStateOf(AdvancedSearchSessionCache.sortProperty) }
-    var sortDesc by remember { mutableStateOf(AdvancedSearchSessionCache.sortDesc) }
-    var results by remember { mutableStateOf(AdvancedSearchSessionCache.results) }
-    var nextOffset by remember { mutableStateOf(AdvancedSearchSessionCache.nextOffset) }
-    var queryTimeSec by remember { mutableStateOf(AdvancedSearchSessionCache.queryTimeSec) }
-    var hasExecuted by remember { mutableStateOf(AdvancedSearchSessionCache.hasExecuted) }
-    var builderExpanded by remember { mutableStateOf(AdvancedSearchSessionCache.builderExpanded) }
+    val conditions = uiState.smwConditions
+    val sortProperty = uiState.smwSortProperty
+    val sortDesc = uiState.smwSortDesc
+    val results = uiState.smwResults
+    val nextOffset = uiState.smwNextOffset
+    val queryTimeSec = uiState.smwQueryTimeSec
+    val hasExecuted = uiState.smwHasExecuted
+    val builderExpanded = uiState.smwBuilderExpanded
 
-    var isLoading by remember { mutableStateOf(false) }
-    var isLoadingMore by remember { mutableStateOf(false) }
-    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val isLoading = uiState.smwIsLoading
+    val isLoadingMore = uiState.smwIsLoadingMore
+    val errorMsg = uiState.smwErrorMsg
     var showRawQuery by remember { mutableStateOf(false) }
     var copiedNotice by remember { mutableStateOf(false) }
     var filterChromeVisible by remember { mutableStateOf(true) }
-    val smwResultsListState = rememberLazyListState()
+    val smwResultsListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = uiState.smwInitialScrollIndex,
+        initialFirstVisibleItemScrollOffset = uiState.smwInitialScrollOffset
+    )
+
+    DisposableEffect(smwResultsListState) {
+        onDispose {
+            viewModel.saveSmwScrollPosition(
+                index = smwResultsListState.firstVisibleItemIndex,
+                offset = smwResultsListState.firstVisibleItemScrollOffset
+            )
+        }
+    }
 
     val filterAutoHideNestedScroll = remember {
         object : NestedScrollConnection {
@@ -226,24 +248,12 @@ fun AdvancedSearchPane(
         }
     }
 
-    // Sheet & Dialog states
+    // Sheet & Dialog states (pure UI element visibility)
     var editingCondition by remember { mutableStateOf<SmwFilterCondition?>(null) }
     var showConditionSheet by remember { mutableStateOf(false) }
     var prefillPropertyForNew by remember { mutableStateOf<String?>(null) }
     var showSortSheet by remember { mutableStateOf(false) }
     var showSavePresetDialog by remember { mutableStateOf(false) }
-
-    fun syncCache() {
-        AdvancedSearchSessionCache.selectedTemplateId = selectedTemplateId
-        AdvancedSearchSessionCache.conditions = conditions
-        AdvancedSearchSessionCache.sortProperty = sortProperty
-        AdvancedSearchSessionCache.sortDesc = sortDesc
-        AdvancedSearchSessionCache.results = results
-        AdvancedSearchSessionCache.nextOffset = nextOffset
-        AdvancedSearchSessionCache.queryTimeSec = queryTimeSec
-        AdvancedSearchSessionCache.hasExecuted = hasExecuted
-        AdvancedSearchSessionCache.builderExpanded = builderExpanded
-    }
 
     val currentSpec = remember(activeTemplate, conditions, sortProperty, sortDesc) {
         SmwQuerySpec(
@@ -259,64 +269,6 @@ fun AdvancedSearchPane(
     }
     val compiledAskQuery = remember(currentSpec) { currentSpec.toAskQueryString() }
 
-    fun selectTemplate(tpl: SmwSearchTemplate) {
-        selectedTemplateId = tpl.id
-        conditions = tpl.starterConditions.map { it.copy(id = UUID.randomUUID().toString()) }
-        sortProperty = tpl.defaultSort
-        sortDesc = tpl.defaultSortDesc
-        builderExpanded = true
-        errorMsg = null
-        syncCache()
-    }
-
-    fun applyPreset(preset: SavedSmwPreset) {
-        selectedTemplateId = preset.templateId ?: "custom"
-        conditions = preset.conditions.map { it.copy(id = UUID.randomUUID().toString()) }
-        sortProperty = preset.sortProperty
-        sortDesc = preset.sortDesc
-        builderExpanded = true
-        errorMsg = null
-        syncCache()
-    }
-
-    fun runQuery(appendOffset: Int = 0, specOverride: SmwQuerySpec? = null) {
-        val spec = (specOverride ?: currentSpec).copy(offset = appendOffset)
-        if (spec.toAskQueryString().isBlank()) return
-        scope.launch {
-            if (appendOffset == 0) {
-                isLoading = true
-                errorMsg = null
-            } else {
-                isLoadingMore = true
-            }
-            runCatching {
-                repository.executeSmwSearch(spec)
-            }.onSuccess { resp ->
-                if (appendOffset == 0) {
-                    results = resp.items
-                    hasExecuted = true
-                    if (resp.items.isNotEmpty()) {
-                        builderExpanded = false
-                    }
-                } else {
-                    val existingKeys = results.mapTo(HashSet()) { it.fullKey }
-                    results = results + resp.items.filterNot { it.fullKey in existingKeys }
-                }
-                nextOffset = resp.nextOffset
-                queryTimeSec = resp.queryTimeSec
-                errorMsg = null
-                syncCache()
-            }.onFailure { err ->
-                if (appendOffset == 0) {
-                    errorMsg = err.message?.takeIf { it.isNotBlank() } ?: "语义查询失败，请检查网络或条件语法"
-                    hasExecuted = true
-                }
-            }
-            isLoading = false
-            isLoadingMore = false
-        }
-    }
-
     LaunchedEffect(copiedNotice) {
         if (copiedNotice) {
             delay(1600)
@@ -326,35 +278,8 @@ fun AdvancedSearchPane(
 
     LaunchedEffect(AdvancedSearchSessionCache.pivotVersion) {
         if (AdvancedSearchSessionCache.autoRunPending) {
-            AdvancedSearchSessionCache.autoRunPending = false
-            val targetTemplateId = AdvancedSearchSessionCache.selectedTemplateId
-            val targetConditions = AdvancedSearchSessionCache.conditions
-            val targetSortProp = AdvancedSearchSessionCache.sortProperty
-            val targetSortDesc = AdvancedSearchSessionCache.sortDesc
-            selectedTemplateId = targetTemplateId
-            conditions = targetConditions
-            sortProperty = targetSortProp
-            sortDesc = targetSortDesc
-            results = emptyList()
-            nextOffset = null
-            queryTimeSec = null
-            hasExecuted = false
-            builderExpanded = true
             filterChromeVisible = true
-            if (targetConditions.any { it.isValid() }) {
-                val targetTemplate = SmwSearchCatalog.findTemplate(targetTemplateId)
-                val pivotSpec = SmwQuerySpec(
-                    templateId = targetTemplate.id,
-                    baseConditions = targetTemplate.baseConditions,
-                    userConditions = targetConditions,
-                    printouts = targetTemplate.defaultPrintouts,
-                    sortProperty = targetSortProp,
-                    sortDesc = targetSortDesc,
-                    limit = 20,
-                    offset = 0
-                )
-                runQuery(appendOffset = 0, specOverride = pivotSpec)
-            }
+            viewModel.consumePivotIfNeeded(AdvancedSearchSessionCache.pivotVersion)
         }
     }
 
@@ -401,7 +326,7 @@ fun AdvancedSearchPane(
                 val selected = tpl.id == selectedTemplateId
                 FilterChip(
                     selected = selected,
-                    onClick = { selectTemplate(tpl) },
+                    onClick = { viewModel.selectSmwTemplate(tpl) },
                     label = {
                         Text(
                             text = tpl.name,
@@ -434,7 +359,7 @@ fun AdvancedSearchPane(
                 items(savedPresets, key = { it.id }) { preset ->
                     InputChip(
                         selected = false,
-                        onClick = { applyPreset(preset) },
+                        onClick = { viewModel.applySmwPreset(preset) },
                         label = {
                             Text(
                                 text = preset.name,
@@ -457,7 +382,7 @@ fun AdvancedSearchPane(
                                 modifier = Modifier
                                     .size(15.dp)
                                     .clickable {
-                                        scope.launch { repository.preferences.deleteSmwPreset(preset.id) }
+                                        viewModel.deleteSmwPreset(preset.id)
                                     }
                             )
                         },
@@ -494,8 +419,7 @@ fun AdvancedSearchPane(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
                         .clickable {
-                            builderExpanded = !builderExpanded
-                            syncCache()
+                            viewModel.setSmwBuilderExpanded(!builderExpanded)
                         }
                         .padding(vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -566,8 +490,7 @@ fun AdvancedSearchPane(
                                             showConditionSheet = true
                                         },
                                         onRemove = {
-                                            conditions = conditions.filterNot { it.id == cond.id }
-                                            syncCache()
+                                            viewModel.removeSmwCondition(cond.id)
                                         }
                                     )
                                 }
@@ -631,7 +554,7 @@ fun AdvancedSearchPane(
                                     Text(
                                         text = compiledAskQuery,
                                         style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = FontFamily.Monospace
+                                            fontFamily = ThbCodeFontFamily
                                         ),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.weight(1f)
@@ -747,7 +670,7 @@ fun AdvancedSearchPane(
                             }
 
                             Button(
-                                onClick = { runQuery(appendOffset = 0) },
+                                onClick = { viewModel.runSmwQuery(appendOffset = 0) },
                                 enabled = compiledAskQuery.isNotBlank() && !isLoading,
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                                 shape = RoundedCornerShape(14.dp)
@@ -811,7 +734,7 @@ fun AdvancedSearchPane(
                             color = MaterialTheme.colorScheme.error
                         )
                         Spacer(Modifier.height(10.dp))
-                        FilledTonalButton(onClick = { runQuery(0) }) {
+                        FilledTonalButton(onClick = { viewModel.runSmwQuery(0) }) {
                             Text("重试")
                         }
                     }
@@ -837,8 +760,7 @@ fun AdvancedSearchPane(
                         )
                         Spacer(Modifier.height(12.dp))
                         FilledTonalButton(onClick = {
-                            builderExpanded = true
-                            syncCache()
+                            viewModel.setSmwBuilderExpanded(true)
                         }) {
                             Text("调整条件")
                         }
@@ -874,7 +796,7 @@ fun AdvancedSearchPane(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "选择上方模板或点击「+ 条件」自由组合 THBWiki 的 217 项语义属性，支持实时候选词补全与方案保存",
+                            text = "选择模板或添加语义属性条件",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -909,8 +831,7 @@ fun AdvancedSearchPane(
                                 if (!builderExpanded) {
                                     TextButton(
                                         onClick = {
-                                            builderExpanded = true
-                                            syncCache()
+                                            viewModel.setSmwBuilderExpanded(true)
                                         },
                                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
                                     ) {
@@ -941,7 +862,7 @@ fun AdvancedSearchPane(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     FilledTonalButton(
-                                        onClick = { nextOffset?.let { runQuery(it) } },
+                                        onClick = { nextOffset?.let { viewModel.runSmwQuery(it) } },
                                         enabled = !isLoadingMore,
                                         shape = RoundedCornerShape(16.dp)
                                     ) {
@@ -968,7 +889,10 @@ fun AdvancedSearchPane(
     // Condition Editor BottomSheet
     if (showConditionSheet) {
         SmwConditionEditorSheet(
-            repository = repository,
+            browseProperties = { q -> viewModel.browseSmwProperties(search = q, limit = 18) },
+            browsePropertyValues = { prop, search ->
+                viewModel.browseSmwPropertyValues(property = prop, search = search, limit = 20)
+            },
             initialCondition = editingCondition,
             prefillProperty = prefillPropertyForNew,
             onDismiss = {
@@ -977,16 +901,10 @@ fun AdvancedSearchPane(
                 prefillPropertyForNew = null
             },
             onConfirm = { newCond ->
-                val idx = conditions.indexOfFirst { it.id == newCond.id }
-                conditions = if (idx >= 0) {
-                    conditions.toMutableList().apply { set(idx, newCond) }
-                } else {
-                    conditions + newCond
-                }
+                viewModel.upsertSmwCondition(newCond)
                 showConditionSheet = false
                 editingCondition = null
                 prefillPropertyForNew = null
-                syncCache()
             }
         )
     }
@@ -999,10 +917,8 @@ fun AdvancedSearchPane(
             currentDesc = sortDesc,
             onDismiss = { showSortSheet = false },
             onSelect = { prop, desc ->
-                sortProperty = prop
-                sortDesc = desc
+                viewModel.setSmwSort(prop, desc)
                 showSortSheet = false
-                syncCache()
             }
         )
     }
@@ -1039,16 +955,7 @@ fun AdvancedSearchPane(
             confirmButton = {
                 Button(
                     onClick = {
-                        val cleanName = presetName.trim().ifBlank { activeTemplate.name }
-                        val preset = SavedSmwPreset(
-                            name = cleanName,
-                            templateId = selectedTemplateId,
-                            conditions = conditions.filter { it.isValid() },
-                            printouts = activeTemplate.defaultPrintouts,
-                            sortProperty = sortProperty,
-                            sortDesc = sortDesc
-                        )
-                        scope.launch { repository.preferences.saveSmwPreset(preset) }
+                        viewModel.saveSmwPreset(presetName)
                         showSavePresetDialog = false
                     }
                 ) {
@@ -1225,13 +1132,17 @@ private fun SmwResultCard(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SmwConditionEditorSheet(
-    repository: WikiRepository,
+    browseProperties: suspend (String) -> List<String>,
+    browsePropertyValues: suspend (property: String, search: String) -> List<String>,
     initialCondition: SmwFilterCondition?,
     prefillProperty: String?,
     onDismiss: () -> Unit,
     onConfirm: (SmwFilterCondition) -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
     var propertyQuery by remember {
         mutableStateOf(initialCondition?.property ?: prefillProperty.orEmpty())
     }
@@ -1270,7 +1181,7 @@ private fun SmwConditionEditorSheet(
         }
         delay(180)
         isFetchingProps = true
-        livePropertySuggestions = repository.browseSmwProperties(search = q, limit = 18)
+        livePropertySuggestions = browseProperties(q)
         isFetchingProps = false
     }
 
@@ -1283,11 +1194,7 @@ private fun SmwConditionEditorSheet(
         }
         delay(180)
         isFetchingValues = true
-        liveValueSuggestions = repository.browseSmwPropertyValues(
-            property = prop,
-            search = valueInput.trim(),
-            limit = 20
-        )
+        liveValueSuggestions = browsePropertyValues(prop, valueInput.trim())
         isFetchingValues = false
     }
 

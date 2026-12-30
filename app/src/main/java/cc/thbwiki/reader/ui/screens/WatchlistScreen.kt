@@ -87,12 +87,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import cc.thbwiki.reader.ui.viewmodel.WatchlistUiEffect
+import cc.thbwiki.reader.ui.viewmodel.WatchlistViewModel
+import cc.thbwiki.reader.ui.viewmodel.wikiViewModel
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,7 +104,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -130,6 +131,7 @@ import cc.thbwiki.reader.ui.theme.LocalThbDarkTheme
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import cc.thbwiki.reader.ui.theme.rememberThbAdaptiveMetrics
 import kotlinx.coroutines.launch
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 /**
  * Pure-native Material 3 Expressive Watchlist management screen:
@@ -159,197 +161,66 @@ fun WatchlistScreen(
     val feedDefaults by repository.userSettings.feedDefaults.collectAsState()
     val loggedInUser = (authState as? AuthSessionState.LoggedIn)?.user
 
-    // 0 = 最近变动, 1 = 已监视词条
-    var activeTab by rememberSaveable { mutableIntStateOf(0) }
-    var showLoginSheet by remember { mutableStateOf(false) }
-
-    // --- Tab 0: Watchlist Recent Changes state ---
-    var changesFilter by remember(feedDefaults) {
-        mutableStateOf(
-            WatchlistChangesFilter(
-                days = feedDefaults.watchlistDays,
-                limit = feedDefaults.watchlistLimit,
-                hideMinor = feedDefaults.watchlistHideMinor
-            )
-        )
+    val viewModel: WatchlistViewModel = wikiViewModel { handle ->
+        WatchlistViewModel(repository, handle)
     }
-    var changes by remember(loggedInUser?.userId) { mutableStateOf<List<WatchlistChangeItem>>(emptyList()) }
-    var changesContinue by remember(loggedInUser?.userId) { mutableStateOf<String?>(null) }
-    var isLoadingChanges by remember(loggedInUser?.userId) { mutableStateOf(false) }
-    var isLoadingMoreChanges by remember(loggedInUser?.userId) { mutableStateOf(false) }
-    var changesError by remember(loggedInUser?.userId) { mutableStateOf<String?>(null) }
-    var changesRefreshNonce by remember { mutableIntStateOf(0) }
-    var activeDiffTarget by remember { mutableStateOf<RevisionDiffTarget?>(null) }
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    // --- Tab 1: Watched Titles (`watchlistraw`) state ---
-    var rawItems by remember(loggedInUser?.userId) { mutableStateOf<List<WatchlistRawItem>>(emptyList()) }
-    var rawContinue by remember(loggedInUser?.userId) { mutableStateOf<String?>(null) }
-    var rawLoadedOnce by remember(loggedInUser?.userId) { mutableStateOf(false) }
-    var isLoadingRaw by remember(loggedInUser?.userId) { mutableStateOf(false) }
-    var isLoadingMoreRaw by remember(loggedInUser?.userId) { mutableStateOf(false) }
-    var rawError by remember(loggedInUser?.userId) { mutableStateOf<String?>(null) }
-    var searchKeyword by rememberSaveable { mutableStateOf("") }
-    var batchSelectMode by remember { mutableStateOf(false) }
-    var selectedTitles by remember(loggedInUser?.userId) { mutableStateOf<Set<String>>(emptySet()) }
+    LaunchedEffect(loggedInUser?.userId, feedDefaults) {
+        viewModel.syncAuthAndDefaults(loggedInUser?.userId, feedDefaults)
+    }
+
+    val activeTab = uiState.activeTab
+    val changesFilter = uiState.changesFilter
+    val changes = uiState.changes
+    val changesContinue = uiState.changesContinue
+    val isLoadingChanges = uiState.isLoadingChanges
+    val isLoadingMoreChanges = uiState.isLoadingMoreChanges
+    val changesError = uiState.changesError
+    val rawItems = uiState.rawItems
+    val rawContinue = uiState.rawContinue
+    val isLoadingRaw = uiState.isLoadingRaw
+    val isLoadingMoreRaw = uiState.isLoadingMoreRaw
+    val rawError = uiState.rawError
+    val searchKeyword = uiState.searchKeyword
+    val batchSelectMode = uiState.batchSelectMode
+    val selectedTitles = uiState.selectedTitles
+    val isAddingWatch = uiState.isAddingWatch
+    val isUnwatching = uiState.isUnwatching
+
+    var showLoginSheet by remember { mutableStateOf(false) }
+    var activeDiffTarget by remember { mutableStateOf<RevisionDiffTarget?>(null) }
     var pendingUnwatchTitles by remember { mutableStateOf<List<String>>(emptyList()) }
     var showAddWatchDialog by remember { mutableStateOf(false) }
     var addWatchInput by remember { mutableStateOf("") }
-    var isAddingWatch by remember { mutableStateOf(false) }
-    var isUnwatching by remember { mutableStateOf(false) }
+
+    LaunchedEffect(viewModel) {
+        viewModel.effects.collect { effect ->
+            when (effect) {
+                is WatchlistUiEffect.ShowSnackbar -> {
+                    snackbarHostState.showSnackbar(effect.message)
+                }
+                is WatchlistUiEffect.ShowUndoUnwatchSnackbar -> {
+                    val res = snackbarHostState.showSnackbar(
+                        message = effect.message,
+                        actionLabel = "撤销",
+                        withDismissAction = true,
+                        duration = SnackbarDuration.Short
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        viewModel.undoUnwatch(effect.targets, effect.removedSnapshot)
+                    }
+                }
+                WatchlistUiEffect.CloseAddWatchDialog -> {
+                    showAddWatchDialog = false
+                    addWatchInput = ""
+                }
+            }
+        }
+    }
 
     val changesListState = rememberLazyListState()
     val rawListState = rememberLazyListState()
-
-    fun loadChangesInitial() {
-        if (loggedInUser == null) return
-        val activeFilter = changesFilter
-        scope.launch {
-            isLoadingChanges = true
-            changesError = null
-            runCatching {
-                repository.watchlist.fetchWatchlistChanges(filter = activeFilter, continueToken = null)
-            }.onSuccess { page ->
-                changes = page.items
-                changesContinue = page.nextContinue
-            }.onFailure { e ->
-                changesError = NetworkErrorFormatter.format(e, "监视列表变动").toCompactMessage()
-            }
-            isLoadingChanges = false
-        }
-    }
-
-    fun loadMoreChanges() {
-        val token = changesContinue ?: return
-        if (isLoadingChanges || isLoadingMoreChanges || loggedInUser == null) return
-        val activeFilter = changesFilter
-        scope.launch {
-            isLoadingMoreChanges = true
-            runCatching {
-                repository.watchlist.fetchWatchlistChanges(filter = activeFilter, continueToken = token)
-            }.onSuccess { page ->
-                val seen = changes.mapTo(HashSet()) { it.stableKey }
-                val fresh = page.items.filter { it.stableKey !in seen }
-                changes = changes + fresh
-                changesContinue = if (page.nextContinue == token || fresh.isEmpty()) null else page.nextContinue
-            }.onFailure { e ->
-                snackbarHostState.showSnackbar(
-                    NetworkErrorFormatter.format(e, "加载更多监视变动").toCompactMessage()
-                )
-            }
-            isLoadingMoreChanges = false
-        }
-    }
-
-    fun loadRawInitial() {
-        if (loggedInUser == null) return
-        scope.launch {
-            isLoadingRaw = true
-            rawError = null
-            runCatching {
-                repository.watchlist.fetchWatchlistRaw(continueToken = null)
-            }.onSuccess { page ->
-                rawItems = page.items
-                rawContinue = page.nextContinue
-                rawLoadedOnce = true
-                selectedTitles = selectedTitles.intersect(page.items.mapTo(HashSet()) { it.title })
-            }.onFailure { e ->
-                rawError = NetworkErrorFormatter.format(e, "已监视词条").toCompactMessage()
-            }
-            isLoadingRaw = false
-        }
-    }
-
-    fun loadMoreRaw() {
-        val token = rawContinue ?: return
-        if (isLoadingRaw || isLoadingMoreRaw || loggedInUser == null) return
-        scope.launch {
-            isLoadingMoreRaw = true
-            runCatching {
-                repository.watchlist.fetchWatchlistRaw(continueToken = token)
-            }.onSuccess { page ->
-                val seen = rawItems.mapTo(HashSet()) { it.title }
-                val fresh = page.items.filter { it.title !in seen }
-                rawItems = rawItems + fresh
-                rawContinue = if (page.nextContinue == token || fresh.isEmpty()) null else page.nextContinue
-            }.onFailure { e ->
-                snackbarHostState.showSnackbar(
-                    NetworkErrorFormatter.format(e, "加载更多监视词条").toCompactMessage()
-                )
-            }
-            isLoadingMoreRaw = false
-        }
-    }
-
-    fun executeUnwatch(targets: List<String>) {
-        val clean = targets.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (clean.isEmpty() || isUnwatching) return
-        val removedSnapshot = rawItems.filter { it.title in clean }
-        val previousRaw = rawItems
-        val previousChanges = changes
-
-        // Optimistic removal
-        val cleanSet = clean.toSet()
-        rawItems = rawItems.filterNot { it.title in cleanSet }
-        changes = changes.filterNot { it.title in cleanSet }
-        selectedTitles = selectedTitles - cleanSet
-        if (selectedTitles.isEmpty()) batchSelectMode = false
-        pendingUnwatchTitles = emptyList()
-
-        scope.launch {
-            isUnwatching = true
-            runCatching {
-                repository.watchlist.unwatchTitles(clean)
-            }.onSuccess {
-                val msg = if (clean.size == 1) {
-                    "已取消监视「${clean.first()}」"
-                } else {
-                    "已取消监视 ${clean.size} 个词条"
-                }
-                val result = snackbarHostState.showSnackbar(
-                    message = msg,
-                    actionLabel = "撤销",
-                    withDismissAction = true,
-                    duration = SnackbarDuration.Short
-                )
-                if (result == SnackbarResult.ActionPerformed) {
-                    runCatching {
-                        repository.watchlist.watchTitles(clean)
-                    }.onSuccess {
-                        if (removedSnapshot.isNotEmpty()) {
-                            rawItems = (removedSnapshot + rawItems).distinctBy { it.title }
-                        } else {
-                            loadRawInitial()
-                        }
-                        snackbarHostState.showSnackbar("已恢复监视")
-                    }.onFailure { err ->
-                        snackbarHostState.showSnackbar(
-                            NetworkErrorFormatter.format(err, "恢复监视").toCompactMessage()
-                        )
-                    }
-                }
-            }.onFailure { err ->
-                // Roll back optimistic removal
-                rawItems = previousRaw
-                changes = previousChanges
-                snackbarHostState.showSnackbar(
-                    NetworkErrorFormatter.format(err, "取消监视").toCompactMessage()
-                )
-            }
-            isUnwatching = false
-        }
-    }
-
-    LaunchedEffect(loggedInUser?.userId, changesFilter, changesRefreshNonce) {
-        if (loggedInUser != null) {
-            loadChangesInitial()
-        }
-    }
-
-    LaunchedEffect(loggedInUser?.userId, activeTab) {
-        if (loggedInUser != null && activeTab == 1 && !rawLoadedOnce && !isLoadingRaw) {
-            loadRawInitial()
-        }
-    }
 
     val shouldLoadMoreChanges by remember {
         derivedStateOf {
@@ -361,7 +232,7 @@ fun WatchlistScreen(
     }
     LaunchedEffect(shouldLoadMoreChanges, changesContinue) {
         if (activeTab == 0 && shouldLoadMoreChanges && changesContinue != null) {
-            loadMoreChanges()
+            viewModel.loadMoreChanges()
         }
     }
 
@@ -375,7 +246,7 @@ fun WatchlistScreen(
     }
     LaunchedEffect(shouldLoadMoreRaw, rawContinue) {
         if (activeTab == 1 && shouldLoadMoreRaw && rawContinue != null) {
-            loadMoreRaw()
+            viewModel.loadMoreRaw()
         }
     }
 
@@ -447,10 +318,7 @@ fun WatchlistScreen(
                         }
                         if (activeTab == 1 && rawItems.isNotEmpty()) {
                             IconButton(
-                                onClick = {
-                                    batchSelectMode = !batchSelectMode
-                                    if (!batchSelectMode) selectedTitles = emptySet()
-                                }
+                                onClick = { viewModel.toggleBatchSelectMode() }
                             ) {
                                 Icon(
                                     imageVector = if (batchSelectMode) Icons.Rounded.Close else Icons.Rounded.Checklist,
@@ -459,13 +327,7 @@ fun WatchlistScreen(
                             }
                         }
                         IconButton(
-                            onClick = {
-                                if (activeTab == 0) {
-                                    changesRefreshNonce += 1
-                                } else {
-                                    loadRawInitial()
-                                }
-                            },
+                            onClick = { viewModel.refreshActiveTab() },
                             enabled = !isLoadingChanges && !isLoadingRaw
                         ) {
                             Icon(
@@ -506,13 +368,7 @@ fun WatchlistScreen(
                     WikiConnectedModeGroup(
                         options = listOf("最近变动", "已监视词条"),
                         selectedIndex = activeTab,
-                        onSelect = { idx ->
-                            activeTab = idx
-                            if (idx != 1) {
-                                batchSelectMode = false
-                                selectedTitles = emptySet()
-                            }
-                        },
+                        onSelect = { idx -> viewModel.selectTab(idx) },
                         fillWidth = true,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -538,7 +394,7 @@ fun WatchlistScreen(
                         if (tab == 0) {
                             WatchlistChangesTabContent(
                                 filter = changesFilter,
-                                onFilterChange = { changesFilter = it },
+                                onFilterChange = { viewModel.updateChangesFilter(it) },
                                 items = changes,
                                 hasMore = changesContinue != null,
                                 isLoading = isLoadingChanges,
@@ -547,8 +403,8 @@ fun WatchlistScreen(
                                 isDark = isDark,
                                 listState = changesListState,
                                 horizontalPadding = adaptive.browseHorizontalPadding,
-                                onRetry = { changesRefreshNonce += 1 },
-                                onLoadMore = { loadMoreChanges() },
+                                onRetry = { viewModel.loadChangesInitial() },
+                                onLoadMore = { viewModel.loadMoreChanges() },
                                 onOpenArticle = onOpenArticle,
                                 onOpenUserProfile = onOpenUserProfile,
                                 onInspectDiff = { activeDiffTarget = it }
@@ -558,23 +414,13 @@ fun WatchlistScreen(
                                 items = filteredRawItems,
                                 totalLoadedCount = rawItems.size,
                                 searchKeyword = searchKeyword,
-                                onSearchKeywordChange = { searchKeyword = it },
+                                onSearchKeywordChange = { viewModel.updateSearchKeyword(it) },
                                 batchSelectMode = batchSelectMode,
                                 selectedTitles = selectedTitles,
-                                onToggleSelectTitle = { title ->
-                                    selectedTitles = if (title in selectedTitles) {
-                                        selectedTitles - title
-                                    } else {
-                                        selectedTitles + title
-                                    }
-                                },
+                                onToggleSelectTitle = { title -> viewModel.toggleSelectTitle(title) },
                                 onToggleSelectAll = {
                                     val visibleTitles = filteredRawItems.mapTo(LinkedHashSet()) { it.title }
-                                    selectedTitles = if (selectedTitles.containsAll(visibleTitles)) {
-                                        selectedTitles - visibleTitles
-                                    } else {
-                                        selectedTitles + visibleTitles
-                                    }
+                                    viewModel.toggleSelectAll(visibleTitles)
                                 },
                                 onRequestUnwatch = { targets ->
                                     pendingUnwatchTitles = targets
@@ -586,8 +432,8 @@ fun WatchlistScreen(
                                 errorMsg = rawError,
                                 listState = rawListState,
                                 horizontalPadding = adaptive.browseHorizontalPadding,
-                                onRetry = { loadRawInitial() },
-                                onLoadMore = { loadMoreRaw() },
+                                onRetry = { viewModel.loadRawInitial() },
+                                onLoadMore = { viewModel.loadMoreRaw() },
                                 onOpenArticle = onOpenArticle
                             )
                         }
@@ -658,34 +504,7 @@ fun WatchlistScreen(
                 FilledTonalButton(
                     enabled = !isAddingWatch && addWatchInput.isNotBlank(),
                     onClick = {
-                        val targets = addWatchInput
-                            .split('\n', '、', ',', '，')
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
-                            .distinct()
-                        if (targets.isEmpty()) return@FilledTonalButton
-                        scope.launch {
-                            isAddingWatch = true
-                            try {
-                                val confirmed = repository.watchlist.watchTitles(targets)
-                                showAddWatchDialog = false
-                                addWatchInput = ""
-                                loadRawInitial()
-                                changesRefreshNonce += 1
-                                snackbarHostState.showSnackbar(
-                                    if (confirmed.size == 1) {
-                                        "已监视「${confirmed.first()}」"
-                                    } else {
-                                        "已添加 ${confirmed.size} 个词条到监视列表"
-                                    }
-                                )
-                            } catch (e: Throwable) {
-                                val friendly = NetworkErrorFormatter.format(e, "添加监视")
-                                snackbarHostState.showSnackbar(friendly.toCompactMessage())
-                            } finally {
-                                isAddingWatch = false
-                            }
-                        }
+                        viewModel.addWatchTargets(addWatchInput)
                     }
                 ) {
                     Text(if (isAddingWatch) "添加中…" else "加入监视")
@@ -735,7 +554,11 @@ fun WatchlistScreen(
             },
             confirmButton = {
                 FilledTonalButton(
-                    onClick = { executeUnwatch(pendingUnwatchTitles) },
+                    onClick = {
+                        val targets = pendingUnwatchTitles
+                        pendingUnwatchTitles = emptyList()
+                        viewModel.executeUnwatch(targets)
+                    },
                     enabled = !isUnwatching,
                     colors = ButtonDefaults.filledTonalButtonColors(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
@@ -1071,7 +894,7 @@ private fun WatchlistChangeSegmentedRow(
                         text = deltaText,
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = ThbCodeFontFamily
                         ),
                         color = deltaFg,
                         maxLines = 1,

@@ -50,36 +50,50 @@ import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.DownloadForOffline
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Festival
+import androidx.compose.material.icons.rounded.FormatQuote
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.OfflinePin
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SportsEsports
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.ToggleButtonDefaults
-import androidx.compose.material3.TonalToggleButton
+import androidx.compose.material3.FilledTonalToggleButton
+import androidx.compose.material3.FilledTonalToggleButtonDefaults
 import androidx.compose.material3.ripple
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -94,7 +108,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -103,20 +119,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import cc.thbwiki.reader.data.classifier.ArticleClassificationAdapters
 import cc.thbwiki.reader.data.model.GalleryImage
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiNamespace
 import cc.thbwiki.reader.data.model.WikiNamespaceMapper
 import cc.thbwiki.reader.data.model.WikiTalkPair
 import cc.thbwiki.reader.data.repository.LoadedArticle
+import cc.thbwiki.reader.domain.classifier.WikiEntityCategory
 import cc.thbwiki.reader.ui.theme.LocalThbDarkTheme
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class HeroCategoryKind {
+internal enum class HeroCategoryKind {
     MUSIC_ALBUM,
     MUSIC_TRACK,
     CHARACTER,
@@ -129,7 +148,7 @@ private enum class HeroCategoryKind {
 }
 
 @Immutable
-private data class HeroCategorySpec(
+internal data class HeroCategorySpec(
     val kind: HeroCategoryKind,
     val label: String,
     val icon: ImageVector,
@@ -184,11 +203,20 @@ fun ArticleHeroHeader(
     onShareClick: () -> Unit,
     onEditClick: (() -> Unit)? = null,
     onPropertiesClick: (() -> Unit)? = null,
+    onWhatLinksHereClick: (() -> Unit)? = null,
+    onPageInfoClick: (() -> Unit)? = null,
+    onRecentChangesLinkedClick: (() -> Unit)? = null,
+    onCiteThisPageClick: (() -> Unit)? = null,
+    onInspectAsTemplateClick: (() -> Unit)? = null,
     talkPair: WikiTalkPair? = null,
     isSiteDiscussionBoard: Boolean = false,
     isHistoricalSnapshot: Boolean = false,
     onSwitchTalkPeer: ((String) -> Unit)? = null,
     onHistoryClick: (() -> Unit)? = null,
+    isSavedOffline: Boolean = false,
+    isOfflineSaving: Boolean = false,
+    onOfflineClick: (() -> Unit)? = null,
+    onRemoveOfflineClick: (() -> Unit)? = null,
     onDownloadFile: (String, String) -> Unit,
     onImageClick: (GalleryImage) -> Unit,
     modifier: Modifier = Modifier
@@ -204,10 +232,17 @@ fun ArticleHeroHeader(
     val fileDownloadUrl = if (isFilePage) {
         summary.originalImageUrl ?: summary.thumbnailUrl
     } else null
-    val isAudio = isHeroAudioFilePath(summary.title) || isHeroAudioFilePath(fileDownloadUrl)
-    val showArtwork = !summary.thumbnailUrl.isNullOrBlank() &&
+    val isAudio = ArticleClassificationAdapters.isAudioFilePath(summary.title) ||
+        ArticleClassificationAdapters.isAudioFilePath(fileDownloadUrl)
+    val heroImageModel: Any? = remember(data.offlinePinnedHeroPath, summary.thumbnailUrl) {
+        data.offlinePinnedHeroPath
+            ?.let(::File)
+            ?.takeIf { it.isFile && it.length() > 0L }
+            ?: summary.thumbnailUrl
+    }
+    val showArtwork = heroImageModel != null &&
         !isAudio &&
-        !isHeroAudioFilePath(summary.thumbnailUrl)
+        !ArticleClassificationAdapters.isAudioFilePath(summary.thumbnailUrl)
     val isArtworkMasked = showArtwork && shouldMaskRatedImage(
         imageKey = summary.thumbnailUrl.orEmpty(),
         rating = summary.thumbnailContentRating
@@ -226,7 +261,7 @@ fun ArticleHeroHeader(
             isSiteDiscussionBoard = isSiteDiscussionBoard
         )
     }
-    val categorySpec = remember(data.namespace, summary.title, summary.displayTitle, summary.categories, data.smwProperties, isAudio) {
+    val categorySpec = remember(data, isAudio) {
         classifyArticleCategory(data, isAudio)
     }
 
@@ -358,9 +393,9 @@ fun ArticleHeroHeader(
     ) {
         // Soft edge-to-edge ambient artwork wash behind the stage (downsampled to prevent RenderEffect OOM)
         val ambientContext = LocalContext.current
-        val ambientWashRequest = remember(ambientContext, summary.thumbnailUrl) {
+        val ambientWashRequest = remember(ambientContext, heroImageModel) {
             ImageRequest.Builder(ambientContext)
-                .data(summary.thumbnailUrl)
+                .data(heroImageModel)
                 .size(128, 128)
                 .crossfade(false)
                 .build()
@@ -477,8 +512,9 @@ fun ArticleHeroHeader(
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     // Form A: Parallax-converging artwork container + corner MaterialShapes category medallion
-                    if (showArtwork && !summary.thumbnailUrl.isNullOrBlank()) {
-                        val fullUrl = summary.originalImageUrl ?: summary.thumbnailUrl
+                    if (showArtwork && heroImageModel != null) {
+                        val thumbModel = summary.thumbnailUrl.orEmpty()
+                        val fullUrl = summary.originalImageUrl ?: thumbModel
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -492,7 +528,7 @@ fun ArticleHeroHeader(
                                 }
                         ) {
                             RatedImageGate(
-                                imageKey = summary.thumbnailUrl,
+                                imageKey = summary.thumbnailUrl.orEmpty(),
                                 rating = summary.thumbnailContentRating,
                                 shape = RoundedCornerShape(24.dp),
                                 minHeight = 206.dp,
@@ -510,15 +546,17 @@ fun ArticleHeroHeader(
                                             indication = ripple(bounded = true),
                                             role = Role.Button,
                                             onClickLabel = "查看大图封面",
-                                            onClick = {
-                                                onImageClick(
-                                                    GalleryImage(
-                                                        thumbnailUrl = summary.thumbnailUrl,
-                                                        fullUrl = fullUrl,
-                                                        caption = titleModel.mainTitle,
-                                                        contentRating = summary.thumbnailContentRating
+                                                onClick = {
+                                                if (thumbModel.isNotBlank() || heroImageModel is File) {
+                                                    onImageClick(
+                                                        GalleryImage(
+                                                            thumbnailUrl = thumbModel.ifBlank { (heroImageModel as? File)?.absolutePath.orEmpty() },
+                                                            fullUrl = fullUrl.ifBlank { (heroImageModel as? File)?.absolutePath.orEmpty() },
+                                                            caption = titleModel.mainTitle,
+                                                            contentRating = summary.thumbnailContentRating
+                                                        )
                                                     )
-                                                )
+                                                }
                                             }
                                         )
                                         .semantics {
@@ -527,7 +565,7 @@ fun ArticleHeroHeader(
                                 ) {
                                     Box(modifier = Modifier.fillMaxSize()) {
                                         AsyncImage(
-                                            model = summary.thumbnailUrl,
+                                            model = heroImageModel,
                                             contentDescription = null,
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier
@@ -741,12 +779,15 @@ fun ArticleHeroHeader(
                             },
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        if (showTalkSwitch || onHistoryClick != null) {
+                        if (showTalkSwitch || onHistoryClick != null || (onOfflineClick != null && !isHistoricalSnapshot)) {
                             ArticleHeroContextBar(
                                 talkPair = if (showTalkSwitch) talkPair else null,
                                 isHistoricalSnapshot = isHistoricalSnapshot,
                                 onSwitchTalkPeer = onSwitchTalkPeer,
-                                onHistoryClick = onHistoryClick
+                                onHistoryClick = onHistoryClick,
+                                isSavedOffline = isSavedOffline,
+                                isOfflineSaving = isOfflineSaving,
+                                onOfflineClick = if (isHistoricalSnapshot) null else onOfflineClick
                             )
                         }
 
@@ -758,7 +799,15 @@ fun ArticleHeroHeader(
                             onToggleWatch = if (isHistoricalSnapshot || data.isEmptyTalkPage) null else onToggleWatch,
                             onShareClick = onShareClick,
                             onEditClick = if (isHistoricalSnapshot || data.isEmptyTalkPage) null else onEditClick,
-                            onPropertiesClick = if (data.isEmptyTalkPage || isSiteDiscussionBoard) null else onPropertiesClick
+                            isSavedOffline = isSavedOffline,
+                            onOfflineClick = if (isHistoricalSnapshot || data.isEmptyTalkPage) null else onOfflineClick,
+                            onRemoveOfflineClick = if (isHistoricalSnapshot || data.isEmptyTalkPage || !isSavedOffline) null else onRemoveOfflineClick,
+                            onPropertiesClick = if (data.isEmptyTalkPage || isSiteDiscussionBoard) null else onPropertiesClick,
+                            onWhatLinksHereClick = if (data.isEmptyTalkPage || isSiteDiscussionBoard) null else onWhatLinksHereClick,
+                            onPageInfoClick = if (data.isEmptyTalkPage || isSiteDiscussionBoard) null else onPageInfoClick,
+                            onRecentChangesLinkedClick = if (data.isEmptyTalkPage || isSiteDiscussionBoard) null else onRecentChangesLinkedClick,
+                            onCiteThisPageClick = if (data.isEmptyTalkPage || isSiteDiscussionBoard) null else onCiteThisPageClick,
+                            onInspectAsTemplateClick = if (data.isEmptyTalkPage || data.isMissingPage || isSiteDiscussionBoard) null else onInspectAsTemplateClick
                         )
 
                         // Dedicated primary action button for File: pages
@@ -925,11 +974,14 @@ private fun ArticleHeroContextBar(
     talkPair: WikiTalkPair?,
     isHistoricalSnapshot: Boolean,
     onSwitchTalkPeer: ((String) -> Unit)?,
-    onHistoryClick: (() -> Unit)?
+    onHistoryClick: (() -> Unit)?,
+    isSavedOffline: Boolean = false,
+    isOfflineSaving: Boolean = false,
+    onOfflineClick: (() -> Unit)? = null
 ) {
     val leadingShapes = ButtonGroupDefaults.connectedLeadingButtonShapes()
     val trailingShapes = ButtonGroupDefaults.connectedTrailingButtonShapes()
-    val switchColors = ToggleButtonDefaults.tonalToggleButtonColors(
+    val switchColors = FilledTonalToggleButtonDefaults.colors(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -949,7 +1001,7 @@ private fun ArticleHeroContextBar(
                 horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TonalToggleButton(
+                FilledTonalToggleButton(
                     checked = !talkPair.isCurrentlyTalk,
                     onCheckedChange = {
                         if (talkPair.isCurrentlyTalk) {
@@ -982,7 +1034,7 @@ private fun ArticleHeroContextBar(
                     )
                 }
 
-                TonalToggleButton(
+                FilledTonalToggleButton(
                     checked = talkPair.isCurrentlyTalk,
                     onCheckedChange = {
                         if (!talkPair.isCurrentlyTalk) {
@@ -1019,51 +1071,110 @@ private fun ArticleHeroContextBar(
             Spacer(Modifier.width(1.dp))
         }
 
-        if (onHistoryClick != null) {
-            val historyInteraction = remember { MutableInteractionSource() }
-            val container = if (isHistoricalSnapshot) {
-                MaterialTheme.colorScheme.tertiaryContainer
-            } else {
-                MaterialTheme.colorScheme.surfaceContainerHigh
-            }
-            val content = if (isHistoricalSnapshot) {
-                MaterialTheme.colorScheme.onTertiaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            }
-            Surface(
-                shape = CircleShape,
-                color = container,
-                modifier = Modifier
-                    .heightIn(min = 38.dp)
-                    .clip(CircleShape)
-                    .expressivePressMotion(historyInteraction, pressedScale = 0.96f)
-                    .clickable(
-                        interactionSource = historyInteraction,
-                        indication = ripple(bounded = true),
-                        role = Role.Button,
-                        onClickLabel = "查看词条编辑历史",
-                        onClick = onHistoryClick
-                    )
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (onOfflineClick != null) {
+                val offlineInteraction = remember { MutableInteractionSource() }
+                val container = if (isSavedOffline) {
+                    MaterialTheme.colorScheme.secondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                }
+                val content = if (isSavedOffline) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = container,
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .clip(CircleShape)
+                        .expressivePressMotion(offlineInteraction, pressedScale = 0.96f)
+                        .clickable(
+                            enabled = !isOfflineSaving,
+                            interactionSource = offlineInteraction,
+                            indication = ripple(bounded = true),
+                            role = Role.Button,
+                            onClickLabel = if (isSavedOffline) "更新离线快照" else "离线保存词条",
+                            onClick = onOfflineClick
+                        )
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.History,
-                        contentDescription = null,
-                        tint = content,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = if (isHistoricalSnapshot) "切换版本" else "历史",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = content,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isSavedOffline) Icons.Rounded.OfflinePin else Icons.Rounded.DownloadForOffline,
+                            contentDescription = null,
+                            tint = content,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when {
+                                isOfflineSaving -> "保存中"
+                                isSavedOffline -> "已离线"
+                                else -> "离线"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = content,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+
+            if (onHistoryClick != null) {
+                val historyInteraction = remember { MutableInteractionSource() }
+                val container = if (isHistoricalSnapshot) {
+                    MaterialTheme.colorScheme.tertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                }
+                val content = if (isHistoricalSnapshot) {
+                    MaterialTheme.colorScheme.onTertiaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = container,
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .clip(CircleShape)
+                        .expressivePressMotion(historyInteraction, pressedScale = 0.96f)
+                        .clickable(
+                            interactionSource = historyInteraction,
+                            indication = ripple(bounded = true),
+                            role = Role.Button,
+                            onClickLabel = "查看词条编辑历史",
+                            onClick = onHistoryClick
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = content,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isHistoricalSnapshot) "切换版本" else "历史",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = content,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -1085,11 +1196,25 @@ private fun ArticleHeroActionButtonGroup(
     onToggleWatch: (() -> Unit)?,
     onShareClick: () -> Unit,
     onEditClick: (() -> Unit)?,
+    isSavedOffline: Boolean = false,
+    onOfflineClick: (() -> Unit)? = null,
+    onRemoveOfflineClick: (() -> Unit)? = null,
     onPropertiesClick: (() -> Unit)?,
+    onWhatLinksHereClick: (() -> Unit)? = null,
+    onPageInfoClick: (() -> Unit)? = null,
+    onRecentChangesLinkedClick: (() -> Unit)? = null,
+    onCiteThisPageClick: (() -> Unit)? = null,
+    onInspectAsTemplateClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val reduceMotion = LocalThbReduceMotion.current
-    val actions = buildList {
+    val density = LocalDensity.current
+    var containerWidthDp by remember { mutableFloatStateOf(0f) }
+    var overflowExpanded by remember { mutableStateOf(false) }
+
+    // Primary bar stays calm and uncluttered (max 4 core actions); secondary meta & wiki tools
+    // live cleanly inside the connected trailing `···` overflow menu.
+    val primaryActions = buildList {
         add(
             HeroActionItem(
                 id = "favorite",
@@ -1138,6 +1263,31 @@ private fun ArticleHeroActionButtonGroup(
                 )
             )
         }
+    }
+
+    val metaOverflowActions = buildList {
+        if (onOfflineClick != null) {
+            add(
+                HeroActionItem(
+                    id = "offline_save",
+                    label = if (isSavedOffline) "更新离线快照" else "离线保存",
+                    contentDesc = if (isSavedOffline) "更新离线快照" else "离线保存词条",
+                    icon = if (isSavedOffline) Icons.Rounded.OfflinePin else Icons.Rounded.DownloadForOffline,
+                    onClick = onOfflineClick
+                )
+            )
+        }
+        if (isSavedOffline && onRemoveOfflineClick != null) {
+            add(
+                HeroActionItem(
+                    id = "offline_remove",
+                    label = "移除离线快照",
+                    contentDesc = "移除离线快照",
+                    icon = Icons.Rounded.DeleteOutline,
+                    onClick = onRemoveOfflineClick
+                )
+            )
+        }
         if (onPropertiesClick != null) {
             add(
                 HeroActionItem(
@@ -1149,23 +1299,110 @@ private fun ArticleHeroActionButtonGroup(
                 )
             )
         }
+        if (onPageInfoClick != null) {
+            add(
+                HeroActionItem(
+                    id = "pageinfo",
+                    label = "页面信息",
+                    contentDesc = "页面信息",
+                    icon = Icons.Rounded.Info,
+                    onClick = onPageInfoClick
+                )
+            )
+        }
     }
 
-    val interactions = remember(actions.size) { List(actions.size) { MutableInteractionSource() } }
+    val toolOverflowActions = buildList {
+        if (onWhatLinksHereClick != null) {
+            add(
+                HeroActionItem(
+                    id = "whatlinkshere",
+                    label = "链入",
+                    contentDesc = "链入页面",
+                    icon = Icons.Rounded.Link,
+                    onClick = onWhatLinksHereClick
+                )
+            )
+        }
+        if (onRecentChangesLinkedClick != null) {
+            add(
+                HeroActionItem(
+                    id = "recentchangeslinked",
+                    label = "链出更改",
+                    contentDesc = "链出更改",
+                    icon = Icons.Rounded.SwapHoriz,
+                    onClick = onRecentChangesLinkedClick
+                )
+            )
+        }
+        if (onCiteThisPageClick != null) {
+            add(
+                HeroActionItem(
+                    id = "citethispage",
+                    label = "引用此页面",
+                    contentDesc = "引用此页面",
+                    icon = Icons.Rounded.FormatQuote,
+                    onClick = onCiteThisPageClick
+                )
+            )
+        }
+        if (onInspectAsTemplateClick != null) {
+            add(
+                HeroActionItem(
+                    id = "inspect_as_template",
+                    label = "作为模板分析",
+                    contentDesc = "将该页面作为模板进行静态分析",
+                    icon = Icons.Rounded.Code,
+                    onClick = onInspectAsTemplateClick
+                )
+            )
+        }
+    }
+
+    val hasDedicatedOverflow = metaOverflowActions.isNotEmpty() || toolOverflowActions.isNotEmpty()
+
+    // Width- and fontScale-aware adaptive partitioning for the primary 4-button row:
+    // reserves space for the trailing `···` button whenever secondary meta/tools exist so
+    // every visible primary button always renders its icon + full Chinese label cleanly.
+    val perButtonMinDp = 76f * density.fontScale.coerceAtLeast(1f)
+    val overflowTriggerWidthDp = 50f
+    val visibleCount = if (containerWidthDp <= 0f) {
+        primaryActions.size.coerceAtMost(4)
+    } else {
+        val availableForPrimary = if (hasDedicatedOverflow) {
+            (containerWidthDp - overflowTriggerWidthDp).coerceAtLeast(perButtonMinDp)
+        } else {
+            containerWidthDp
+        }
+        val maxPrimaryInline = (availableForPrimary / perButtonMinDp).toInt().coerceAtLeast(1)
+        if (primaryActions.size <= maxPrimaryInline) {
+            primaryActions.size
+        } else {
+            ((containerWidthDp - overflowTriggerWidthDp) / perButtonMinDp)
+                .toInt()
+                .coerceIn(2, (primaryActions.size - 1).coerceAtLeast(1))
+        }
+    }
+    val visibleActions = primaryActions.take(visibleCount)
+    val primaryOverflowActions = primaryActions.drop(visibleCount)
+    val hasOverflow = primaryOverflowActions.isNotEmpty() || hasDedicatedOverflow
+    val totalSegments = visibleActions.size + if (hasOverflow) 1 else 0
+
+    val interactions = remember(totalSegments) { List(totalSegments) { MutableInteractionSource() } }
 
     // Hoist @Composable MD3E connected shapes & color sets outside ButtonGroupScope DSL builder
-    val singleShapes = ToggleButtonDefaults.shapes()
+    val singleShapes = FilledTonalToggleButtonDefaults.shapesFor(FilledTonalToggleButtonDefaults.MinHeight)
     val leadingShapes = ButtonGroupDefaults.connectedLeadingButtonShapes()
     val middleShapes = ButtonGroupDefaults.connectedMiddleButtonShapes()
     val trailingShapes = ButtonGroupDefaults.connectedTrailingButtonShapes()
 
-    val favoriteColors = ToggleButtonDefaults.tonalToggleButtonColors(
+    val favoriteColors = FilledTonalToggleButtonDefaults.colors(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
         checkedContainerColor = MaterialTheme.colorScheme.primaryContainer,
         checkedContentColor = MaterialTheme.colorScheme.onPrimaryContainer
     )
-    val actionColors = ToggleButtonDefaults.tonalToggleButtonColors(
+    val actionColors = FilledTonalToggleButtonDefaults.colors(
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         contentColor = MaterialTheme.colorScheme.onSurface,
         checkedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -1178,28 +1415,35 @@ private fun ArticleHeroActionButtonGroup(
         overflowIndicator = { menuState ->
             ButtonGroupDefaults.OverflowIndicator(menuState = menuState)
         },
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .onSizeChanged { size ->
+                val measuredDp = with(density) { size.width.toDp().value }
+                if (measuredDp > 0f && kotlin.math.abs(measuredDp - containerWidthDp) >= 2f) {
+                    containerWidthDp = measuredDp
+                }
+            },
         expandedRatio = if (reduceMotion) 0f else ButtonGroupDefaults.ExpandedRatio,
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        actions.forEachIndexed { idx, action ->
+        visibleActions.forEachIndexed { idx, action ->
             val shapes = when {
-                actions.size == 1 -> singleShapes
+                totalSegments == 1 -> singleShapes
                 idx == 0 -> leadingShapes
-                idx == actions.lastIndex -> trailingShapes
+                !hasOverflow && idx == visibleActions.lastIndex -> trailingShapes
                 else -> middleShapes
             }
             val interactionSource = interactions[idx]
             customItem(
                 buttonGroupContent = {
-                    TonalToggleButton(
+                    FilledTonalToggleButton(
                         checked = action.checked,
                         onCheckedChange = { action.onClick() },
                         shapes = shapes,
                         interactionSource = interactionSource,
                         colors = if (action.isToggle) favoriteColors else actionColors,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -1267,7 +1511,7 @@ private fun ArticleHeroActionButtonGroup(
                 },
                 menuContent = { menuState ->
                     DropdownMenuItem(
-                        text = { Text(action.label) },
+                        text = { Text(action.contentDesc) },
                         leadingIcon = { Icon(action.icon, contentDescription = null) },
                         onClick = {
                             menuState.dismiss()
@@ -1275,6 +1519,121 @@ private fun ArticleHeroActionButtonGroup(
                         }
                     )
                 }
+            )
+        }
+
+        if (hasOverflow) {
+            val overflowInteraction = interactions.last()
+            customItem(
+                buttonGroupContent = {
+                    Box {
+                        FilledTonalToggleButton(
+                            checked = overflowExpanded,
+                            onCheckedChange = { overflowExpanded = it },
+                            shapes = trailingShapes,
+                            interactionSource = overflowInteraction,
+                            colors = actionColors,
+                            contentPadding = PaddingValues(0.dp),
+                            modifier = Modifier
+                                .width(48.dp)
+                                .heightIn(min = 48.dp)
+                                .then(if (reduceMotion) Modifier else Modifier.animateWidth(overflowInteraction))
+                                .semantics {
+                                    contentDescription = "更多词条操作"
+                                    role = Role.Button
+                                }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreHoriz,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = overflowExpanded,
+                            onDismissRequest = { overflowExpanded = false },
+                            shape = RoundedCornerShape(20.dp),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            primaryOverflowActions.forEach { extra ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = extra.contentDesc,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = extra.icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        extra.onClick()
+                                    }
+                                )
+                            }
+                            if (primaryOverflowActions.isNotEmpty() && hasDedicatedOverflow) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                            }
+                            metaOverflowActions.forEach { extra ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = extra.contentDesc,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = extra.icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        extra.onClick()
+                                    }
+                                )
+                            }
+                            if (metaOverflowActions.isNotEmpty() && toolOverflowActions.isNotEmpty()) {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                                )
+                            }
+                            toolOverflowActions.forEach { extra ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = extra.contentDesc,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = extra.icon,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    },
+                                    onClick = {
+                                        overflowExpanded = false
+                                        extra.onClick()
+                                    }
+                                )
+                            }
+                        }
+                    }
+                },
+                menuContent = {}
             )
         }
     }
@@ -1365,215 +1724,170 @@ private fun resolveHeroTitleModel(
     )
 }
 
-private fun classifyArticleCategory(data: LoadedArticle, isAudio: Boolean): HeroCategorySpec {
-    val summary = data.summary
-    val catsJoined = summary.categories.joinToString(" ")
-    val propsJoined = data.smwProperties.joinToString(" ") { it.key }
-    val titleLower = "${summary.title} ${summary.displayTitle}".lowercase()
-
-    if (data.namespace == WikiNamespace.CATEGORY) {
-        return HeroCategorySpec(
+internal fun classifyArticleCategory(data: LoadedArticle, isAudio: Boolean): HeroCategorySpec {
+    val result = ArticleClassificationAdapters.classifyArticle(data, isAudioFile = isAudio)
+    return when (result.category) {
+        WikiEntityCategory.CATEGORY_INDEX -> HeroCategorySpec(
             kind = HeroCategoryKind.CATEGORY_INDEX,
             label = "分类索引",
             icon = Icons.Rounded.Category,
             useArchWatermark = true
         )
-    }
-    if (data.namespace == WikiNamespace.FILE) {
-        return if (isAudio) {
-            HeroCategorySpec(
-                kind = HeroCategoryKind.MUSIC_TRACK,
-                label = "音频文件",
-                icon = Icons.Rounded.MusicNote,
-                useArchWatermark = false
-            )
-        } else {
-            HeroCategorySpec(
-                kind = HeroCategoryKind.MEDIA_FILE,
-                label = "媒体文件",
-                icon = Icons.Rounded.Image,
-                useArchWatermark = true
-            )
-        }
-    }
-    if (data.namespace == WikiNamespace.LYRICS || data.lyricsDoc != null) {
-        return HeroCategorySpec(
+        WikiEntityCategory.AUDIO_FILE -> HeroCategorySpec(
+            kind = HeroCategoryKind.MUSIC_TRACK,
+            label = "音频文件",
+            icon = Icons.Rounded.MusicNote,
+            useArchWatermark = false
+        )
+        WikiEntityCategory.MEDIA_FILE -> HeroCategorySpec(
+            kind = HeroCategoryKind.MEDIA_FILE,
+            label = "媒体文件",
+            icon = Icons.Rounded.Image,
+            useArchWatermark = true
+        )
+        WikiEntityCategory.LYRICS -> HeroCategorySpec(
             kind = HeroCategoryKind.MUSIC_TRACK,
             label = "歌词曲目",
             icon = Icons.Rounded.MusicNote,
             useArchWatermark = false
         )
-    }
-    if (data.namespace == WikiNamespace.DIALOGUE || data.dialogueDoc != null) {
-        return HeroCategorySpec(
+        WikiEntityCategory.GAME_DIALOGUE -> HeroCategorySpec(
             kind = HeroCategoryKind.GAME_WORK,
             label = "游戏对话",
             icon = Icons.Rounded.SportsEsports,
             useArchWatermark = false
         )
-    }
-    if (data.namespace == WikiNamespace.OMAKETXT || data.omakeDoc != null) {
-        return HeroCategorySpec(
+        WikiEntityCategory.OMAKE_DOC -> HeroCategorySpec(
             kind = HeroCategoryKind.PUBLICATION,
             label = "附带文档",
             icon = Icons.AutoMirrored.Rounded.MenuBook,
             useArchWatermark = true
         )
-    }
-    if (WikiNamespaceMapper.isSiteDiscussionBoard(summary.title)) {
-        return HeroCategorySpec(
+        WikiEntityCategory.SITE_COMMUNITY -> HeroCategorySpec(
             kind = HeroCategoryKind.CIRCLE_EVENT,
             label = "全站社区",
             icon = Icons.Rounded.Forum,
             useArchWatermark = true
         )
-    }
-    if (summary.title.startsWith("Topic:", ignoreCase = true) ||
-        summary.title.startsWith("话题:", ignoreCase = true) ||
-        data.leadBlocks.any { it is WikiBlock.FlowDiscussion } ||
-        data.parsedSections.any { sec -> sec.blocks.any { it is WikiBlock.FlowDiscussion } }
-    ) {
-        return HeroCategorySpec(
+        WikiEntityCategory.FLOW_DISCUSSION -> HeroCategorySpec(
             kind = HeroCategoryKind.GENERAL_LORE,
             label = "实时讨论",
             icon = Icons.Rounded.Forum,
             useArchWatermark = true
         )
-    }
-    if (data.isEmptyTalkPage ||
-        WikiNamespaceMapper.isTalkNamespace(summary.namespace) ||
-        WikiNamespaceMapper.isTalkTitle(summary.title)
-    ) {
-        return HeroCategorySpec(
+        WikiEntityCategory.TALK_PAGE -> HeroCategorySpec(
             kind = HeroCategoryKind.GENERAL_LORE,
             label = if (data.isFlowDefaultTalkNamespace) "实时讨论" else "页面讨论",
             icon = Icons.Rounded.Forum,
             useArchWatermark = true
         )
-    }
-
-    // Music / Albums / Tracks
-    val isAlbum = propsJoined.contains("专辑名称") ||
-        propsJoined.contains("专辑音轨") ||
-        catsJoined.contains("专辑") ||
-        catsJoined.contains("音乐CD") ||
-        catsJoined.contains("同人音乐")
-    if (isAlbum) {
-        return HeroCategorySpec(
-            kind = HeroCategoryKind.MUSIC_ALBUM,
-            label = "音乐专辑",
-            icon = Icons.Rounded.Album,
-            useArchWatermark = false
-        )
-    }
-    val isMusicTrack = titleLower.endsWith("/music") ||
-        titleLower.contains("/音乐") ||
-        propsJoined.contains("原曲名称") ||
-        propsJoined.contains("曲目原曲") ||
-        catsJoined.contains("官方音乐") ||
-        catsJoined.contains("原曲") ||
-        catsJoined.contains("曲目") ||
-        catsJoined.contains("音乐")
-    if (isMusicTrack) {
-        return HeroCategorySpec(
-            kind = HeroCategoryKind.MUSIC_TRACK,
-            label = "音乐",
-            icon = Icons.Rounded.MusicNote,
-            useArchWatermark = false
-        )
-    }
-
-    // Characters
-    val isCharacter = propsJoined.contains("角色中文名") ||
-        propsJoined.contains("角色初登场") ||
-        catsJoined.contains("官方角色") ||
-        catsJoined.contains("登场人物") ||
-        catsJoined.contains("角色")
-    if (isCharacter) {
-        return HeroCategorySpec(
+        WikiEntityCategory.USER_PAGE -> HeroCategorySpec(
             kind = HeroCategoryKind.CHARACTER,
-            label = "角色",
+            label = "用户主页",
             icon = Icons.Rounded.Face,
-            useArchWatermark = false
+            useArchWatermark = true
         )
-    }
-
-    // Games / Works
-    val isGame = propsJoined.contains("官方游戏编号") ||
-        propsJoined.contains("游戏类型") ||
-        propsJoined.contains("运行平台") ||
-        catsJoined.contains("官方游戏") ||
-        catsJoined.contains("同人游戏") ||
-        catsJoined.contains("弹幕") ||
-        catsJoined.contains("游戏")
-    if (isGame) {
-        return HeroCategorySpec(
-            kind = HeroCategoryKind.GAME_WORK,
-            label = "游戏作品",
-            icon = Icons.Rounded.SportsEsports,
-            useArchWatermark = false
+        WikiEntityCategory.SITE_DOC_HELP -> HeroCategorySpec(
+            kind = HeroCategoryKind.GENERAL_LORE,
+            label = "站务帮助",
+            icon = Icons.AutoMirrored.Rounded.MenuBook,
+            useArchWatermark = true
         )
-    }
-
-    // Circles & Events
-    val isEvent = propsJoined.contains("展会名称") ||
-        catsJoined.contains("展会") ||
-        catsJoined.contains("活动") ||
-        catsJoined.contains("LIVE")
-    if (isEvent) {
-        return HeroCategorySpec(
-            kind = HeroCategoryKind.CIRCLE_EVENT,
-            label = "展会活动",
-            icon = Icons.Rounded.Festival,
-            useArchWatermark = false
+        WikiEntityCategory.DISAMBIGUATION -> HeroCategorySpec(
+            kind = HeroCategoryKind.CATEGORY_INDEX,
+            label = "消歧义",
+            icon = Icons.Rounded.Category,
+            useArchWatermark = true
         )
-    }
-    val isCircle = propsJoined.contains("社团名称") ||
-        catsJoined.contains("同人社团") ||
-        catsJoined.contains("社团")
-    if (isCircle) {
-        return HeroCategorySpec(
+        WikiEntityCategory.CIRCLE -> HeroCategorySpec(
             kind = HeroCategoryKind.CIRCLE_EVENT,
             label = "社团",
             icon = Icons.Rounded.Groups,
             useArchWatermark = false
         )
-    }
-
-    // Publications / Books / Manga / Print
-    val isPublication = propsJoined.contains("同人志名称") ||
-        catsJoined.contains("官方出版物") ||
-        catsJoined.contains("漫画") ||
-        catsJoined.contains("小说") ||
-        catsJoined.contains("书籍") ||
-        catsJoined.contains("同人志")
-    if (isPublication) {
-        return HeroCategorySpec(
+        WikiEntityCategory.EVENT -> HeroCategorySpec(
+            kind = HeroCategoryKind.CIRCLE_EVENT,
+            label = "展会活动",
+            icon = Icons.Rounded.Festival,
+            useArchWatermark = false
+        )
+        WikiEntityCategory.OFFICIAL_GAME -> HeroCategorySpec(
+            kind = HeroCategoryKind.GAME_WORK,
+            label = "官方游戏",
+            icon = Icons.Rounded.SportsEsports,
+            useArchWatermark = false
+        )
+        WikiEntityCategory.DOUJIN_GAME -> HeroCategorySpec(
+            kind = HeroCategoryKind.GAME_WORK,
+            label = "同人游戏",
+            icon = Icons.Rounded.SportsEsports,
+            useArchWatermark = false
+        )
+        WikiEntityCategory.CHARACTER -> HeroCategorySpec(
+            kind = HeroCategoryKind.CHARACTER,
+            label = "角色",
+            icon = Icons.Rounded.Face,
+            useArchWatermark = false
+        )
+        WikiEntityCategory.REAL_PERSON -> HeroCategorySpec(
+            kind = HeroCategoryKind.CHARACTER,
+            label = "相关人物",
+            icon = Icons.Rounded.Face,
+            useArchWatermark = false
+        )
+        WikiEntityCategory.OFFICIAL_ALBUM -> HeroCategorySpec(
+            kind = HeroCategoryKind.MUSIC_ALBUM,
+            label = "官方专辑",
+            icon = Icons.Rounded.Album,
+            useArchWatermark = false
+        )
+        WikiEntityCategory.DOUJIN_ALBUM -> HeroCategorySpec(
+            kind = HeroCategoryKind.MUSIC_ALBUM,
+            label = "同人专辑",
+            icon = Icons.Rounded.Album,
+            useArchWatermark = false
+        )
+        WikiEntityCategory.MUSIC_TRACK -> HeroCategorySpec(
+            kind = HeroCategoryKind.MUSIC_TRACK,
+            label = "音乐原曲",
+            icon = Icons.Rounded.MusicNote,
+            useArchWatermark = false
+        )
+        WikiEntityCategory.OFFICIAL_PUBLICATION -> HeroCategorySpec(
             kind = HeroCategoryKind.PUBLICATION,
-            label = "出版资料",
+            label = "官方出版物",
             icon = Icons.AutoMirrored.Rounded.MenuBook,
             useArchWatermark = true
         )
+        WikiEntityCategory.DOUJIN_PUBLICATION -> HeroCategorySpec(
+            kind = HeroCategoryKind.PUBLICATION,
+            label = "同人志",
+            icon = Icons.AutoMirrored.Rounded.MenuBook,
+            useArchWatermark = true
+        )
+        WikiEntityCategory.SPELL_CARD -> HeroCategorySpec(
+            kind = HeroCategoryKind.GENERAL_LORE,
+            label = "符卡",
+            icon = Icons.Rounded.AutoAwesome,
+            useArchWatermark = false
+        )
+        WikiEntityCategory.LOCATION -> HeroCategorySpec(
+            kind = HeroCategoryKind.GENERAL_LORE,
+            label = "地点场景",
+            icon = Icons.Rounded.AutoAwesome,
+            useArchWatermark = true
+        )
+        WikiEntityCategory.LORE_SETTING -> HeroCategorySpec(
+            kind = HeroCategoryKind.GENERAL_LORE,
+            label = "设定资料",
+            icon = Icons.Rounded.AutoAwesome,
+            useArchWatermark = true
+        )
+        WikiEntityCategory.GENERAL_ARTICLE -> HeroCategorySpec(
+            kind = HeroCategoryKind.GENERAL_LORE,
+            label = "百科词条",
+            icon = Icons.Rounded.AutoAwesome,
+            useArchWatermark = true
+        )
     }
-
-    return HeroCategorySpec(
-        kind = HeroCategoryKind.GENERAL_LORE,
-        label = "百科词条",
-        icon = Icons.Rounded.AutoAwesome,
-        useArchWatermark = true
-    )
-}
-
-private fun isHeroAudioFilePath(text: String?): Boolean {
-    if (text.isNullOrBlank()) return false
-    val lower = text.substringBefore("?").lowercase()
-    return lower.endsWith(".mp3") ||
-        lower.endsWith(".ogg") ||
-        lower.endsWith(".wav") ||
-        lower.endsWith(".m4a") ||
-        lower.endsWith(".flac") ||
-        lower.endsWith(".aac") ||
-        lower.endsWith(".opus") ||
-        lower.endsWith(".mid") ||
-        lower.endsWith(".midi")
 }

@@ -39,10 +39,16 @@ object HomePortalParser {
         val officialWorks = doc.select(".game-item").mapNotNull { item ->
             val coverImg = item.selectFirst(".game-cover img")
             val coverUrl = coverImg?.let { ctx.extractBestImageUrl(it) }?.let { ctx.deriveFullImageUrl(it) }
-            val titleAnchor = item.selectFirst(".game-title a[href], .game-info a[href], a[href]") ?: return@mapNotNull null
+            val titleAnchor = item.select(".game-title a[href], .game-info a[href]")
+                .firstOrNull { !it.isCoverOrUploadRedlink() && it.text().isNotBlank() }
+                ?: item.select("a[href]")
+                    .firstOrNull { !it.isCoverOrUploadRedlink() && it.text().isNotBlank() }
+                ?: return@mapNotNull null
             val target = ctx.extractWikiTarget(titleAnchor) ?: return@mapNotNull null
             val title = titleAnchor.text().trim().ifBlank { target }
-            val rawText = item.text().trim().removePrefix(title).trim()
+            val infoText = item.selectFirst(".game-info")?.text()?.trim()
+                ?: item.text().trim()
+            val rawText = infoText.removePrefix(title).trim()
             HomeOfficialWork(
                 title = title,
                 targetPage = target,
@@ -54,11 +60,20 @@ object HomePortalParser {
         val doujinItems = doc.select(".doujin-item").mapNotNull { item ->
             val coverImg = item.selectFirst(".doujin-item-cover img, img")
             val coverUrl = coverImg?.let { ctx.extractBestImageUrl(it) }
-            val links = item.select("a[href]").filter { it.text().isNotBlank() }
-            val titleA = links.firstOrNull() ?: return@mapNotNull null
+            val fallbackLinks = item.select("a[href]")
+                .filter { !it.isCoverOrUploadRedlink() && it.text().isNotBlank() }
+            val titleA = item.selectFirst(".doujin-item-title a[href]")
+                ?.takeUnless { it.isCoverOrUploadRedlink() }
+                ?: fallbackLinks.firstOrNull()
+                ?: return@mapNotNull null
             val target = ctx.extractWikiTarget(titleA) ?: return@mapNotNull null
-            val title = titleA.text().trim()
-            val circle = links.getOrNull(1)?.text()?.trim().orEmpty()
+            val title = titleA.text().trim().ifBlank { target }
+            val circle = item.selectFirst(".doujin-item-circle a[href]")
+                ?.takeUnless { it.isCoverOrUploadRedlink() }
+                ?.text()?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: item.selectFirst(".doujin-item-circle")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                ?: fallbackLinks.firstOrNull { it != titleA }?.text()?.trim().orEmpty()
             val itemRating = ThbContentRatingHtmlPreprocessor.extractContentRating(coverImg)
                 .takeIf { it.isRestricted }
                 ?: ThbContentRatingHtmlPreprocessor.extractContentRating(item)
@@ -110,6 +125,28 @@ object HomePortalParser {
             hotNews = hotNews,
             officialUpdates = officialUpdates
         )
+    }
+
+    private fun Element.isCoverOrUploadRedlink(): Boolean {
+        if (closest(".doujin-item-cover, .game-cover") != null) return true
+        val href = attr("href").trim()
+        if (href.contains("wpDestFile", ignoreCase = true) ||
+            href.contains("Special:Upload", ignoreCase = true) ||
+            href.contains("特殊:上传文件", ignoreCase = true)
+        ) {
+            return true
+        }
+        val decodedHref = runCatching { URLDecoder.decode(href, "UTF-8") }.getOrDefault(href)
+        if (decodedHref.contains("特殊:上传文件", ignoreCase = true) ||
+            decodedHref.contains("Special:Upload", ignoreCase = true)
+        ) {
+            return true
+        }
+        return hasClass("new") && (
+            decodedHref.contains("文件:", ignoreCase = true) ||
+                decodedHref.contains("File:", ignoreCase = true) ||
+                decodedHref.contains("action=edit", ignoreCase = true)
+            )
     }
 
     private fun parseBanners(

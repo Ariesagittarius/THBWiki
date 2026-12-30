@@ -1,6 +1,6 @@
 package cc.thbwiki.reader.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -65,7 +65,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -74,12 +73,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import cc.thbwiki.reader.data.model.TimelineBar
 import cc.thbwiki.reader.data.model.TimelineLegendItem
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.ui.theme.LocalThbDarkTheme
 import kotlin.math.roundToInt
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 /**
  * Pure-native Material 3 Expressive renderer for `模板:图形时间轴` / `模板:官方作品时间轴`
@@ -208,7 +207,7 @@ fun WikiGraphicalTimelineBlock(
 
             // Active legend spotlight banner (when a side-lane strip or legend chip is selected)
             val activeLegend = timeline.legendItems.getOrNull(selectedLegendIndex)
-            AnimatedVisibility(visible = activeLegend != null) {
+            CapturedAnimatedVisibility(visible = activeLegend != null) {
                 activeLegend?.let { item ->
                     val swatchColor = parseHexColorOrNull(item.colorHex) ?: MaterialTheme.colorScheme.primary
                     Surface(
@@ -316,9 +315,13 @@ fun WikiGraphicalTimelineBlock(
 
     // Optional Full-Screen Interactive Timeline Dialog
     if (showFullscreen) {
+        val dialogProperties = rememberThbDialogProperties(
+            usePlatformDefaultWidth = false,
+            blurBehindRadius = 18.dp
+        )
         Dialog(
             onDismissRequest = { showFullscreen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = dialogProperties
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -580,7 +583,7 @@ private fun TimelineChartViewport(
                         Text(
                             text = tick.label,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = ThbCodeFontFamily,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 10.5.sp
                             ),

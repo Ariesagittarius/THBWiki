@@ -35,17 +35,20 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.AlbumTrackField
 import cc.thbwiki.reader.data.model.AlbumTrackItem
+import cc.thbwiki.reader.data.music.MusicPlatformSearchHelper
+import cc.thbwiki.reader.ui.components.LocalMusicSearchRequester
+import cc.thbwiki.reader.ui.components.MusicSearchMicroIconButton
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiInlineSpan
 import cc.thbwiki.reader.ui.components.WikiRichText
 import cc.thbwiki.reader.ui.components.WikiSegmentedItemContainer
 import cc.thbwiki.reader.ui.components.expressivePressMotion
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 /**
  * Material 3 Expressive segmented native tracklist for THBWiki `table.musicTable`
@@ -114,6 +117,7 @@ fun AlbumTracklistCard(
                     AlbumTrackRow(
                         index = idx,
                         track = track,
+                        albumTitle = tracklist.title,
                         fontScale = fontScale,
                         revealedHeimuIds = revealedHeimuIds,
                         onToggleHeimu = onToggleHeimu,
@@ -132,6 +136,7 @@ fun AlbumTracklistCard(
 private fun AlbumTrackRow(
     index: Int,
     track: AlbumTrackItem,
+    albumTitle: String,
     fontScale: Float,
     revealedHeimuIds: Set<String>,
     onToggleHeimu: (String) -> Unit,
@@ -140,6 +145,10 @@ private fun AlbumTrackRow(
     onExternalLinkClick: (String) -> Unit,
     onFootnoteClick: (String) -> Unit
 ) {
+    val onRequestMusicSearch = LocalMusicSearchRequester.current
+    val musicSearchRequest = remember(track, albumTitle) {
+        MusicPlatformSearchHelper.fromAlbumTrack(track = track, albumTitle = albumTitle)
+    }
     val (badgeBg, badgeFg, kindTag) = when (track.trackKind) {
         "vocal" -> Triple(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer, "Vocal")
         "original_vocal" -> Triple(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f), MaterialTheme.colorScheme.onPrimaryContainer, "原创Vocal")
@@ -174,7 +183,7 @@ private fun AlbumTrackRow(
                     text = track.trackNumber.ifBlank { "%02d".format(index + 1) },
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = ThbCodeFontFamily
                     ),
                     color = badgeFg
                 )
@@ -213,11 +222,16 @@ private fun AlbumTrackRow(
                 }
             }
 
-            if (inlineTitleActions.isNotEmpty() || track.duration.isNotBlank()) {
+            if (inlineTitleActions.isNotEmpty() || track.duration.isNotBlank() || (onRequestMusicSearch != null && musicSearchRequest != null)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    if (onRequestMusicSearch != null && musicSearchRequest != null) {
+                        MusicSearchMicroIconButton(
+                            onClick = { onRequestMusicSearch(musicSearchRequest) }
+                        )
+                    }
                     inlineTitleActions.forEach { action ->
                         SimilarTrackTonalIconButton(
                             action = action,
@@ -243,7 +257,7 @@ private fun AlbumTrackRow(
                                 Text(
                                     text = track.duration,
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = ThbCodeFontFamily,
                                         fontSize = 11.sp
                                     ),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant

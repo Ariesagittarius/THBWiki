@@ -283,7 +283,8 @@ fun HomePortalNavGrid(
             CoreCategoryEntry("同人专辑", "分类:同人专辑"),
             CoreCategoryEntry("同人志", "分类:同人志"),
             CoreCategoryEntry("帮助文档", "分类:帮助文档"),
-            CoreCategoryEntry("THBWiki", "分类:THBWiki")
+            CoreCategoryEntry("THBWiki", "分类:THBWiki"),
+            CoreCategoryEntry("特殊页面", "特殊:特殊页面")
         )
     }
 
@@ -695,8 +696,8 @@ fun HomePortalNavGrid(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                .padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -716,18 +717,12 @@ fun HomePortalNavGrid(
                                         )
                                     }
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "站点核心分类",
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = "按 THBWiki 实存核心分类直达词条与子分类树",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                Text(
+                                    text = "站点核心分类",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
                             }
 
                             FlowRow(

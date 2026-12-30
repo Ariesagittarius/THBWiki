@@ -1,25 +1,48 @@
 package cc.thbwiki.reader.data.network
 
+import android.content.Context
 import cc.thbwiki.reader.BuildConfig
 import cc.thbwiki.reader.data.model.WikiQueryParams
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.net.URI
 import java.net.URLEncoder
+
+data class BuiltInSiteOption(
+    val host: String,
+    val label: String
+)
 
 /**
  * Single centralized source of truth for THBWiki site domains, API endpoints,
  * CDN media hosts, request headers, and cross-domain URL normalization.
  *
- * Defaults to `thwiki.cc` in production builds and can be pointed to `test.thwiki.cc`
- * (or any future domain) via `-PwikiPrimaryHost=<host>` or updating `app/build.gradle.kts`.
+ * Defaults to `thwiki.cc` in production builds and can be switched at runtime
+ * by privileged users (administrators & app developer) across built-in domains
+ * (`thwiki.cc`, `thbwiki.cc`, `test.thwiki.cc`) for cross-site verification.
  */
 object ThbWikiSiteConfig {
 
-    /** Active primary host (configured in `app/build.gradle.kts` via `BuildConfig.WIKI_PRIMARY_HOST`). */
-    val PRIMARY_HOST: String = BuildConfig.WIKI_PRIMARY_HOST.trim().lowercase()
+    private const val PREFS_NAME = "thbwiki_site_config"
+    private const val KEY_ACTIVE_HOST = "active_wiki_host"
 
-    val SITE_BASE: String = "https://$PRIMARY_HOST"
-    val API_BASE: String = "$SITE_BASE/api.php"
-    val INDEX_URL: String = "$SITE_BASE/index.php"
+    val BUILT_IN_SITES: List<BuiltInSiteOption> = listOf(
+        BuiltInSiteOption(host = "thwiki.cc", label = "主站"),
+        BuiltInSiteOption(host = "thbwiki.cc", label = "备用站"),
+        BuiltInSiteOption(host = "test.thwiki.cc", label = "测试站")
+    )
+
+    private val defaultHost: String = BuildConfig.WIKI_PRIMARY_HOST.trim().lowercase()
+    private val _activeHostFlow = MutableStateFlow(defaultHost)
+    val activeHostFlow: StateFlow<String> = _activeHostFlow.asStateFlow()
+
+    /** Active primary host (defaults to `BuildConfig.WIKI_PRIMARY_HOST`, dynamically switchable). */
+    val PRIMARY_HOST: String get() = _activeHostFlow.value
+
+    val SITE_BASE: String get() = "https://$PRIMARY_HOST"
+    val API_BASE: String get() = "$SITE_BASE/api.php"
+    val INDEX_URL: String get() = "$SITE_BASE/index.php"
 
     /**
      * Media / CDN hosts empirically verified against both `thwiki.cc` (MW 1.39)
@@ -30,10 +53,39 @@ object ThbWikiSiteConfig {
     const val AVATAR_BASE: String = "https://avatar.thbwiki.cc"
     const val AVATAR_WIKI_ID: String = "thwikicc_wiki"
 
-    val USER_AGENT: String =
-        "THBWikiNativeAndroid/${BuildConfig.VERSION_NAME} (Pure-Native Reader; $SITE_BASE)"
+    val USER_AGENT: String
+        get() = "THBWikiNativeAndroid/${BuildConfig.VERSION_NAME} (Pure-Native Reader; $SITE_BASE)"
 
-    val REFERER: String = "$SITE_BASE/"
+    val REFERER: String get() = "$SITE_BASE/"
+
+    fun init(context: Context) {
+        val saved = runCatching {
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(KEY_ACTIVE_HOST, null)
+                ?.trim()
+                ?.lowercase()
+        }.getOrNull()
+        if (!saved.isNullOrBlank() && BUILT_IN_SITES.any { it.host == saved }) {
+            _activeHostFlow.value = saved
+        }
+    }
+
+    fun selectBuiltInHost(context: Context?, host: String): Boolean {
+        val normalized = host.trim().lowercase()
+        if (BUILT_IN_SITES.none { it.host == normalized }) return false
+        _activeHostFlow.value = normalized
+        if (context != null) {
+            runCatching {
+                context.applicationContext
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putString(KEY_ACTIVE_HOST, normalized)
+                    .apply()
+            }
+        }
+        return true
+    }
 
     /**
      * All recognized THBWiki wiki hosts for internal link interception and Share-to-App extraction.
@@ -41,7 +93,7 @@ object ThbWikiSiteConfig {
      * and media CDNs (`upload.thbwiki.cc`) so they continue opening externally or as media.
      */
     val SUPPORTED_WIKI_HOSTS: Set<String> = linkedSetOf(
-        PRIMARY_HOST,
+        defaultHost,
         "thwiki.cc",
         "www.thwiki.cc",
         "m.thwiki.cc",

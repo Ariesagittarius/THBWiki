@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
@@ -61,7 +62,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
@@ -105,6 +107,7 @@ import cc.thbwiki.reader.data.network.UserProfileExtraApi
 import cc.thbwiki.reader.ui.navigation.ExternalBrowserLauncher
 import cc.thbwiki.reader.ui.theme.LocalThbDarkTheme
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 private sealed interface RevisionDiffSheetState {
     data object Loading : RevisionDiffSheetState
@@ -169,7 +172,10 @@ fun RevisionDiffBottomSheet(
     val context = LocalContext.current
     val reduceMotion = LocalThbReduceMotion.current
     val isDark = LocalThbDarkTheme.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
 
     var retrySeq by remember(target.revId, target.parentId) { mutableIntStateOf(0) }
@@ -325,11 +331,6 @@ fun RevisionDiffBottomSheet(
                             NamespacePill(namespaceId = target.namespace)
                         }
                     }
-                    Text(
-                        text = if (effectiveIsNew) "新建页面初始修订（无前序版本）" else "改前 / 改后修订差异对比",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
 
                 IconButton(onClick = onDismiss) {
@@ -494,21 +495,60 @@ fun RevisionDiffBottomSheet(
                 }
             }
 
-            // 3. Edit Summary Strip
+            // 3. Edit Summary Strip (expandable when truncated)
             if (summaryText.isNotBlank()) {
+                var summaryExpanded by remember(summaryText) { mutableStateOf(false) }
+                var summaryOverflow by remember(summaryText) { mutableStateOf(false) }
+                val summaryExpandable = summaryOverflow || summaryExpanded
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .then(
+                            if (summaryExpandable) {
+                                Modifier.clickable { summaryExpanded = !summaryExpanded }
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
-                    Text(
-                        text = summaryText,
-                        style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = summaryText,
+                            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = if (summaryExpanded) Int.MAX_VALUE else 3,
+                            overflow = TextOverflow.Ellipsis,
+                            onTextLayout = { layout ->
+                                if (!summaryExpanded) {
+                                    summaryOverflow = layout.hasVisualOverflow
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (summaryExpandable) {
+                            Icon(
+                                imageVector = if (summaryExpanded) {
+                                    Icons.Rounded.ExpandLess
+                                } else {
+                                    Icons.Rounded.ExpandMore
+                                },
+                                contentDescription = if (summaryExpanded) "收起" else "展开",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .padding(top = 1.dp)
+                                    .size(16.dp)
+                            )
+                        }
+                    }
                 }
             }
 
@@ -855,15 +895,15 @@ fun RevisionDiffBottomSheet(
                                         modifier = Modifier.size(28.dp)
                                     )
                                     Text(
-                                        text = if (diff.isNewPage) "新建空白页面" else "此次修订无可见源码差异",
+                                        text = if (diff.isNewPage) "空白页面" else "无源码差异",
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
                                         text = if (diff.isNewPage) {
-                                            "此修订为页面首次创建且初始正文为空，可点击上方按钮查看渲染效果或前往浏览器核验。"
+                                            "无正文内容"
                                         } else {
-                                            "可能为空编辑、页面移动或仅涉及元信息变更，可点击上方浏览器图标查看完整记录。"
+                                            "空编辑或仅元信息变更"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -899,7 +939,7 @@ fun RevisionDiffBottomSheet(
 }
 
 @Composable
-private fun DiffMetaPill(
+internal fun DiffMetaPill(
     text: String,
     container: Color,
     content: Color,
@@ -915,7 +955,7 @@ private fun DiffMetaPill(
             text = text,
             style = MaterialTheme.typography.labelSmall.copy(
                 fontWeight = FontWeight.Bold,
-                fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default
+                fontFamily = if (monospace) ThbCodeFontFamily else FontFamily.Default
             ),
             color = content,
             maxLines = 1,
@@ -926,7 +966,7 @@ private fun DiffMetaPill(
 }
 
 @Composable
-private fun UnifiedDiffHunkCard(
+internal fun UnifiedDiffHunkCard(
     hunk: RevisionDiffHunk,
     isDark: Boolean
 ) {
@@ -959,7 +999,7 @@ private fun UnifiedDiffHunkCard(
                     text = hunk.header,
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
+                        fontFamily = ThbCodeFontFamily
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -1093,7 +1133,7 @@ private fun UnifiedDiffLineRow(
         Text(
             text = markerChar,
             style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = FontFamily.Monospace,
+                fontFamily = ThbCodeFontFamily,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp,
                 lineHeight = 18.sp
@@ -1107,7 +1147,7 @@ private fun UnifiedDiffLineRow(
         Text(
             text = annotated,
             style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = FontFamily.Monospace,
+                fontFamily = ThbCodeFontFamily,
                 fontSize = 12.sp,
                 lineHeight = 18.sp
             ),

@@ -2,6 +2,7 @@ package cc.thbwiki.reader.data.model
 
 import androidx.compose.runtime.Immutable
 import cc.thbwiki.reader.data.settings.ContentRatingLevel
+import kotlinx.serialization.Serializable
 
 enum class WikiNamespace(val id: Int, val label: String) {
     MAIN(0, "词条"),
@@ -194,7 +195,16 @@ data class WikiTargetRef(
             if (rawTitleParam != null) {
                 val decodedPage = normalizeOmakeAliases(decodePathTitle(rawTitleParam))
                 if (decodedPage.isBlank()) return null
-                val customParams = WikiQueryParams.parseRawQuery(rawQuery, stripPageControlParams = true)
+                if (excludeSpecialAndFilePathStyle && isExcludedFileOrUploadTarget(decodedPage)) {
+                    return null
+                }
+                val isSpecialTarget = decodedPage.startsWith("特殊:") ||
+                    decodedPage.startsWith("Special:", ignoreCase = true)
+                val customParams = if (isSpecialTarget) {
+                    parseSpecialPreservingQuery(rawQuery)
+                } else {
+                    WikiQueryParams.parseRawQuery(rawQuery, stripPageControlParams = true)
+                }
                 return WikiTargetRef(
                     pageTitle = decodedPage,
                     fragment = decodedFragment,
@@ -207,24 +217,42 @@ data class WikiTargetRef(
                 return null
             }
 
-            if (excludeSpecialAndFilePathStyle && (
-                    cleanPathNoSlash.startsWith("特殊:") ||
-                        cleanPathNoSlash.startsWith("Special:") ||
-                        cleanPathNoSlash.startsWith("文件:") ||
-                        cleanPathNoSlash.startsWith("File:")
-                    )
-            ) {
-                return null
-            }
-
             val decodedPage = normalizeOmakeAliases(decodePathTitle(cleanPathNoSlash))
             if (decodedPage.isBlank()) return null
-            val customParams = WikiQueryParams.parseRawQuery(rawQuery, stripPageControlParams = true)
+            if (excludeSpecialAndFilePathStyle && isExcludedFileOrUploadTarget(decodedPage)) {
+                return null
+            }
+            val isSpecialTarget = decodedPage.startsWith("特殊:") ||
+                decodedPage.startsWith("Special:", ignoreCase = true)
+            val customParams = if (isSpecialTarget) {
+                parseSpecialPreservingQuery(rawQuery)
+            } else {
+                WikiQueryParams.parseRawQuery(rawQuery, stripPageControlParams = true)
+            }
             return WikiTargetRef(
                 pageTitle = decodedPage,
                 fragment = decodedFragment,
                 queryParams = customParams
             )
+        }
+
+        private fun parseSpecialPreservingQuery(rawQuery: String?): Map<String, String> {
+            val all = WikiQueryParams.parseRawQuery(rawQuery, stripPageControlParams = false)
+            if (all.isEmpty()) return emptyMap()
+            val strippedForSpecial = setOf("title", "useskin", "uselang", "printable", "variant", "mobileaction")
+            return all.filterKeys { it.lowercase() !in strippedForSpecial }
+        }
+
+        /**
+         * Filters out `文件:`/`File:` media pages and `特殊:上传文件`/`Special:Upload` missing-cover
+         * redlinks while preserving valid `特殊:`/`Special:` routes (e.g. `特殊:通知`, `特殊:最近更改`,
+         * `特殊:用户贡献/...`, `特殊:链入页面/...`) so [SpecialPageRouter] can handle them.
+         */
+        private fun isExcludedFileOrUploadTarget(decodedPage: String): Boolean {
+            return decodedPage.startsWith("文件:", ignoreCase = true) ||
+                decodedPage.startsWith("File:", ignoreCase = true) ||
+                decodedPage.startsWith("特殊:上传文件", ignoreCase = true) ||
+                decodedPage.startsWith("Special:Upload", ignoreCase = true)
         }
 
         private fun decodePathTitle(raw: String): String =
@@ -343,6 +371,35 @@ data class FlowThreadComment(
             "https://avatar.thbwiki.cc/default_l.jpg"
         }
 }
+
+@Immutable
+data class SitewideFlowThreadComment(
+    val id: String,
+    val userId: Int,
+    val username: String,
+    val text: String,
+    val timestamp: Long,
+    val parentId: String,
+    val likeCount: Int,
+    val pageId: Int,
+    val pageTitle: String
+) {
+    val isReply: Boolean get() = parentId.isNotBlank()
+
+    val avatarUrl: String
+        get() = if (userId > 0) {
+            "https://avatar.thbwiki.cc/thwikicc_wiki_${userId}_l.jpg"
+        } else {
+            "https://avatar.thbwiki.cc/default_l.jpg"
+        }
+}
+
+@Immutable
+data class SitewideFlowThreadPage(
+    val posts: List<SitewideFlowThreadComment>,
+    val hasMore: Boolean,
+    val nextOffset: Int
+)
 
 @Immutable
 data class CommentThreadNode(
@@ -629,10 +686,18 @@ data class DefinitionListItem(
 )
 
 @Immutable
+data class FootnoteBacklink(
+    val label: String,
+    val anchorId: String
+)
+
+@Immutable
 data class ListItemNode(
     val spans: List<WikiInlineSpan>,
     val children: List<ListItemNode> = emptyList(),
-    val childrenOrdered: Boolean = false
+    val childrenOrdered: Boolean = false,
+    val noteId: String? = null,
+    val backlinks: List<FootnoteBacklink> = emptyList()
 )
 
 @Immutable
@@ -751,7 +816,9 @@ data class TableCell(
     val isRowSpanContinuation: Boolean = false,
     val isColSpanContinuation: Boolean = false,
     val semanticTone: String? = null,
-    val endpointChips: InfoboxCellContent.EndpointChips? = null
+    val endpointChips: InfoboxCellContent.EndpointChips? = null,
+    val horizontalAlign: String? = null,
+    val verticalAlign: String? = null
 )
 
 @Immutable
@@ -967,7 +1034,8 @@ sealed interface WikiBlock {
     @Immutable
     data class ListBlock(
         val ordered: Boolean,
-        val items: List<ListItemNode>
+        val items: List<ListItemNode>,
+        val isReferences: Boolean = false
     ) : WikiBlock
 
     /**
@@ -1296,6 +1364,63 @@ sealed interface WikiBlock {
      */
     @Immutable
     data object ThbCalendar : WikiBlock
+
+    /**
+     * Native THD2 / 东方DOTS hero status card (`模板:THD2英雄`).
+     */
+    @Immutable
+    data class Thd2HeroCard(
+        val name: String,
+        val portraitUrl: String? = null,
+        val portraitWidthPx: Int? = null,
+        val portraitHeightPx: Int? = null,
+        val attributes: List<Thd2HeroAttribute> = emptyList(),
+        val scalingHeaders: List<String> = emptyList(),
+        val scalingRows: List<Thd2HeroScalingRow> = emptyList(),
+        val baseStats: List<Thd2HeroBaseStat> = emptyList()
+    ) : WikiBlock
+
+    /**
+     * Native THD2 / 东方DOTS skill card (`模板:THD2技能` / `table.skillsinfowrapper`).
+     */
+    @Immutable
+    data class Thd2SkillCard(
+        val name: String,
+        val hotkey: String = "",
+        val skillType: Thd2SkillType = Thd2SkillType.NORMAL,
+        val iconUrl: String? = null,
+        val meta: List<Thd2SkillMeta> = emptyList(),
+        val descriptionSpans: List<WikiInlineSpan> = emptyList(),
+        val parameters: List<Thd2SkillParameter> = emptyList(),
+        val metrics: List<Thd2SkillMetric> = emptyList(),
+        val flavorText: String = "",
+        val notesSpans: List<WikiInlineSpan> = emptyList()
+    ) : WikiBlock
+
+    /**
+     * Native THD2 / 东方DOTS talent tree (`模板:THD2天赋`).
+     */
+    @Immutable
+    data class Thd2TalentTree(
+        val title: String = "天赋树",
+        val tiers: List<Thd2TalentTier>
+    ) : WikiBlock
+
+    /**
+     * Native THD2 / 东方DOTS 25-level skill build progression card (`技能加点`).
+     */
+    @Immutable
+    data class Thd2SkillBuild(
+        val rows: List<Thd2SkillBuildRow>
+    ) : WikiBlock
+
+    /**
+     * Compact horizontal/wrapping strip of labeled item icons (e.g. `<pre>` equipment rows).
+     */
+    @Immutable
+    data class ItemIconStrip(
+        val items: List<ItemIconEntry>
+    ) : WikiBlock
 
     /**
      * Generic decoupled container for removable special-page plugins (e.g. `SandboxWebGamePlugin`).
@@ -1643,4 +1768,39 @@ data class OmakeDocument(
     val title: String,
     val metadata: Map<String, String>,
     val sections: List<OmakeSection>
+)
+
+/**
+ * Unified origin descriptor exposed by repository/gateway to upper layers so UI and ViewModels
+ * stay decoupled from storage mechanics.
+ */
+enum class ContentOrigin {
+    ONLINE,
+    OFFLINE_SNAPSHOT,
+    OFFLINE_STALE
+}
+
+/**
+ * Per-article reading state persisted alongside the offline index row so scroll position,
+ * collapsed sections, Tabber active tabs, TOC anchor, and revealed heimu survive online/offline
+ * transitions and process death.
+ */
+@Immutable
+@Serializable
+data class OfflineReadingState(
+    val firstVisibleItemIndex: Int = 0,
+    val firstVisibleItemScrollOffset: Int = 0,
+    val collapsedSectionIndices: Set<String> = emptySet(),
+    val activeTabberTabs: Map<String, Int> = emptyMap(),
+    val activeTocAnchor: String? = null,
+    val revealedHeimuIds: Set<String> = emptySet(),
+    val updatedAtMs: Long = 0L
+)
+
+@Immutable
+data class RemoteRevisionHead(
+    val pageId: Int = 0,
+    val canonicalTitle: String,
+    val revId: Long = 0L,
+    val missing: Boolean = false
 )

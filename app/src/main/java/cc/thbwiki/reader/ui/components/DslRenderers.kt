@@ -38,7 +38,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -47,6 +46,7 @@ import cc.thbwiki.reader.data.model.DialogueEntry
 import cc.thbwiki.reader.data.model.LyricsDocument
 import cc.thbwiki.reader.data.model.OmakeDocument
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 /**
  * Bilingual mode selector chip row shared by NS 508, NS 512, NS 506 native readers.
@@ -431,7 +431,7 @@ fun LyricsReaderContent(
                                     Text(
                                         text = line.timestamp,
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            fontFamily = FontFamily.Monospace
+                                            fontFamily = ThbCodeFontFamily
                                         ),
                                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
                                     )

@@ -31,7 +31,8 @@ data class AuthUserSession(
     val editCount: Int = 0,
     val groups: List<String> = emptyList(),
     val registrationIso: String? = null,
-    val isBlocked: Boolean = false
+    val isBlocked: Boolean = false,
+    val rights: List<String> = emptyList()
 ) {
     val avatarUrl: String
         get() = ThbWikiSiteConfig.avatarUrl(userId)
@@ -80,7 +81,8 @@ class AuthRepository(
     private val apiClient: ThbWikiApiClient,
     private val cookieJar: PersistentCookieJar,
     private val activeHostProvider: () -> String = { ThbWikiSiteConfig.PRIMARY_HOST },
-    private val returnUrlProvider: () -> String = { "${ThbWikiSiteConfig.SITE_BASE}/" }
+    private val returnUrlProvider: () -> String = { "${ThbWikiSiteConfig.SITE_BASE}/" },
+    private val accountVault: MultiAccountVault = MultiAccountVault.inMemory()
 ) {
     companion object {
         const val ANONYMOUS_CSRF_TOKEN = "+\\"
@@ -108,6 +110,12 @@ class AuthRepository(
     private val _sessionState = MutableStateFlow<AuthSessionState>(AuthSessionState.LoggedOut)
     val sessionState: StateFlow<AuthSessionState> = _sessionState.asStateFlow()
 
+    private val _savedAccounts = MutableStateFlow<List<SavedAccountSummary>>(emptyList())
+    val savedAccounts: StateFlow<List<SavedAccountSummary>> = _savedAccounts.asStateFlow()
+
+    private val _switchingAccountKey = MutableStateFlow<String?>(null)
+    val switchingAccountKey: StateFlow<String?> = _switchingAccountKey.asStateFlow()
+
     val currentUser: AuthUserSession?
         get() = (_sessionState.value as? AuthSessionState.LoggedIn)?.user
 
@@ -120,21 +128,46 @@ class AuthRepository(
     private var cachedWatchToken: String? = null
 
     /**
+     * Refreshes the in-memory [savedAccounts] list for the currently active wiki host.
+     */
+    fun refreshSavedAccounts() {
+        _savedAccounts.value = accountVault.listAccounts(activeHostProvider())
+    }
+
+    /**
      * Restores an existing persisted session on startup by validating stored cookies against
      * `action=query&meta=userinfo`. Preserves cookies when offline; clears stale cookies when
      * the server explicitly reports an anonymous session.
+     * Also migrates single-account sessions into [accountVault] seamlessly.
      */
     suspend fun restoreSession(forceCheck: Boolean = false): AuthUserSession? {
-        if (!forceCheck && !cookieJar.hasCookiesFor(activeHostProvider())) {
+        val host = activeHostProvider()
+        refreshSavedAccounts()
+        if (!forceCheck && !cookieJar.hasCookiesFor(host)) {
             return null
         }
         return try {
             val user = fetchCurrentUserInfo()
             if (user != null) {
+                val cookies = cookieJar.exportCookiesForHost(host)
+                if (cookies.isNotEmpty()) {
+                    accountVault.upsertSlot(
+                        host = host,
+                        user = user,
+                        cookies = cookies,
+                        makeActive = true
+                    )
+                }
+                refreshSavedAccounts()
                 _sessionState.value = AuthSessionState.LoggedIn(user)
                 user
             } else {
+                val activeKey = accountVault.getActiveAccountKey()
+                if (activeKey != null) {
+                    accountVault.removeSlot(activeKey)
+                }
                 invalidateLocalSession()
+                refreshSavedAccounts()
                 null
             }
         } catch (e: CancellationException) {
@@ -148,25 +181,66 @@ class AuthRepository(
     /**
      * Authenticates a THBWiki user via MediaWiki `meta=tokens&type=login` -> `POST action=clientlogin`
      * -> `GET meta=userinfo`. Automatically refreshes and retries once if `badtoken` is returned.
+     *
+     * When [preserveActiveSessionOnFailure] is true (e.g. adding a secondary account while already
+     * signed in), the previous account's cookies are snapshotted before login and seamlessly restored
+     * if the new login fails or is cancelled, without disrupting [sessionState].
      */
     suspend fun login(
         username: String,
         password: String,
-        rememberMe: Boolean = true
+        rememberMe: Boolean = true,
+        preserveActiveSessionOnFailure: Boolean = false
     ): Result<AuthUserSession> = authOpMutex.withLock {
         val cleanUsername = username.trim()
         if (cleanUsername.isEmpty()) {
             val msg = "请输入 THBWiki 用户名"
-            _sessionState.value = AuthSessionState.Error(message = msg, code = "empty_username")
+            if (!preserveActiveSessionOnFailure) {
+                _sessionState.value = AuthSessionState.Error(message = msg, code = "empty_username")
+            }
             return Result.failure(IllegalArgumentException(msg))
         }
         if (password.isEmpty()) {
             val msg = "请输入账号密码"
-            _sessionState.value = AuthSessionState.Error(message = msg, code = "empty_password")
+            if (!preserveActiveSessionOnFailure) {
+                _sessionState.value = AuthSessionState.Error(message = msg, code = "empty_password")
+            }
             return Result.failure(IllegalArgumentException(msg))
         }
 
-        _sessionState.value = AuthSessionState.LoggingIn(cleanUsername)
+        val host = activeHostProvider()
+        val prevUser = currentUser
+        val prevCookies = if (prevUser != null) cookieJar.exportCookiesForHost(host) else emptyList()
+        val prevAccountKey = prevUser?.let { MultiAccountVault.accountKey(host, it.userId) }
+
+        if (prevUser != null) {
+            if (prevCookies.isNotEmpty()) {
+                accountVault.upsertSlot(
+                    host = host,
+                    user = prevUser,
+                    cookies = prevCookies,
+                    makeActive = false
+                )
+            }
+            // Start clientlogin on a clean anonymous cookie slate so MediaWiki does not inherit
+            // the previous account's session cookies.
+            cookieJar.clearCookiesForHost(host)
+            invalidateCachedTokens()
+        }
+
+        if (!preserveActiveSessionOnFailure) {
+            _sessionState.value = AuthSessionState.LoggingIn(cleanUsername)
+        }
+
+        suspend fun rollbackPreviousSessionIfNeeded() {
+            if (preserveActiveSessionOnFailure && prevUser != null) {
+                cookieJar.replaceCookiesForHost(host, prevCookies)
+                invalidateCachedTokens()
+                accountVault.setActiveAccountKey(prevAccountKey)
+                refreshSavedAccounts()
+                _sessionState.value = AuthSessionState.LoggedIn(prevUser)
+            }
+        }
 
         return try {
             val loginResponse = executeClientLoginWithRetry(
@@ -185,16 +259,29 @@ class AuthRepository(
                     invalidateCachedTokens()
                     val user = fetchCurrentUserInfo()
                         ?: throw IOException("服务器已确认登录，但未能读取用户信息，请重试")
+                    val newCookies = cookieJar.exportCookiesForHost(host)
+                    if (newCookies.isNotEmpty()) {
+                        accountVault.upsertSlot(
+                            host = host,
+                            user = user,
+                            cookies = newCookies,
+                            makeActive = true
+                        )
+                    }
+                    refreshSavedAccounts()
                     _sessionState.value = AuthSessionState.LoggedIn(user)
                     Result.success(user)
                 }
 
                 "FAIL" -> {
                     val friendly = formatClientLoginFailure(messageCode, rawMessage)
-                    _sessionState.value = AuthSessionState.Error(
-                        message = friendly,
-                        code = messageCode.ifBlank { "login_failed" }
-                    )
+                    rollbackPreviousSessionIfNeeded()
+                    if (!preserveActiveSessionOnFailure) {
+                        _sessionState.value = AuthSessionState.Error(
+                            message = friendly,
+                            code = messageCode.ifBlank { "login_failed" }
+                        )
+                    }
                     Result.failure(
                         MediaWikiApiException(
                             code = messageCode.ifBlank { "login_failed" },
@@ -210,31 +297,144 @@ class AuthRepository(
                     } else {
                         "该账号启用了双重验证或其他网页安全校验，请先在网页端确认登录设置。"
                     }
-                    _sessionState.value = AuthSessionState.Error(
-                        message = friendly,
-                        code = status.lowercase()
-                    )
+                    rollbackPreviousSessionIfNeeded()
+                    if (!preserveActiveSessionOnFailure) {
+                        _sessionState.value = AuthSessionState.Error(
+                            message = friendly,
+                            code = status.lowercase()
+                        )
+                    }
                     Result.failure(MediaWikiApiException(code = status.lowercase(), info = friendly))
                 }
 
                 else -> {
                     val friendly = "登录返回了未知状态（${status.ifBlank { "empty" }}），请稍后重试。"
-                    _sessionState.value = AuthSessionState.Error(message = friendly, code = "unknown_status")
+                    rollbackPreviousSessionIfNeeded()
+                    if (!preserveActiveSessionOnFailure) {
+                        _sessionState.value = AuthSessionState.Error(message = friendly, code = "unknown_status")
+                    }
                     Result.failure(IOException(friendly))
                 }
             }
         } catch (e: CancellationException) {
-            if (_sessionState.value is AuthSessionState.LoggingIn) {
+            if (preserveActiveSessionOnFailure && prevUser != null) {
+                rollbackPreviousSessionIfNeeded()
+            } else if (_sessionState.value is AuthSessionState.LoggingIn) {
                 _sessionState.value = AuthSessionState.LoggedOut
             }
             throw e
         } catch (e: Throwable) {
+            rollbackPreviousSessionIfNeeded()
             val friendly = NetworkErrorFormatter.format(e, "账号登录")
             val message = friendly.toCompactMessage()
             val code = (e as? MediaWikiApiException)?.code
-            _sessionState.value = AuthSessionState.Error(message = message, code = code)
-            Result.failure(e)
+            if (!preserveActiveSessionOnFailure) {
+                _sessionState.value = AuthSessionState.Error(message = message, code = code)
+            }
+            Result.failure(MediaWikiApiException(code = code ?: "network_error", info = message))
         }
+    }
+
+    /**
+     * Hot-switches to a saved account in [accountVault] by swapping its encrypted session cookies
+     * into [cookieJar], invalidating cached CSRF/watch tokens, and verifying the session against
+     * `action=query&meta=userinfo`. Automatically rolls back if the switch fails.
+     */
+    suspend fun switchAccount(accountKey: String): Result<AuthUserSession> = authOpMutex.withLock {
+        val host = activeHostProvider()
+        val targetSlot = accountVault.getSlot(accountKey)
+            ?: return Result.failure(MediaWikiApiException("account_not_found", "未找到该已保存账号"))
+        if (!targetSlot.host.equals(host, ignoreCase = true)) {
+            return Result.failure(MediaWikiApiException("host_mismatch", "该账号属于其他站点环境"))
+        }
+        val prevUser = currentUser
+        if (prevUser != null && prevUser.userId == targetSlot.userId) {
+            accountVault.setActiveAccountKey(accountKey)
+            refreshSavedAccounts()
+            return Result.success(prevUser)
+        }
+
+        _switchingAccountKey.value = accountKey
+        val prevCookies = cookieJar.exportCookiesForHost(host)
+        val prevAccountKey = prevUser?.let { MultiAccountVault.accountKey(host, it.userId) }
+
+        if (prevUser != null && prevCookies.isNotEmpty()) {
+            accountVault.upsertSlot(
+                host = host,
+                user = prevUser,
+                cookies = prevCookies,
+                makeActive = false
+            )
+        }
+
+        return try {
+            cookieJar.replaceCookiesForHost(host, targetSlot.cookies)
+            invalidateCachedTokens()
+            val verifiedUser = fetchCurrentUserInfo()
+            if (verifiedUser != null && verifiedUser.userId == targetSlot.userId) {
+                val freshCookies = cookieJar.exportCookiesForHost(host)
+                accountVault.upsertSlot(
+                    host = host,
+                    user = verifiedUser,
+                    cookies = freshCookies.ifEmpty { targetSlot.cookies },
+                    makeActive = true
+                )
+                refreshSavedAccounts()
+                _sessionState.value = AuthSessionState.LoggedIn(verifiedUser)
+                Result.success(verifiedUser)
+            } else {
+                // Target account's cookies expired on the server; restore previous session cleanly.
+                cookieJar.replaceCookiesForHost(host, prevCookies)
+                invalidateCachedTokens()
+                accountVault.removeSlot(accountKey)
+                accountVault.setActiveAccountKey(prevAccountKey)
+                refreshSavedAccounts()
+                if (prevUser != null) {
+                    _sessionState.value = AuthSessionState.LoggedIn(prevUser)
+                } else {
+                    _sessionState.value = AuthSessionState.LoggedOut
+                }
+                Result.failure(
+                    MediaWikiApiException(
+                        code = "session_expired",
+                        info = "${targetSlot.username} 的登录状态已失效，请重新登录"
+                    )
+                )
+            }
+        } catch (e: CancellationException) {
+            cookieJar.replaceCookiesForHost(host, prevCookies)
+            invalidateCachedTokens()
+            accountVault.setActiveAccountKey(prevAccountKey)
+            refreshSavedAccounts()
+            throw e
+        } catch (e: Throwable) {
+            cookieJar.replaceCookiesForHost(host, prevCookies)
+            invalidateCachedTokens()
+            accountVault.setActiveAccountKey(prevAccountKey)
+            refreshSavedAccounts()
+            val msg = NetworkErrorFormatter.format(e, "切换账号").toCompactMessage()
+            Result.failure(MediaWikiApiException("switch_failed", msg))
+        } finally {
+            _switchingAccountKey.value = null
+        }
+    }
+
+    /**
+     * Removes a single saved account from [accountVault]. If it is the currently active account,
+     * signs out remotely and clears the active session; otherwise leaves the active session untouched.
+     */
+    suspend fun removeSavedAccount(accountKey: String): Result<Unit> {
+        val host = activeHostProvider()
+        val activeUser = currentUser
+        val activeKey = activeUser?.let { MultiAccountVault.accountKey(host, it.userId) }
+        if (activeKey == accountKey) {
+            return logout()
+        }
+        authOpMutex.withLock {
+            accountVault.removeSlot(accountKey)
+            refreshSavedAccounts()
+        }
+        return Result.success(Unit)
     }
 
     /**
@@ -403,7 +603,7 @@ class AuthRepository(
             params = mapOf(
                 "action" to "query",
                 "meta" to "userinfo",
-                "uiprop" to "groups|editcount|registrationdate|blockinfo"
+                "uiprop" to "groups|rights|editcount|registrationdate|blockinfo"
             ),
             bypassCache = true
         )
@@ -420,6 +620,9 @@ class AuthRepository(
         val groups = (info["groups"] as? JsonArray)
             ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { g -> g.isNotEmpty() } }
             .orEmpty()
+        val rights = (info["rights"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { r -> r.isNotEmpty() } }
+            .orEmpty()
         val registrationIso = info["registrationdate"]?.jsonPrimitive?.contentOrNull
             ?.takeIf { it.isNotBlank() }
         val isBlocked = info.containsKey("blockid")
@@ -429,7 +632,8 @@ class AuthRepository(
             editCount = editCount,
             groups = groups,
             registrationIso = registrationIso,
-            isBlocked = isBlocked
+            isBlocked = isBlocked,
+            rights = rights
         )
     }
 
@@ -438,6 +642,9 @@ class AuthRepository(
      * and unconditionally wipes all encrypted local cookies and in-memory auth state.
      */
     suspend fun logout(): Result<Unit> = authOpMutex.withLock {
+        val host = activeHostProvider()
+        val activeKey = currentUser?.let { MultiAccountVault.accountKey(host, it.userId) }
+            ?: accountVault.getActiveAccountKey()
         var remoteFailure: Throwable? = null
         try {
             executeWithCsrfRetry(requireAuthenticated = false) { csrfToken ->
@@ -456,7 +663,11 @@ class AuthRepository(
         } catch (e: Throwable) {
             remoteFailure = e
         } finally {
+            if (activeKey != null) {
+                accountVault.removeSlot(activeKey)
+            }
             invalidateLocalSession()
+            refreshSavedAccounts()
         }
         return if (remoteFailure == null) {
             Result.success(Unit)

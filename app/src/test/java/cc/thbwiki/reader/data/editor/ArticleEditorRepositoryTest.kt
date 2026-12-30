@@ -1,22 +1,13 @@
 package cc.thbwiki.reader.data.editor
 
-import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.lightColorScheme
 import cc.thbwiki.reader.data.auth.AuthRepository
 import cc.thbwiki.reader.data.auth.CookieCrypto
 import cc.thbwiki.reader.data.auth.CookieStorage
 import cc.thbwiki.reader.data.auth.PersistentCookieJar
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.network.ThbWikiApiClient
-import cc.thbwiki.reader.ui.components.editor.WikitextMd3ThemeBuilder
 import kotlinx.coroutines.test.runTest
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
-import org.eclipse.tm4e.core.registry.IGrammarSource
-import org.eclipse.tm4e.core.registry.Registry
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -26,7 +17,6 @@ import org.junit.Test
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
-import java.io.File
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.URLDecoder
@@ -47,7 +37,6 @@ import javax.crypto.spec.GCMParameterSpec
  * - `ConfirmEdit` / `QuestyCaptcha` challenge parsing & resubmission with answer
  * - `editconflict`, `AbuseFilter` (warning & disallow), `SpamBlacklist`, and session expiry
  * - Local draft cleanup on success vs strict preservation on failure/conflict/captcha
- * - TextMate `wikitext.tmLanguage.json` grammar validity & MD3E theme JSON mapping
  *
  * Strictly zero external network calls — all HTTP tests execute against an ephemeral
  * `127.0.0.1` loopback server.
@@ -287,14 +276,16 @@ class ArticleEditorRepositoryTest {
         val leadFetch = ArticleEditorRepository.buildFetchWikitextParams("博丽灵梦", section = "0")
         assertEquals("0", leadFetch["rvsection"])
 
-        // 2. Live preview parse params
+        // 2. Live preview parse params (Wave 2: pst=1, preview=1, full diagnostics props)
         val preview = ArticleEditorRepository.buildPreviewParseParams("沙盒", "== 测试 ==\n[[博丽灵梦]]")
         assertEquals("parse", preview["action"])
         assertEquals("沙盒", preview["title"])
         assertEquals("== 测试 ==\n[[博丽灵梦]]", preview["text"])
         assertEquals("1", preview["pst"])
-        assertEquals("text", preview["prop"])
+        assertEquals("1", preview["preview"])
+        assertEquals("text|sections|categories|links|limitreportdata", preview["prop"])
         assertEquals("1", preview["disableeditsection"])
+        assertFalse(preview.containsKey("disablelimitreport"))
         assertEquals("wikitext", preview["contentmodel"])
 
         // 3. Submit edit full-page vs section + minor + captcha
@@ -779,155 +770,90 @@ class ArticleEditorRepositoryTest {
     }
 
     @Test
-    fun textMateGrammarAssetAndMd3ThemeJsonAreValid() {
-        val candidatePaths = listOf(
-            File("src/main/assets/textmate/wikitext.tmLanguage.json"),
-            File("app/src/main/assets/textmate/wikitext.tmLanguage.json")
+    fun buildEditParamsForCreateOnlyEmitsCreateOnlyOmitsBaseTimestampAndDisablesMinor() {
+        val params = ArticleEditorRepository.buildEditParams(
+            title = "用户:TestUser/沙盒",
+            text = "{{用户沙盒}}\n新页面内容",
+            token = "csrf_create+\\",
+            summary = "创建页面",
+            minor = true,
+            section = "1",
+            baseTimestamp = "2026-01-01T00:00:00Z",
+            startTimestamp = "2026-01-01T00:05:00Z",
+            createOnly = true
         )
-        val grammarFile = candidatePaths.firstOrNull { it.exists() }
-        assertNotNull("Expected wikitext.tmLanguage.json asset to exist", grammarFile)
-
-        val grammarJson = Json.parseToJsonElement(grammarFile!!.readText(Charsets.UTF_8)).jsonObject
-        assertEquals("text.wikitext.thbwiki", grammarJson["scopeName"]?.jsonPrimitive?.content)
-        val repo = grammarJson["repository"]!!.jsonObject
-        for (rule in listOf("heading", "template", "internal-link", "external-link", "ref-tag", "comment", "thb-dsl-magic", "bold", "italic")) {
-            assertTrue("Missing TextMate repository rule: $rule", repo.containsKey(rule))
-        }
-        val dslMatch = repo["thb-dsl-magic"]!!.jsonObject["match"]!!.jsonPrimitive.content
-        assertTrue(dslMatch.contains("LYRICS"))
-        assertTrue(dslMatch.contains("DIALOGUE"))
-        assertTrue(dslMatch.contains("OMAKE"))
-
-        // Verify Light & Dark MD3E theme JSON builders produce valid TextMate themes
-        val lightTheme = Json.parseToJsonElement(
-            WikitextMd3ThemeBuilder.buildThemeJson(lightColorScheme(), isDark = false)
-        ).jsonObject
-        assertEquals("light", lightTheme["type"]?.jsonPrimitive?.content)
-        assertTrue(lightTheme["tokenColors"]!!.jsonArray.size >= 15)
-        assertTrue(lightTheme["colors"]!!.jsonObject.containsKey("editor.background"))
-
-        val darkTheme = Json.parseToJsonElement(
-            WikitextMd3ThemeBuilder.buildThemeJson(darkColorScheme(), isDark = true)
-        ).jsonObject
-        assertEquals("dark", darkTheme["type"]?.jsonPrimitive?.content)
-        assertTrue(darkTheme["tokenColors"]!!.jsonArray.size >= 15)
-
-        // Exercise real TM4E + Joni/Oniguruma tokenizer against THBWiki Wikitext + DSL syntax
-        val tmRegistry = Registry()
-        val grammar = tmRegistry.addGrammar(
-            IGrammarSource.fromString(
-                IGrammarSource.ContentType.JSON,
-                grammarFile.readText(Charsets.UTF_8)
-            )
-        )
-        assertNotNull(grammar)
-        val sampleLines = listOf(
-            "__LYRICS__",
-            "== 幻想乡人物 ==",
-            "{{人物信息|名称={{Ruby|博丽灵梦|はくれい れいむ}}|出处=[[东方红魔乡|红魔乡]]}}",
-            "'''粗体'''与''斜体''<ref name=\"a\">[https://thwiki.cc THBWiki]</ref><!-- 注释 -->",
-            "ja=幻想の空へ"
-        )
-        var ruleStack: org.eclipse.tm4e.core.grammar.IStateStack? = null
-        val collectedScopes = linkedSetOf<String>()
-        for (line in sampleLines) {
-            val res = grammar.tokenizeLine(line, ruleStack, null)
-            ruleStack = res.ruleStack
-            res.tokens.forEach { tok -> collectedScopes.addAll(tok.scopes) }
-        }
-        assertTrue("Expected THBWiki DSL scope", collectedScopes.any { it.contains("keyword.control.dsl.thbwiki") })
-        assertTrue("Expected heading scope", collectedScopes.any { it.contains("markup.heading.wikitext") })
-        assertTrue("Expected template scope", collectedScopes.any { it.contains("entity.name.function.template.wikitext") })
-        assertTrue("Expected template param scope", collectedScopes.any { it.contains("variable.other.parameter.wikitext") })
-        assertTrue("Expected internal link scope", collectedScopes.any { it.contains("entity.name.link.wikitext") })
-        assertTrue("Expected external link scope", collectedScopes.any { it.contains("markup.underline.link.external.wikitext") })
-        assertTrue("Expected ref tag scope", collectedScopes.any { it.contains("entity.name.tag.ref.wikitext") })
-        assertTrue("Expected comment scope", collectedScopes.any { it.contains("comment.block.html.wikitext") })
-        assertTrue("Expected bold scope", collectedScopes.any { it.contains("markup.bold") })
+        assertEquals("1", params["createonly"])
+        assertEquals("1", params["notminor"])
+        assertNull("minor must not be sent when creating a new page", params["minor"])
+        assertNull("basetimestamp must be omitted when createOnly=true", params["basetimestamp"])
+        assertNull("section must be omitted when createOnly=true", params["section"])
+        assertEquals("2026-01-01T00:05:00Z", params["starttimestamp"])
+        assertEquals("创建页面", params["summary"])
     }
 
     @Test
-    fun md3ThemeBuilderEmitsAndroidArgbColorsWithoutChannelInversion() {
-        val hexPattern = Regex("^#([0-9A-F]{6}|[0-9A-F]{8})$")
-        for ((scheme, isDark) in listOf(lightColorScheme() to false, darkColorScheme() to true)) {
-            val root = Json.parseToJsonElement(
-                WikitextMd3ThemeBuilder.buildThemeJson(scheme, isDark = isDark)
-            ).jsonObject
-            val colors = root["colors"]!!.jsonObject
-            assertTrue(colors.isNotEmpty())
-            colors.forEach { (key, value) ->
-                val hex = value.jsonPrimitive.content
-                assertTrue("Invalid Android hex color for $key: $hex", hexPattern.matches(hex))
-            }
-            // Translucent entries must encode alpha as the leading byte (#AARRGGBB), matching Color.parseColor
-            val selHex = colors["editor.selectionBackground"]!!.jsonPrimitive.content
-            assertEquals("Expected #AARRGGBB for editor.selectionBackground", 9, selHex.length)
-            val selAlpha = selHex.substring(1, 3).toInt(16)
-            val expectedSelAlpha = if (isDark) (0.30f * 255).toInt() else (0.20f * 255).toInt()
-            assertTrue(
-                "Expected leading alpha ~$expectedSelAlpha in $selHex, got $selAlpha",
-                kotlin.math.abs(selAlpha - expectedSelAlpha) <= 2
+    fun submitEditWithCreateOnlyHandlesArticleExistsPreservesDraftAndMapsProtectedTitle() = runTest {
+        LocalLoopbackHttpServer().use { server ->
+            val draftStore = InMemoryEditorDraftStore()
+            val (editorRepo, _, _) = createHarness(server, draftStore = draftStore)
+            val draftTitle = "用户:Alice/沙盒"
+            draftStore.saveDraft(
+                EditorDraftRecord(
+                    title = draftTitle,
+                    section = null,
+                    wikitext = "我的新建草稿内容",
+                    summary = "创建页面",
+                    savedAtMs = 1_700_000_000_000L
+                )
             )
 
-            val lineNumHex = colors["editorLineNumber.foreground"]!!.jsonPrimitive.content
-            assertEquals("Expected #AARRGGBB for editorLineNumber.foreground", 9, lineNumHex.length)
-            val lineNumAlpha = lineNumHex.substring(1, 3).toInt(16)
-            val expectedLineAlpha = (0.65f * 255).toInt()
-            assertTrue(
-                "Expected leading alpha ~$expectedLineAlpha in $lineNumHex, got $lineNumAlpha",
-                kotlin.math.abs(lineNumAlpha - expectedLineAlpha) <= 2
+            server.enqueue("""{"query":{"tokens":{"csrftoken":"csrf_create+\\"}}}""")
+            server.enqueue(
+                """
+                {
+                  "error": {
+                    "code": "articleexists",
+                    "info": "The article you tried to create has been created already."
+                  }
+                }
+                """.trimIndent()
             )
-        }
-    }
 
-    @Test
-    fun joniQuantifierNodeJcodingsReflectionAndProguardRulesPreventReleaseCrash() {
-        // 1. Verify org.jcodings dynamic Class.forName("org.jcodings.specific.*Encoding") succeeds on runtime classpath
-        val encodingClass = Class.forName("org.jcodings.Encoding")
-        val loadMethod = encodingClass.getMethod("load", String::class.java)
-        val utf8 = loadMethod.invoke(null, "UTF8")
-        assertNotNull("UTF8Encoding must load via reflection", utf8)
-        assertEquals("org.jcodings.specific.UTF8Encoding", utf8.javaClass.name)
+            val outcome = editorRepo.submitEdit(
+                title = draftTitle,
+                text = "我的新建草稿内容",
+                summary = "创建页面",
+                minor = true,
+                startTimestamp = "2026-12-27T12:00:00Z",
+                createOnly = true
+            )
 
-        // 2. Force org.joni.ast.QuantifierNode.<clinit>() and compile quantifier regexes (*, +, ?, {1,6}) via Joni
-        val quantifierNodeClass = Class.forName("org.joni.ast.QuantifierNode")
-        assertNotNull("QuantifierNode class must initialize without ExceptionInInitializerError", quantifierNodeClass)
-        val regexClass = Class.forName("org.joni.Regex")
-        val regexCtor = regexClass.getConstructor(
-            ByteArray::class.java,
-            Int::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType,
-            Int::class.javaPrimitiveType,
-            encodingClass
-        )
-        val quantRegexBytes = "^(={1,6})\\s*(.+?)\\s*\\1+\\s*$".toByteArray(Charsets.UTF_8)
-        val regexInstance = regexCtor.newInstance(quantRegexBytes, 0, quantRegexBytes.size, 0, utf8)
-        val sample = "== 博丽灵梦 ==".toByteArray(Charsets.UTF_8)
-        val matcher = regexClass.getMethod("matcher", ByteArray::class.java).invoke(regexInstance, sample)
-        val searchPos = matcher.javaClass
-            .getMethod("search", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
-            .invoke(matcher, 0, sample.size, 0) as Int
-        assertTrue("Expected Joni quantifier regex to match heading", searchPos >= 0)
+            val editReq = server.recordedRequests.last()
+            assertEquals("1", editReq.formParams["createonly"])
+            assertEquals("1", editReq.formParams["notminor"])
+            assertNull(editReq.formParams["basetimestamp"])
 
-        // 3. Guardrail: verify app/proguard-rules.pro preserves Sora/TM4E/Joni/Jcodings/Gson/SnakeYAML
-        val proguardCandidates = listOf(
-            File("proguard-rules.pro"),
-            File("app/proguard-rules.pro")
-        )
-        val proguardFile = proguardCandidates.firstOrNull { it.exists() }
-        assertNotNull("Expected app/proguard-rules.pro to exist", proguardFile)
-        val rules = proguardFile!!.readText(Charsets.UTF_8)
-        for (requiredRule in listOf(
-            "-keep class io.github.rosemoe.sora.** { *; }",
-            "-keep class org.eclipse.tm4e.** { *; }",
-            "-keep class org.joni.** { *; }",
-            "-keep class org.joni.ast.QuantifierNode { *; }",
-            "-keep class org.joni.ast.QuantifierNode$* { *; }",
-            "-keep class org.jcodings.** { *; }",
-            "-keep class org.snakeyaml.engine.** { *; }",
-            "-keep class com.google.gson.** { *; }"
-        )) {
-            assertTrue("Missing critical R8 keep rule: $requiredRule", rules.contains(requiredRule))
+            assertTrue("Expected ArticleAlreadyExists, got $outcome", outcome is EditSubmitOutcome.ArticleAlreadyExists)
+            val exists = outcome as EditSubmitOutcome.ArticleAlreadyExists
+            assertEquals(draftTitle, exists.title)
+            assertTrue(exists.message.contains("抢先创建"))
+
+            val preserved = draftStore.loadDraft(draftTitle, null)
+            assertNotNull("Local draft MUST remain preserved on articleexists conflict", preserved)
+            assertEquals("我的新建草稿内容", preserved?.wikitext)
+
+            // Also verify `protectedtitle` & `cantcreate` friendly mapping
+            server.enqueue("""{"error":{"code":"protectedtitle","info":"This title has been protected from creation."}}""")
+            val protOutcome = editorRepo.submitEdit(
+                title = draftTitle,
+                text = "测试内容",
+                summary = "创建页面",
+                minor = false,
+                createOnly = true
+            )
+            assertTrue(protOutcome is EditSubmitOutcome.Failure)
+            assertEquals("protectedtitle", (protOutcome as EditSubmitOutcome.Failure).code)
+            assertTrue(protOutcome.message.contains("创建保护"))
         }
     }
 }

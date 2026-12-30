@@ -187,6 +187,8 @@ object DataTableParser {
                         }
                         if (rowSpan < 2) allExplicitAreMultiRowSpan = false
 
+                        val hAlign = extractHorizontalAlign(el, tr)
+                        val vAlign = extractVerticalAlign(el, tr)
                         val parsedCell = parseTableCell(
                             el,
                             isHeader = el.tagName().equals("th", true),
@@ -194,7 +196,9 @@ object DataTableParser {
                         ).copy(
                             colSpan = colSpan,
                             rowSpan = if (rowSpan == Int.MAX_VALUE) 2 else rowSpan,
-                            alignCenter = isCenteredElement(el)
+                            alignCenter = hAlign == "center",
+                            horizontalAlign = hAlign,
+                            verticalAlign = vAlign
                         )
 
                         for (c in 0 until colSpan) {
@@ -278,9 +282,14 @@ object DataTableParser {
         val out = mutableListOf<TableCell>()
         for (th in ths) {
             val colSpan = parseSpan(th.attr("colspan"), default = 1, max = 64)
+            val parentTr = th.parent()?.takeIf { it.tagName().equals("tr", ignoreCase = true) }
+            val hAlign = extractHorizontalAlign(th, parentTr)
+            val vAlign = extractVerticalAlign(th, parentTr)
             out += parseTableCell(th, isHeader = true, ctx = ctx).copy(
                 colSpan = colSpan,
-                alignCenter = isCenteredElement(th)
+                alignCenter = hAlign == "center",
+                horizontalAlign = hAlign,
+                verticalAlign = vAlign
             )
             repeat(colSpan - 1) {
                 out += TableCell(isHeader = true, isColSpanContinuation = true)
@@ -289,12 +298,61 @@ object DataTableParser {
         return out
     }
 
-    private fun isCenteredElement(el: Element): Boolean {
-        val style = el.attr("style").lowercase()
-        if (style.contains("text-align") && style.contains("center")) return true
-        if (el.attr("align").equals("center", ignoreCase = true)) return true
-        return el.hasClass("center")
+    private val textAlignRegex = Regex("text-align\\s*:\\s*(left|center|right|start|end)", RegexOption.IGNORE_CASE)
+    private val verticalAlignRegex = Regex("vertical-align\\s*:\\s*(top|middle|bottom|baseline)", RegexOption.IGNORE_CASE)
+
+    private fun extractHorizontalAlign(el: Element, parentTr: Element? = null): String? {
+        parseHorizontalAlignFromElement(el)?.let { return it }
+        if (parentTr != null) {
+            parseHorizontalAlignFromElement(parentTr)?.let { return it }
+        }
+        return null
     }
+
+    private fun parseHorizontalAlignFromElement(el: Element): String? {
+        val styleMatch = textAlignRegex.find(el.attr("style"))?.groupValues?.getOrNull(1)?.lowercase()
+        when (styleMatch) {
+            "center" -> return "center"
+            "right", "end" -> return "end"
+            "left", "start" -> return "start"
+        }
+        when (el.attr("align").trim().lowercase()) {
+            "center" -> return "center"
+            "right" -> return "end"
+            "left" -> return "start"
+        }
+        return when {
+            el.hasClass("center") -> "center"
+            el.hasClass("right") -> "end"
+            el.hasClass("left") -> "start"
+            else -> null
+        }
+    }
+
+    private fun extractVerticalAlign(el: Element, parentTr: Element? = null): String? {
+        parseVerticalAlignFromElement(el)?.let { return it }
+        if (parentTr != null) {
+            parseVerticalAlignFromElement(parentTr)?.let { return it }
+        }
+        return null
+    }
+
+    private fun parseVerticalAlignFromElement(el: Element): String? {
+        val styleMatch = verticalAlignRegex.find(el.attr("style"))?.groupValues?.getOrNull(1)?.lowercase()
+        when (styleMatch) {
+            "top" -> return "top"
+            "middle" -> return "middle"
+            "bottom" -> return "bottom"
+        }
+        return when (el.attr("valign").trim().lowercase()) {
+            "top" -> "top"
+            "middle" -> "middle"
+            "bottom" -> "bottom"
+            else -> null
+        }
+    }
+
+    private fun isCenteredElement(el: Element): Boolean = parseHorizontalAlignFromElement(el) == "center"
 
     private fun parseTableCell(cellEl: Element, isHeader: Boolean, ctx: TemplateParseContext): TableCell {
         val tone = extractCellSemanticTone(cellEl)

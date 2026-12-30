@@ -1,6 +1,7 @@
 package cc.thbwiki.reader.data.local
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
@@ -14,6 +15,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.encodeToString
@@ -43,6 +46,134 @@ data class SearchHistoryEntity(
     @PrimaryKey val query: String,
     val searchedAt: Long
 )
+
+enum class OfflinePinMode {
+    MANUAL,
+    FAVORITE_AUTO;
+
+    companion object {
+        fun fromStored(raw: String?): OfflinePinMode =
+            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: MANUAL
+    }
+}
+
+/**
+ * Lightweight Room index for offline articles.
+ * Heavy HTML/sections/SMW payloads are never stored as SQLite BLOBs (avoiding CursorWindow 2MB
+ * row limits and SQLite bloat); instead they are Gzip-compressed and content-addressed on disk
+ * at `filesDir/offline_snapshots/<contentSha256>.gz`.
+ */
+@Entity(tableName = "offline_articles")
+data class OfflineArticleEntity(
+    @PrimaryKey val normalizedTitle: String,
+    val pageId: Int,
+    val revId: Long,
+    val displayTitle: String,
+    val namespace: Int,
+    val description: String = "",
+    val thumbnailUrl: String? = null,
+    val heroMediaHash: String? = null,
+    val savedAt: Long,
+    val lastAccessedAt: Long,
+    val contentSha256: String,
+    val compressedBytes: Long,
+    val pinMode: String = OfflinePinMode.MANUAL.name,
+    val readingStateJson: String = ""
+)
+
+@Immutable
+data class OfflineArticleMetadata(
+    val normalizedTitle: String,
+    val pageId: Int,
+    val revId: Long,
+    val displayTitle: String,
+    val namespace: Int,
+    val description: String = "",
+    val thumbnailUrl: String? = null,
+    val heroMediaHash: String? = null,
+    val savedAt: Long,
+    val lastAccessedAt: Long,
+    val contentSha256: String,
+    val compressedBytes: Long,
+    val pinMode: OfflinePinMode = OfflinePinMode.MANUAL,
+    val hasReadingState: Boolean = false
+) {
+    val title: String get() = normalizedTitle
+}
+
+fun OfflineArticleEntity.toMetadata(): OfflineArticleMetadata = OfflineArticleMetadata(
+    normalizedTitle = normalizedTitle,
+    pageId = pageId,
+    revId = revId,
+    displayTitle = displayTitle,
+    namespace = namespace,
+    description = description,
+    thumbnailUrl = thumbnailUrl,
+    heroMediaHash = heroMediaHash,
+    savedAt = savedAt,
+    lastAccessedAt = lastAccessedAt,
+    contentSha256 = contentSha256,
+    compressedBytes = compressedBytes,
+    pinMode = OfflinePinMode.fromStored(pinMode),
+    hasReadingState = readingStateJson.isNotBlank()
+)
+
+@Dao
+interface OfflineArticleDao {
+    @Query("SELECT * FROM offline_articles ORDER BY savedAt DESC")
+    fun observeAll(): Flow<List<OfflineArticleEntity>>
+
+    @Query("SELECT * FROM offline_articles WHERE normalizedTitle = :normalizedTitle LIMIT 1")
+    fun observeByTitle(normalizedTitle: String): Flow<OfflineArticleEntity?>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM offline_articles WHERE normalizedTitle = :normalizedTitle)")
+    fun observeExists(normalizedTitle: String): Flow<Boolean>
+
+    @Query("SELECT * FROM offline_articles WHERE normalizedTitle = :normalizedTitle LIMIT 1")
+    suspend fun getByTitle(normalizedTitle: String): OfflineArticleEntity?
+
+    @Query("SELECT * FROM offline_articles ORDER BY savedAt DESC")
+    suspend fun getAll(): List<OfflineArticleEntity>
+
+    @Query("SELECT contentSha256 FROM offline_articles")
+    suspend fun getAllContentSha256s(): List<String>
+
+    @Query("SELECT heroMediaHash FROM offline_articles WHERE heroMediaHash IS NOT NULL AND heroMediaHash != ''")
+    suspend fun getAllHeroMediaHashes(): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM offline_articles WHERE normalizedTitle = :normalizedTitle)")
+    suspend fun exists(normalizedTitle: String): Boolean
+
+    @Query("SELECT COALESCE(SUM(compressedBytes), 0) FROM offline_articles")
+    fun observeTotalBytes(): Flow<Long>
+
+    @Query("SELECT COALESCE(SUM(compressedBytes), 0) FROM offline_articles")
+    suspend fun getTotalBytes(): Long
+
+    @Query("SELECT COUNT(*) FROM offline_articles")
+    fun observeCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(entity: OfflineArticleEntity)
+
+    @Query("UPDATE offline_articles SET lastAccessedAt = :accessedAt WHERE normalizedTitle = :normalizedTitle")
+    suspend fun touchLastAccessed(normalizedTitle: String, accessedAt: Long)
+
+    @Query("UPDATE offline_articles SET readingStateJson = :readingStateJson, lastAccessedAt = :accessedAt WHERE normalizedTitle = :normalizedTitle")
+    suspend fun updateReadingState(normalizedTitle: String, readingStateJson: String, accessedAt: Long)
+
+    @Query("UPDATE offline_articles SET pinMode = :pinMode WHERE normalizedTitle = :normalizedTitle")
+    suspend fun updatePinMode(normalizedTitle: String, pinMode: String)
+
+    @Query("DELETE FROM offline_articles WHERE normalizedTitle = :normalizedTitle")
+    suspend fun deleteByTitle(normalizedTitle: String)
+
+    @Query("DELETE FROM offline_articles WHERE normalizedTitle IN (:normalizedTitles)")
+    suspend fun deleteByTitles(normalizedTitles: List<String>)
+
+    @Query("DELETE FROM offline_articles")
+    suspend fun clearAll()
+}
 
 @Dao
 interface WikiLocalDao {
@@ -78,17 +209,55 @@ interface WikiLocalDao {
 }
 
 @Database(
-    entities = [HistoryEntity::class, FavoriteEntity::class, SearchHistoryEntity::class],
-    version = 1,
+    entities = [
+        HistoryEntity::class,
+        FavoriteEntity::class,
+        SearchHistoryEntity::class,
+        OfflineArticleEntity::class
+    ],
+    version = 3,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
     abstract fun wikiDao(): WikiLocalDao
+    abstract fun offlineArticleDao(): OfflineArticleDao
 
     companion object {
+        const val CREATE_OFFLINE_INDEX_V3_SQL: String =
+            "CREATE TABLE IF NOT EXISTS `offline_articles` (" +
+                "`normalizedTitle` TEXT NOT NULL, " +
+                "`pageId` INTEGER NOT NULL, " +
+                "`revId` INTEGER NOT NULL, " +
+                "`displayTitle` TEXT NOT NULL, " +
+                "`namespace` INTEGER NOT NULL, " +
+                "`description` TEXT NOT NULL, " +
+                "`thumbnailUrl` TEXT, " +
+                "`heroMediaHash` TEXT, " +
+                "`savedAt` INTEGER NOT NULL, " +
+                "`lastAccessedAt` INTEGER NOT NULL, " +
+                "`contentSha256` TEXT NOT NULL, " +
+                "`compressedBytes` INTEGER NOT NULL, " +
+                "`pinMode` TEXT NOT NULL, " +
+                "`readingStateJson` TEXT NOT NULL, " +
+                "PRIMARY KEY(`normalizedTitle`)" +
+                ")"
+
+        val MIGRATION_1_3: Migration = object : Migration(1, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(CREATE_OFFLINE_INDEX_V3_SQL)
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("DROP TABLE IF EXISTS `offline_articles`")
+                db.execSQL(CREATE_OFFLINE_INDEX_V3_SQL)
+            }
+        }
+
         fun build(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "thbwiki_native.db")
-                .fallbackToDestructiveMigration()
+                .addMigrations(MIGRATION_1_3, MIGRATION_2_3)
                 .build()
     }
 }
@@ -103,6 +272,7 @@ class ReaderPreferences(private val context: Context) {
     private val bodyWeightOffsetKey = intPreferencesKey("reader_body_weight_offset")
     private val immersiveThemeKey = androidx.datastore.preferences.core.booleanPreferencesKey("reader_immersive_theme")
     private val analyticsEnabledKey = androidx.datastore.preferences.core.booleanPreferencesKey("analytics_clarity_enabled")
+    private val editingFeaturesEnabledKey = androidx.datastore.preferences.core.booleanPreferencesKey("editing_features_enabled")
     private val dismissedUpdateIdKey = androidx.datastore.preferences.core.stringPreferencesKey("dismissed_update_notice_id")
     private val pageTransitionModeKey = intPreferencesKey("page_transition_mode")
     private val linkOpenModeKey = intPreferencesKey("link_open_mode")
@@ -111,6 +281,19 @@ class ReaderPreferences(private val context: Context) {
     private val linkModeFabXFractionKey = floatPreferencesKey("link_mode_fab_x_fraction")
     private val linkModeFabYFractionKey = floatPreferencesKey("link_mode_fab_y_fraction")
     private val savedSmwPresetsKey = androidx.datastore.preferences.core.stringPreferencesKey("saved_smw_presets_json")
+
+    // Device-local native Wikitext editor preferences
+    private val editorShowLineNumbersKey = androidx.datastore.preferences.core.booleanPreferencesKey("editor_show_line_numbers")
+    private val editorWordWrapKey = androidx.datastore.preferences.core.booleanPreferencesKey("editor_word_wrap")
+    private val editorHighlightCurrentLineKey = androidx.datastore.preferences.core.booleanPreferencesKey("editor_highlight_current_line")
+    private val editorShowInvisibleCharsKey = androidx.datastore.preferences.core.booleanPreferencesKey("editor_show_invisible_chars")
+    private val editorAutoCloseKey = androidx.datastore.preferences.core.booleanPreferencesKey("editor_auto_close_brackets_tags")
+    private val editorBracketMatchingKey = androidx.datastore.preferences.core.booleanPreferencesKey("editor_bracket_matching")
+    private val editorHighlightSelectionMatchesKey = androidx.datastore.preferences.core.booleanPreferencesKey("editor_highlight_selection_matches")
+    private val editorStickyScrollKey = androidx.datastore.preferences.core.booleanPreferencesKey("editor_sticky_scroll")
+    private val editorShowIndentGuidesKey = androidx.datastore.preferences.core.booleanPreferencesKey("editor_show_indent_guides")
+    private val editorEnableLocalLintKey = androidx.datastore.preferences.core.booleanPreferencesKey("editor_enable_local_lint")
+    private val editorEnableColorPreviewKey = androidx.datastore.preferences.core.booleanPreferencesKey("editor_enable_color_preview")
 
     private val smwJson = kotlinx.serialization.json.Json {
         ignoreUnknownKeys = true
@@ -172,9 +355,31 @@ class ReaderPreferences(private val context: Context) {
         prefs[analyticsEnabledKey] ?: true
     }
 
+    /** Device-local master toggle for all editing, page-creation, and HotCat facilities. */
+    val editingFeaturesEnabled: Flow<Boolean> = context.readerDataStore.data.map { prefs ->
+        prefs[editingFeaturesEnabledKey] ?: true
+    }
+
     val dismissedUpdateId: Flow<String> = context.readerDataStore.data.map { prefs ->
         prefs[dismissedUpdateIdKey].orEmpty()
     }
+
+    val localEditorPreferences: Flow<cc.thbwiki.reader.data.editor.LocalEditorPreferences> =
+        context.readerDataStore.data.map { prefs ->
+            cc.thbwiki.reader.data.editor.LocalEditorPreferences(
+                showLineNumbers = prefs[editorShowLineNumbersKey] ?: true,
+                wordWrap = prefs[editorWordWrapKey] ?: true,
+                highlightCurrentLine = prefs[editorHighlightCurrentLineKey] ?: true,
+                showInvisibleChars = prefs[editorShowInvisibleCharsKey] ?: false,
+                autoCloseBracketsAndTags = prefs[editorAutoCloseKey] ?: true,
+                bracketMatching = prefs[editorBracketMatchingKey] ?: true,
+                highlightSelectionMatches = prefs[editorHighlightSelectionMatchesKey] ?: true,
+                stickyScroll = prefs[editorStickyScrollKey] ?: true,
+                showIndentGuides = prefs[editorShowIndentGuidesKey] ?: true,
+                enableLocalLint = prefs[editorEnableLocalLintKey] ?: true,
+                enableColorPreview = prefs[editorEnableColorPreviewKey] ?: true
+            )
+        }
 
     val savedSmwPresets: Flow<List<cc.thbwiki.reader.data.model.SavedSmwPreset>> =
         context.readerDataStore.data.map { prefs ->
@@ -281,9 +486,47 @@ class ReaderPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setEditingFeaturesEnabled(enabled: Boolean) {
+        context.readerDataStore.edit { prefs ->
+            prefs[editingFeaturesEnabledKey] = enabled
+        }
+    }
+
     suspend fun setDismissedUpdateId(id: String) {
         context.readerDataStore.edit { prefs ->
             prefs[dismissedUpdateIdKey] = id
+        }
+    }
+
+    suspend fun updateLocalEditorPreferences(
+        transform: (cc.thbwiki.reader.data.editor.LocalEditorPreferences) -> cc.thbwiki.reader.data.editor.LocalEditorPreferences
+    ) {
+        context.readerDataStore.edit { prefs ->
+            val current = cc.thbwiki.reader.data.editor.LocalEditorPreferences(
+                showLineNumbers = prefs[editorShowLineNumbersKey] ?: true,
+                wordWrap = prefs[editorWordWrapKey] ?: true,
+                highlightCurrentLine = prefs[editorHighlightCurrentLineKey] ?: true,
+                showInvisibleChars = prefs[editorShowInvisibleCharsKey] ?: false,
+                autoCloseBracketsAndTags = prefs[editorAutoCloseKey] ?: true,
+                bracketMatching = prefs[editorBracketMatchingKey] ?: true,
+                highlightSelectionMatches = prefs[editorHighlightSelectionMatchesKey] ?: true,
+                stickyScroll = prefs[editorStickyScrollKey] ?: true,
+                showIndentGuides = prefs[editorShowIndentGuidesKey] ?: true,
+                enableLocalLint = prefs[editorEnableLocalLintKey] ?: true,
+                enableColorPreview = prefs[editorEnableColorPreviewKey] ?: true
+            )
+            val next = transform(current)
+            prefs[editorShowLineNumbersKey] = next.showLineNumbers
+            prefs[editorWordWrapKey] = next.wordWrap
+            prefs[editorHighlightCurrentLineKey] = next.highlightCurrentLine
+            prefs[editorShowInvisibleCharsKey] = next.showInvisibleChars
+            prefs[editorAutoCloseKey] = next.autoCloseBracketsAndTags
+            prefs[editorBracketMatchingKey] = next.bracketMatching
+            prefs[editorHighlightSelectionMatchesKey] = next.highlightSelectionMatches
+            prefs[editorStickyScrollKey] = next.stickyScroll
+            prefs[editorShowIndentGuidesKey] = next.showIndentGuides
+            prefs[editorEnableLocalLintKey] = next.enableLocalLint
+            prefs[editorEnableColorPreviewKey] = next.enableColorPreview
         }
     }
 }

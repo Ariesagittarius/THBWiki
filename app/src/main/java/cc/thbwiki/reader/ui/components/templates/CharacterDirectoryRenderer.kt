@@ -39,7 +39,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TonalToggleButton
+import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -139,7 +139,7 @@ fun CharacterDirectoryBlock(
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                 )
             }
-            TonalToggleButton(
+            FilledTonalToggleButton(
                 checked = compactGrid,
                 onCheckedChange = { compactGrid = it },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),

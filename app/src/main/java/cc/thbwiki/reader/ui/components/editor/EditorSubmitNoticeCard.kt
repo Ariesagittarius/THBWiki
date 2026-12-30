@@ -1,6 +1,6 @@
 package cc.thbwiki.reader.ui.components.editor
 
-import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -51,7 +52,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +60,7 @@ import cc.thbwiki.reader.data.editor.EditSubmitOutcome
 import cc.thbwiki.reader.ui.components.wikiCollapseTransition
 import cc.thbwiki.reader.ui.components.wikiExpandTransition
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 /**
  * Persistent, non-blocking submission guidance state pinned between the editor top status bar
@@ -87,6 +88,20 @@ sealed interface EditorSubmitNotice {
         override val id: String,
         val message: String
     ) : EditorSubmitNotice
+
+    @Immutable
+    data class ArticleExists(
+        override val id: String,
+        val title: String,
+        val message: String
+    ) : EditorSubmitNotice
+
+    @Immutable
+    data class TitleBlacklist(
+        override val id: String,
+        val reason: String,
+        val matchedRule: String? = null
+    ) : EditorSubmitNotice
 }
 
 /**
@@ -108,17 +123,18 @@ fun EditorSubmitNoticeCard(
     onConfirmAbuseFilterWarning: () -> Unit,
     onCopyCurrentWikitext: () -> Unit,
     onCopyAndReloadLatest: () -> Unit,
+    onOpenExistingPage: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val reduceMotion = LocalThbReduceMotion.current
 
-    AnimatedVisibility(
+    CapturedAnimatedVisibility(
         visible = notice != null,
         enter = wikiExpandTransition(),
         exit = wikiCollapseTransition(),
         modifier = modifier.fillMaxWidth()
     ) {
-        val current = notice ?: return@AnimatedVisibility
+        val current = notice ?: return@CapturedAnimatedVisibility
         var expanded by remember(current.id) { mutableStateOf(true) }
 
         val isSoftWarning = current is EditorSubmitNotice.AbuseFilter && current.outcome.isWarningOnly
@@ -153,9 +169,11 @@ fun EditorSubmitNoticeCard(
 
         val headerTitle = when (current) {
             is EditorSubmitNotice.AbuseFilter ->
-                if (current.outcome.isWarningOnly) "防滥用过滤器提醒" else "触发防滥用过滤器"
-            is EditorSubmitNotice.SpamBlacklist -> "命中反垃圾外链黑名单"
-            is EditorSubmitNotice.EditConflict -> "检测到编辑冲突"
+                if (current.outcome.isWarningOnly) "过滤器提醒" else "过滤器拦截"
+            is EditorSubmitNotice.SpamBlacklist -> "外链黑名单"
+            is EditorSubmitNotice.EditConflict -> "编辑冲突"
+            is EditorSubmitNotice.ArticleExists -> "页面已存在"
+            is EditorSubmitNotice.TitleBlacklist -> "标题黑名单"
         }
 
         val filterBadgeLabel = when (current) {
@@ -177,24 +195,35 @@ fun EditorSubmitNoticeCard(
             }
             is EditorSubmitNotice.SpamBlacklist -> {
                 if (current.outcome.matchedEntries.isNotEmpty()) {
-                    "反垃圾外链黑名单：${current.outcome.matchedEntries.joinToString("、")}"
+                    "外链黑名单：${current.outcome.matchedEntries.joinToString("、")}"
                 } else {
                     headerTitle
                 }
             }
-            is EditorSubmitNotice.EditConflict -> "检测到编辑冲突 · 展开查看备份与重载操作"
+            is EditorSubmitNotice.EditConflict -> "编辑冲突 · 点击展开"
+            is EditorSubmitNotice.ArticleExists -> "页面已存在 · 点击展开"
+            is EditorSubmitNotice.TitleBlacklist -> "标题命中黑名单"
         }
 
         val bodyText = when (current) {
             is EditorSubmitNotice.AbuseFilter -> current.outcome.warningMessage
             is EditorSubmitNotice.SpamBlacklist -> current.outcome.message
             is EditorSubmitNotice.EditConflict -> current.message
+            is EditorSubmitNotice.ArticleExists -> current.message
+            is EditorSubmitNotice.TitleBlacklist -> buildString {
+                append(current.reason)
+                if (!current.matchedRule.isNullOrBlank()) {
+                    append("\n命中规则：${current.matchedRule}")
+                }
+            }
         }
 
         val leadingIcon = when (current) {
             is EditorSubmitNotice.AbuseFilter -> Icons.Rounded.WarningAmber
             is EditorSubmitNotice.EditConflict -> Icons.Rounded.WarningAmber
+            is EditorSubmitNotice.ArticleExists -> Icons.Rounded.WarningAmber
             is EditorSubmitNotice.SpamBlacklist -> Icons.Rounded.ErrorOutline
+            is EditorSubmitNotice.TitleBlacklist -> Icons.Rounded.ErrorOutline
         }
 
         Surface(
@@ -238,30 +267,14 @@ fun EditorSubmitNoticeCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Surface(
-                        shape = CircleShape,
-                        color = chipBgColor
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Text(
-                                text = if (expanded) "收起" else "展开",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = contentColor
-                            )
-                            Icon(
-                                imageVector = Icons.Rounded.ExpandMore,
-                                contentDescription = if (expanded) "收起" else "展开",
-                                tint = contentColor,
-                                modifier = Modifier
-                                    .size(15.dp)
-                                    .rotate(chevronRotation)
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ExpandMore,
+                        contentDescription = if (expanded) "收起" else "展开",
+                        tint = contentColor,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .rotate(chevronRotation)
+                    )
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.size(30.dp)
@@ -313,7 +326,7 @@ fun EditorSubmitNoticeCard(
                                         Text(
                                             text = domain,
                                             style = MaterialTheme.typography.labelSmall.copy(
-                                                fontFamily = FontFamily.Monospace,
+                                                fontFamily = ThbCodeFontFamily,
                                                 fontWeight = FontWeight.SemiBold
                                             ),
                                             color = contentColor,
@@ -351,24 +364,6 @@ fun EditorSubmitNoticeCard(
                             }
                         }
 
-                        // Persistent local-draft assurance hint
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Save,
-                                contentDescription = null,
-                                tint = contentColor.copy(alpha = 0.82f),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "本地草稿已自动保留，可直接点击下方编辑区边对照边修改",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = contentColor.copy(alpha = 0.86f)
-                            )
-                        }
-
                         // Contextual actions
                         when (current) {
                             is EditorSubmitNotice.AbuseFilter -> {
@@ -388,7 +383,7 @@ fun EditorSubmitNoticeCard(
                                             )
                                         ) {
                                             Text(
-                                                text = if (isSubmitting) "提交中…" else "确认并再次提交",
+                                                text = if (isSubmitting) "提交中…" else "确认提交",
                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                             )
                                         }
@@ -417,7 +412,7 @@ fun EditorSubmitNoticeCard(
                                         )
                                         Spacer(Modifier.width(5.dp))
                                         Text(
-                                            text = "复制当前全文",
+                                            text = "复制源码",
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                                         )
                                     }
@@ -438,7 +433,77 @@ fun EditorSubmitNoticeCard(
                                         )
                                         Spacer(Modifier.width(5.dp))
                                         Text(
-                                            text = "复制并重载最新源码",
+                                            text = "复制并重载",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                    }
+                                }
+                            }
+
+                            is EditorSubmitNotice.ArticleExists -> {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (onOpenExistingPage != null) {
+                                        OutlinedButton(
+                                            onClick = { onOpenExistingPage(current.title) },
+                                            enabled = !isSubmitting,
+                                            shape = CircleShape,
+                                            border = BorderStroke(1.dp, borderColor),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = contentColor)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(Modifier.width(5.dp))
+                                            Text(
+                                                text = "查看页面",
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                            )
+                                        }
+                                    }
+                                    OutlinedButton(
+                                        onClick = onCopyCurrentWikitext,
+                                        enabled = !isSubmitting,
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, borderColor),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = contentColor)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.ContentCopy,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = "复制草稿",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                    }
+                                    Button(
+                                        onClick = onCopyAndReloadLatest,
+                                        enabled = !isSubmitting,
+                                        shape = CircleShape,
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colorScheme.error,
+                                            contentColor = colorScheme.onError
+                                        )
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text(
+                                            text = "复制并合并",
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                         )
                                     }
@@ -446,6 +511,7 @@ fun EditorSubmitNoticeCard(
                             }
 
                             is EditorSubmitNotice.SpamBlacklist -> Unit
+                            is EditorSubmitNotice.TitleBlacklist -> Unit
                         }
                     }
                 }

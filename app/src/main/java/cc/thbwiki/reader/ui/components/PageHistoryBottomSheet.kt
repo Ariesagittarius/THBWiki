@@ -53,7 +53,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.SheetValue
+import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.ripple
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
@@ -74,7 +75,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -82,13 +82,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.ArticleRevisionSnapshot
 import cc.thbwiki.reader.data.model.PageRevisionItem
+import cc.thbwiki.reader.data.model.PageRevisionsPage
 import cc.thbwiki.reader.data.model.UserProfileFormatters
 import cc.thbwiki.reader.data.model.WikiRevisionFormatters
 import cc.thbwiki.reader.data.network.NetworkErrorFormatter
-import cc.thbwiki.reader.data.repository.WikiRepository
 import cc.thbwiki.reader.ui.theme.LocalThbDarkTheme
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import kotlinx.coroutines.launch
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 private sealed interface PageHistoryLoadPhase {
     data object Loading : PageHistoryLoadPhase
@@ -112,7 +113,7 @@ fun PageHistoryBottomSheet(
     articleTitle: String,
     displayTitle: String,
     activePreviewRevId: Long?,
-    repository: WikiRepository,
+    fetchRevisions: suspend (title: String, continueToken: String?) -> PageRevisionsPage,
     onDismiss: () -> Unit,
     onInspectDiff: (PageRevisionItem) -> Unit,
     onPreviewRevision: (ArticleRevisionSnapshot) -> Unit,
@@ -122,7 +123,10 @@ fun PageHistoryBottomSheet(
     val scope = rememberCoroutineScope()
     val reduceMotion = LocalThbReduceMotion.current
     val isDark = LocalThbDarkTheme.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
     val screenHeightDp = LocalConfiguration.current.screenHeightDp
     val listState = rememberLazyListState()
 
@@ -137,7 +141,7 @@ fun PageHistoryBottomSheet(
         phase = PageHistoryLoadPhase.Loading
         loadMoreError = null
         runCatching {
-            repository.fetchPageRevisions(title = articleTitle, continueToken = null, limit = 30)
+            fetchRevisions(articleTitle, null)
         }.onSuccess { page ->
             revisions = page.items
             nextContinue = page.nextContinue
@@ -155,7 +159,7 @@ fun PageHistoryBottomSheet(
             isLoadingMore = true
             loadMoreError = null
             runCatching {
-                repository.fetchPageRevisions(title = articleTitle, continueToken = token, limit = 30)
+                fetchRevisions(articleTitle, token)
             }.onSuccess { page ->
                 val seen = revisions.mapTo(HashSet()) { it.revId }
                 val fresh = page.items.filter { it.revId !in seen }
@@ -581,7 +585,7 @@ private fun PageRevisionSegmentedCard(
                         text = "#${item.revId}",
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = ThbCodeFontFamily
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
@@ -665,7 +669,7 @@ private fun PageRevisionSegmentedCard(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 11.sp,
-                                fontFamily = FontFamily.Monospace
+                                fontFamily = ThbCodeFontFamily
                             ),
                             color = diffFg,
                             maxLines = 1,
@@ -676,7 +680,7 @@ private fun PageRevisionSegmentedCard(
                 } else if (item.sizeBytes != null) {
                     Text(
                         text = "${item.sizeBytes} B",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = ThbCodeFontFamily),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }

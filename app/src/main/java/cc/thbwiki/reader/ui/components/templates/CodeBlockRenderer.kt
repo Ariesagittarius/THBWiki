@@ -51,7 +51,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import cc.thbwiki.reader.data.model.WikiBlock
+import cc.thbwiki.reader.ui.theme.LocalThbDarkTheme
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 import kotlinx.coroutines.delay
 
 /**
@@ -66,7 +68,15 @@ fun CodeBlockCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val reduceMotion = LocalThbReduceMotion.current
+    val isDark = LocalThbDarkTheme.current
     var copied by remember(codeBlock.code) { mutableStateOf(false) }
+    val highlightedCode = remember(codeBlock.code, codeBlock.language, isDark) {
+        CodeSyntaxHighlighter.highlight(
+            code = codeBlock.code,
+            language = codeBlock.language,
+            isDark = isDark
+        )
+    }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -127,7 +137,7 @@ fun CodeBlockCard(
                 val spatial = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
                 val effects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
 
-                FilledTonalButton(
+                Surface(
                     onClick = {
                         val cm = context.getSystemService(ClipboardManager::class.java)
                         cm?.setPrimaryClip(ClipData.newPlainText("THBWiki Code", codeBlock.code))
@@ -135,36 +145,30 @@ fun CodeBlockCard(
                         copied = true
                     },
                     shape = CircleShape,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = copyBg,
-                        contentColor = copyFg
-                    ),
-                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
-                    modifier = Modifier.heightIn(min = 32.dp)
+                    color = copyBg,
+                    contentColor = copyFg,
+                    modifier = Modifier.size(32.dp)
                 ) {
-                    AnimatedContent(
-                        targetState = copied,
-                        transitionSpec = {
-                            if (reduceMotion) {
-                                fadeIn(snap()) togetherWith fadeOut(snap())
-                            } else {
-                                (scaleIn(initialScale = 0.72f, animationSpec = spatial) + fadeIn(effects)) togetherWith
-                                    (scaleOut(targetScale = 0.72f, animationSpec = spatial) + fadeOut(effects))
-                            }
-                        },
-                        label = "codeCopyIcon"
-                    ) { isCopied ->
-                        Icon(
-                            imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp)
-                        )
+                    Box(contentAlignment = Alignment.Center) {
+                        AnimatedContent(
+                            targetState = copied,
+                            transitionSpec = {
+                                if (reduceMotion) {
+                                    fadeIn(snap()) togetherWith fadeOut(snap())
+                                } else {
+                                    (scaleIn(initialScale = 0.72f, animationSpec = spatial) + fadeIn(effects)) togetherWith
+                                        (scaleOut(targetScale = 0.72f, animationSpec = spatial) + fadeOut(effects))
+                                }
+                            },
+                            label = "codeCopyIcon"
+                        ) { isCopied ->
+                            Icon(
+                                imageVector = if (isCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                                contentDescription = if (isCopied) "已复制" else "复制",
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = if (copied) "已复制" else "复制代码",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
-                    )
                 }
             }
 
@@ -175,9 +179,9 @@ fun CodeBlockCard(
                     .padding(horizontal = 14.dp, vertical = 12.dp)
             ) {
                 Text(
-                    text = codeBlock.code,
+                    text = highlightedCode,
                     style = MaterialTheme.typography.bodySmall.copy(
-                        fontFamily = FontFamily.Monospace,
+                        fontFamily = ThbCodeFontFamily,
                         fontSize = (12.5f * fontScale).sp,
                         lineHeight = (19f * fontScale).sp
                     ),

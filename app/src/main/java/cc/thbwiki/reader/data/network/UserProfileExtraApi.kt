@@ -438,7 +438,7 @@ class UserProfileExtraApi(
             )
         }
         val hunk = RevisionDiffHunk(
-            header = "新建页面 · 全量新增（共 ${diffLines.size} 行）",
+            header = "新增 ${diffLines.size} 行",
             oldLineLabel = "",
             newLineLabel = "第 1 行起",
             lines = diffLines
@@ -1249,7 +1249,7 @@ class UserProfileExtraApi(
                     }
                 } else if (contextCells.isNotEmpty()) {
                     flushPendingChanges()
-                    val bestContext = contextCells.firstOrNull { it.text().isNotEmpty() } ?: contextCells.first()
+                    val bestContext = contextCells.firstOrNull { it.text().isNotEmpty() } ?: contextCells[0]
                     val spans = extractDiffCellSpans(bestContext, highlightTag = null)
                     currentLines.add(
                         RevisionDiffLine(kind = RevisionDiffLineKind.CONTEXT, spans = spans)

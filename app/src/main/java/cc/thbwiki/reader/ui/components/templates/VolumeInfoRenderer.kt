@@ -32,7 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TonalToggleButton
+import androidx.compose.material3.FilledTonalToggleButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -44,7 +44,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -59,6 +58,7 @@ import cc.thbwiki.reader.ui.components.expressivePressMotion
 import cc.thbwiki.reader.ui.components.wikiDirectionalContentTransform
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import coil.compose.AsyncImage
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 @Composable
 fun VolumeInfoCatalogBlock(
@@ -120,7 +120,7 @@ fun VolumeInfoCatalogBlock(
                 )
             }
             Spacer(Modifier.weight(1f))
-            TonalToggleButton(
+            FilledTonalToggleButton(
                 checked = showAllVolumes,
                 onCheckedChange = { showAllVolumes = it },
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
@@ -438,7 +438,7 @@ private fun VolumePubRowItemView(
                             WikiRichText(
                                 spans = row.priceSpans,
                                 style = MaterialTheme.typography.labelMedium.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = ThbCodeFontFamily,
                                     fontWeight = FontWeight.Medium
                                 ),
                                 fontScale = fontScale,

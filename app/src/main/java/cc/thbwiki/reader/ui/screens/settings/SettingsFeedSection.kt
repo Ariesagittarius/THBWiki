@@ -1,50 +1,46 @@
 package cc.thbwiki.reader.ui.screens.settings
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.CalendarToday
-import androidx.compose.material.icons.rounded.FilterList
-import androidx.compose.material.icons.rounded.FormatListNumbered
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CalendarToday
+import androidx.compose.material.icons.outlined.FilterList
+import androidx.compose.material.icons.outlined.FormatListNumbered
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import cc.thbwiki.reader.data.settings.FeedDefaultsSnapshot
 
 private val DAY_PRESETS: List<Pair<Int, String>> = listOf(
-    7 to "7天",
-    14 to "14天",
-    30 to "30天",
-    90 to "90天"
+    7 to "7 天",
+    14 to "14 天",
+    30 to "30 天",
+    90 to "90 天"
 )
 
 private val RC_LIMIT_PRESETS: List<Pair<Int, String>> = listOf(
-    30 to "30",
-    50 to "50",
-    100 to "100",
-    200 to "200"
+    30 to "30 条",
+    50 to "50 条",
+    100 to "100 条",
+    200 to "200 条"
 )
 
 private val WL_LIMIT_PRESETS: List<Pair<Int, String>> = listOf(
-    50 to "50",
-    100 to "100",
-    250 to "250",
-    500 to "500"
+    50 to "50 条",
+    100 to "100 条",
+    250 to "250 条",
+    500 to "500 条"
 )
 
 @Composable
-internal fun SettingsFeedSection(
+internal fun SettingsFeedSubScreen(
     feedDefaults: FeedDefaultsSnapshot,
     isLoggedIn: Boolean,
+    snackbarHostState: SnackbarHostState,
+    onBack: () -> Unit,
     onRequestLogin: () -> Unit,
     onRecentChangesDaysChange: (Int) -> Unit,
     onRecentChangesLimitChange: (Int) -> Unit,
@@ -52,119 +48,97 @@ internal fun SettingsFeedSection(
     onWatchlistDaysChange: (Int) -> Unit,
     onWatchlistLimitChange: (Int) -> Unit,
     onWatchlistHideMinorChange: (Boolean) -> Unit,
-    onOpenWatchlist: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+    NeuralSettingsPageScaffold(
+        title = "动态与监视",
+        onBack = onBack,
+        snackbarHostState = snackbarHostState,
+        modifier = modifier
     ) {
-        SettingsSectionHeader(
-            title = "最近更改与监视列表",
-            badge = "账号同步"
-        )
-
         if (!isLoggedIn) {
-            SettingsLoginRequiredNotice(
-                message = "登录后可同步最近更改与监视列表默认筛选",
-                onRequestLogin = onRequestLogin
-            )
+            item(key = "feed_login_notice") {
+                NeuralSettingsLoginNotice(
+                    message = "登录后可同步最近更改与监视列表的筛选设置",
+                    onRequestLogin = onRequestLogin
+                )
+            }
         }
 
-        // Recent Changes defaults
-        SettingsGroupedContainer {
-            SettingsPresetCapsulesSegmentedRow(
-                title = "最近更改默认天数",
-                supportingText = "查询最近更改的时间窗口",
-                presets = DAY_PRESETS,
-                selectedValue = feedDefaults.recentChangesDays,
-                onSelect = onRecentChangesDaysChange,
-                leadingIcon = Icons.Rounded.History,
-                customValueLabel = "当前 ${feedDefaults.recentChangesDays} 天",
-                enabled = isLoggedIn,
-                index = 0,
-                count = 3
-            )
-            SettingsPresetCapsulesSegmentedRow(
-                title = "最近更改每页条数",
-                supportingText = "单次拉取与分页加载的记录上限",
-                presets = RC_LIMIT_PRESETS,
-                selectedValue = feedDefaults.recentChangesLimit,
-                onSelect = onRecentChangesLimitChange,
-                leadingIcon = Icons.Rounded.FormatListNumbered,
-                customValueLabel = "当前 ${feedDefaults.recentChangesLimit} 条",
-                enabled = isLoggedIn,
-                index = 1,
-                count = 3
-            )
-            SettingsSwitchSegmentedRow(
-                title = "最近更改隐藏小编辑",
-                supportingText = "打开最近更改时默认过滤小编辑记录",
-                leadingIcon = Icons.Rounded.FilterList,
-                checked = feedDefaults.recentChangesHideMinor,
-                onCheckedChange = onRecentChangesHideMinorChange,
-                enabled = isLoggedIn,
-                index = 2,
-                count = 3
-            )
-        }
+        item(key = "feed_recent_changes") {
+            val daysIdx = DAY_PRESETS.indexOfFirst { it.first == feedDefaults.recentChangesDays }
+            val limitIdx = RC_LIMIT_PRESETS.indexOfFirst { it.first == feedDefaults.recentChangesLimit }
 
-        // Watchlist defaults & native Watchlist screen entry
-        SettingsGroupedContainer {
-            SettingsActionSegmentedRow(
-                title = "查看监视列表",
-                supportingText = if (isLoggedIn) {
-                    "查看监视词条近期变动并管理已监视词条"
-                } else {
-                    "登录后可查看并管理账号监视列表"
-                },
-                leadingIcon = Icons.Rounded.Visibility,
-                trailingContent = {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                        contentDescription = "进入监视列表",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                NeuralSettingsSectionLabel("最近更改")
+                NeuralSettingsCard {
+                    NeuralSettingsPickerRow(
+                        title = "默认天数",
+                        options = DAY_PRESETS.map { it.second },
+                        selectedIndex = daysIdx,
+                        selectedDisplayOverride = if (daysIdx < 0) "${feedDefaults.recentChangesDays} 天" else null,
+                        onSelect = { idx -> onRecentChangesDaysChange(DAY_PRESETS[idx].first) },
+                        leadingIcon = Icons.Outlined.History,
+                        enabled = isLoggedIn
                     )
-                },
-                onClick = onOpenWatchlist,
-                index = 0,
-                count = 4
-            )
-            SettingsPresetCapsulesSegmentedRow(
-                title = "监视列表默认天数",
-                supportingText = "查询监视列表变动的时间窗口",
-                presets = DAY_PRESETS,
-                selectedValue = feedDefaults.watchlistDays,
-                onSelect = onWatchlistDaysChange,
-                leadingIcon = Icons.Rounded.CalendarToday,
-                customValueLabel = "当前 ${feedDefaults.watchlistDays} 天",
-                enabled = isLoggedIn,
-                index = 1,
-                count = 4
-            )
-            SettingsPresetCapsulesSegmentedRow(
-                title = "监视列表每页条数",
-                supportingText = "单页展示的监视记录上限",
-                presets = WL_LIMIT_PRESETS,
-                selectedValue = feedDefaults.watchlistLimit,
-                onSelect = onWatchlistLimitChange,
-                leadingIcon = Icons.Rounded.Schedule,
-                customValueLabel = "当前 ${feedDefaults.watchlistLimit} 条",
-                enabled = isLoggedIn,
-                index = 2,
-                count = 4
-            )
-            SettingsSwitchSegmentedRow(
-                title = "监视列表隐藏小编辑",
-                supportingText = "监视列表中默认过滤小编辑记录",
-                leadingIcon = Icons.Rounded.BookmarkBorder,
-                checked = feedDefaults.watchlistHideMinor,
-                onCheckedChange = onWatchlistHideMinorChange,
-                enabled = isLoggedIn,
-                index = 3,
-                count = 4
-            )
+                    NeuralSettingsDivider()
+                    NeuralSettingsPickerRow(
+                        title = "每页条数",
+                        options = RC_LIMIT_PRESETS.map { it.second },
+                        selectedIndex = limitIdx,
+                        selectedDisplayOverride = if (limitIdx < 0) "${feedDefaults.recentChangesLimit} 条" else null,
+                        onSelect = { idx -> onRecentChangesLimitChange(RC_LIMIT_PRESETS[idx].first) },
+                        leadingIcon = Icons.Outlined.FormatListNumbered,
+                        enabled = isLoggedIn
+                    )
+                    NeuralSettingsDivider()
+                    NeuralSettingsSwitchRow(
+                        title = "隐藏小编辑",
+                        leadingIcon = Icons.Outlined.FilterList,
+                        checked = feedDefaults.recentChangesHideMinor,
+                        onCheckedChange = onRecentChangesHideMinorChange,
+                        enabled = isLoggedIn
+                    )
+                }
+            }
+        }
+
+        item(key = "feed_watchlist") {
+            val daysIdx = DAY_PRESETS.indexOfFirst { it.first == feedDefaults.watchlistDays }
+            val limitIdx = WL_LIMIT_PRESETS.indexOfFirst { it.first == feedDefaults.watchlistLimit }
+
+            Column(modifier = Modifier.fillMaxWidth()) {
+                NeuralSettingsSectionLabel("监视列表")
+                NeuralSettingsCard {
+                    NeuralSettingsPickerRow(
+                        title = "默认天数",
+                        options = DAY_PRESETS.map { it.second },
+                        selectedIndex = daysIdx,
+                        selectedDisplayOverride = if (daysIdx < 0) "${feedDefaults.watchlistDays} 天" else null,
+                        onSelect = { idx -> onWatchlistDaysChange(DAY_PRESETS[idx].first) },
+                        leadingIcon = Icons.Outlined.CalendarToday,
+                        enabled = isLoggedIn
+                    )
+                    NeuralSettingsDivider()
+                    NeuralSettingsPickerRow(
+                        title = "每页条数",
+                        options = WL_LIMIT_PRESETS.map { it.second },
+                        selectedIndex = limitIdx,
+                        selectedDisplayOverride = if (limitIdx < 0) "${feedDefaults.watchlistLimit} 条" else null,
+                        onSelect = { idx -> onWatchlistLimitChange(WL_LIMIT_PRESETS[idx].first) },
+                        leadingIcon = Icons.Outlined.Schedule,
+                        enabled = isLoggedIn
+                    )
+                    NeuralSettingsDivider()
+                    NeuralSettingsSwitchRow(
+                        title = "隐藏小编辑",
+                        leadingIcon = Icons.Outlined.BookmarkBorder,
+                        checked = feedDefaults.watchlistHideMinor,
+                        onCheckedChange = onWatchlistHideMinorChange,
+                        enabled = isLoggedIn
+                    )
+                }
+            }
         }
     }
 }

@@ -21,10 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowLeft
-import androidx.compose.material.icons.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SportsEsports
@@ -424,7 +424,7 @@ object SandboxWebGamePlugin {
                                     containerColor = MaterialTheme.colorScheme.secondaryContainer
                                 )
                             ) {
-                                Icon(Icons.Rounded.KeyboardArrowLeft, contentDescription = "向左移动")
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "向左移动")
                             }
                             Spacer(modifier = Modifier.size(46.dp))
                             FilledTonalIconButton(
@@ -436,7 +436,7 @@ object SandboxWebGamePlugin {
                                     containerColor = MaterialTheme.colorScheme.secondaryContainer
                                 )
                             ) {
-                                Icon(Icons.Rounded.KeyboardArrowRight, contentDescription = "向右移动")
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = "向右移动")
                             }
                         }
                         FilledTonalIconButton(

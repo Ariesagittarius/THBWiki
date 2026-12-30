@@ -1,17 +1,50 @@
 package cc.thbwiki.reader.data.repository
 
 import cc.thbwiki.reader.data.auth.AuthRepository
+import cc.thbwiki.reader.data.auth.AuthSessionState
+import cc.thbwiki.reader.data.editor.ActiveTemplateCallContext
 import cc.thbwiki.reader.data.editor.ArticleEditorRepository
+import cc.thbwiki.reader.data.editor.CachedBoilerplateCatalog
+import cc.thbwiki.reader.data.editor.CachedEditToolsSnapshot
+import cc.thbwiki.reader.data.editor.CategorySuggestion
+import cc.thbwiki.reader.data.editor.CreatePagePreflightResult
+import cc.thbwiki.reader.data.editor.EditConflictPrecheckResult
+import cc.thbwiki.reader.data.editor.EditSubmitOutcome
+import cc.thbwiki.reader.data.editor.EditorCaptchaAnswer
+import cc.thbwiki.reader.data.editor.EditorDraftRecord
+import cc.thbwiki.reader.data.editor.EditorIntelligenceRepository
+import cc.thbwiki.reader.data.editor.EditorPagePermissionState
+import cc.thbwiki.reader.data.editor.EditorPreviewResult
+import cc.thbwiki.reader.data.editor.EditorUploadOutcome
+import cc.thbwiki.reader.data.editor.EditorWorkflowRepository
+import cc.thbwiki.reader.data.editor.HotCatRepository
+import cc.thbwiki.reader.data.editor.LinkDiagnosticResult
+import cc.thbwiki.reader.data.editor.LoadedEditableWikitext
+import cc.thbwiki.reader.data.editor.LocalEditorPreferences
+import cc.thbwiki.reader.data.editor.ParserFunctionDocRepository
+import cc.thbwiki.reader.data.lua.console.ScribuntoConsoleRepository
+import cc.thbwiki.reader.data.editor.PreSubmitRiskCheckResult
+import cc.thbwiki.reader.data.editor.ServerCompareDiffResult
+import cc.thbwiki.reader.data.editor.TemplateCompletionCandidate
+import cc.thbwiki.reader.data.editor.TemplateParamInfo
+import cc.thbwiki.reader.data.editor.ThbActiveFormAssist
+import cc.thbwiki.reader.data.editor.ThbFormEditRepository
 import cc.thbwiki.reader.data.editor.InMemoryEditorDraftStore
+import cc.thbwiki.reader.data.editor.WikiLinkSuggestion
+import cc.thbwiki.reader.data.editor.WikitextSiteInfo
 import cc.thbwiki.reader.data.local.FavoriteEntity
 import cc.thbwiki.reader.data.local.HistoryEntity
+import cc.thbwiki.reader.data.local.OfflineArticleMetadata
+import cc.thbwiki.reader.data.local.OfflinePinMode
 import cc.thbwiki.reader.data.local.ReaderPreferences
 import cc.thbwiki.reader.data.local.SearchHistoryEntity
 import cc.thbwiki.reader.data.local.WikiLocalDao
 import cc.thbwiki.reader.data.model.ArticleRevisionSnapshot
 import cc.thbwiki.reader.data.model.CategoryMembersPage
+import cc.thbwiki.reader.data.model.ContentOrigin
 import cc.thbwiki.reader.data.model.DialogueDocument
 import cc.thbwiki.reader.data.model.FlowThreadComment
+import cc.thbwiki.reader.data.model.SitewideFlowThreadPage
 import cc.thbwiki.reader.data.model.HomeBannerScheduleEngine
 import cc.thbwiki.reader.data.model.HomePortalData
 import cc.thbwiki.reader.data.model.HomePortalSnapshot
@@ -19,47 +52,62 @@ import cc.thbwiki.reader.data.model.LoadedUserProfile
 import cc.thbwiki.reader.data.model.LyricsDocument
 import cc.thbwiki.reader.data.model.MemberDirectoryFilter
 import cc.thbwiki.reader.data.model.NavboxGroup
+import cc.thbwiki.reader.data.model.OfflineReadingState
 import cc.thbwiki.reader.data.model.OmakeDocument
 import cc.thbwiki.reader.data.model.PageRevisionsPage
 import cc.thbwiki.reader.data.model.RecentChangeItem
 import cc.thbwiki.reader.data.model.RecentChangesFilter
 import cc.thbwiki.reader.data.model.RecentChangesPage
+import cc.thbwiki.reader.data.model.SavedSmwPreset
 import cc.thbwiki.reader.data.model.SearchResultItem
 import cc.thbwiki.reader.data.model.SmwProperty
+import cc.thbwiki.reader.data.model.SmwQueryResponse
+import cc.thbwiki.reader.data.model.SmwQuerySpec
+import cc.thbwiki.reader.data.model.SubjectSemanticProperty
 import cc.thbwiki.reader.data.model.UserContributionsPage
 import cc.thbwiki.reader.data.model.UserPageContentState
+import cc.thbwiki.reader.data.model.UserProfileExtras
 import cc.thbwiki.reader.data.model.WikiAnchorTarget
 import cc.thbwiki.reader.data.model.WikiBlock
 import cc.thbwiki.reader.data.model.WikiFootnote
 import cc.thbwiki.reader.data.model.WikiMemberDirectoryPage
 import cc.thbwiki.reader.data.model.WikiNamespace
-import cc.thbwiki.reader.data.model.WikiNamespaceMapper
 import cc.thbwiki.reader.data.model.WikiPageSummary
 import cc.thbwiki.reader.data.model.WikiParsedSection
-import cc.thbwiki.reader.data.model.WikiQueryParams
 import cc.thbwiki.reader.data.model.WikiSection
 import cc.thbwiki.reader.data.model.WikiSiteUserStats
-import cc.thbwiki.reader.data.model.WikiTargetRef
-import cc.thbwiki.reader.data.model.WikiUserAccountKind
-import cc.thbwiki.reader.data.model.WikiUserIdentity
-import cc.thbwiki.reader.data.model.WikiUserInfo
-import cc.thbwiki.reader.data.network.MediaWikiApiException
-import cc.thbwiki.reader.data.network.NetworkErrorFormatter
 import cc.thbwiki.reader.data.network.ThbWikiApiClient
 import cc.thbwiki.reader.data.network.UserProfileExtraApi
-import cc.thbwiki.reader.data.parser.WikiDslParsers
+import cc.thbwiki.reader.data.notifications.NotificationsRepository
 import cc.thbwiki.reader.data.parser.WikiHtmlParser
+import cc.thbwiki.reader.data.parser.templates.flow.FlowTopicPageResult
 import cc.thbwiki.reader.data.settings.ContentRatingLevel
+import cc.thbwiki.reader.data.settings.EditorDefaultsSnapshot
+import cc.thbwiki.reader.data.settings.ReadingDisplayDefaultsSnapshot
 import cc.thbwiki.reader.data.settings.ThbAchievementsApi
 import cc.thbwiki.reader.data.settings.UserSettingsCoordinator
-import cc.thbwiki.reader.data.watchlist.WatchlistRepository
 import cc.thbwiki.reader.data.settings.WikiAccountPreferencesApi
-import kotlinx.coroutines.Deferred
+import cc.thbwiki.reader.data.special.SpecialCiteThisPageRepository
+import cc.thbwiki.reader.data.special.SpecialCommunityRankingsRepository
+import cc.thbwiki.reader.data.special.SpecialDirectoryRepository
+import cc.thbwiki.reader.data.special.SpecialLogRepository
+import cc.thbwiki.reader.data.special.SpecialMediaAndFeedRepository
+import cc.thbwiki.reader.data.special.SpecialPageInfoRepository
+import cc.thbwiki.reader.data.special.SpecialQueryPageRepository
+import cc.thbwiki.reader.data.special.SpecialRecentChangesLinkedRepository
+import cc.thbwiki.reader.data.special.SpecialRedirectResolver
+import cc.thbwiki.reader.data.special.SpecialRevisionResolver
+import cc.thbwiki.reader.data.special.SpecialSiteInfoRepository
+import cc.thbwiki.reader.data.template.TemplateBrowserRepository
+import cc.thbwiki.reader.data.template.TemplateInspectionReport
+import cc.thbwiki.reader.data.watchlist.WatchlistRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
 
 data class LoadedArticle(
     val summary: WikiPageSummary,
@@ -81,7 +129,14 @@ data class LoadedArticle(
     val revisionSnapshot: ArticleRevisionSnapshot? = null,
     val isEmptyTalkPage: Boolean = false,
     val isFlowDefaultTalkNamespace: Boolean = false,
-    val activeQueryParams: Map<String, String> = emptyMap()
+    val isMissingPage: Boolean = false,
+    val activeQueryParams: Map<String, String> = emptyMap(),
+    val contentOrigin: ContentOrigin = ContentOrigin.ONLINE,
+    val revId: Long = summary.revId,
+    val isOfflineSnapshot: Boolean = contentOrigin != ContentOrigin.ONLINE,
+    val offlineSavedAtMs: Long? = null,
+    val offlinePinnedHeroPath: String? = null,
+    val restoredReadingState: OfflineReadingState? = null
 )
 
 class WikiRepository(
@@ -90,79 +145,90 @@ class WikiRepository(
     val preferences: ReaderPreferences,
     val auth: AuthRepository,
     val editor: ArticleEditorRepository = ArticleEditorRepository(api, auth, InMemoryEditorDraftStore()),
-    val extraApi: UserProfileExtraApi = UserProfileExtraApi(api.okHttpClient),
+    val templateBrowser: TemplateBrowserRepository = TemplateBrowserRepository(api),
+    val editorIntelligence: EditorIntelligenceRepository = EditorIntelligenceRepository(
+        apiClient = api,
+        staticFallbackProvider = { templateBrowser.fetchLightweightStaticSchema(it) }
+    ),
+    val editorWorkflow: EditorWorkflowRepository = EditorWorkflowRepository(api, auth),
+    val formEdit: ThbFormEditRepository = ThbFormEditRepository(api),
+    val parserFunctionDocs: ParserFunctionDocRepository = ParserFunctionDocRepository(api),
+    val scribuntoConsole: ScribuntoConsoleRepository = ScribuntoConsoleRepository(api, auth),
+    override val extraApi: UserProfileExtraApi = UserProfileExtraApi(api.okHttpClient),
     val thbAchievements: ThbAchievementsApi = ThbAchievementsApi(api.okHttpClient),
     val watchlist: WatchlistRepository = WatchlistRepository(api, auth),
+    val notifications: NotificationsRepository = NotificationsRepository(api, auth),
+    val specialDirectory: SpecialDirectoryRepository = SpecialDirectoryRepository(api),
+    val specialLogs: SpecialLogRepository = SpecialLogRepository(api),
+    val specialSiteInfo: SpecialSiteInfoRepository = SpecialSiteInfoRepository(api),
+    val specialRevisions: SpecialRevisionResolver = SpecialRevisionResolver(api, extraApi),
+    val specialRedirect: SpecialRedirectResolver = SpecialRedirectResolver(api, specialRevisions),
+    val specialMediaAndFeed: SpecialMediaAndFeedRepository = SpecialMediaAndFeedRepository(api),
+    val specialQueryPages: SpecialQueryPageRepository = SpecialQueryPageRepository(api),
+    val specialRecentChangesLinked: SpecialRecentChangesLinkedRepository = SpecialRecentChangesLinkedRepository(api),
+    val specialPageInfo: SpecialPageInfoRepository = SpecialPageInfoRepository(api),
+    val specialCiteThisPage: SpecialCiteThisPageRepository = SpecialCiteThisPageRepository(api),
+    val specialCommunityRankings: SpecialCommunityRankingsRepository = SpecialCommunityRankingsRepository(api),
     val userSettings: UserSettingsCoordinator = UserSettingsCoordinator(
         gateway = WikiAccountPreferencesApi(api, auth),
         authSessionState = auth.sessionState,
         localPreferences = preferences
-    )
-) {
-    private data class CachedFullArticle(
-        val article: LoadedArticle,
-        val cachedAtMs: Long
-    )
-
-    private val articleCacheLock = Any()
-    private val articleCache = object : LinkedHashMap<String, CachedFullArticle>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedFullArticle>?): Boolean {
-            return size > MAX_CACHED_ARTICLES
-        }
-    }
+    ),
+    val hotCat: HotCatRepository = HotCatRepository(
+        apiClient = api,
+        editorRepository = editor,
+        intelligenceRepository = editorIntelligence,
+        authRepository = auth
+    ),
+    val offlineArticles: OfflineArticleRepository = OfflineArticleRepository(
+        store = InMemoryOfflineArticleStore(),
+        api = api
+    ),
+    private val connectivityChecker: NetworkConnectivityChecker = NetworkConnectivityChecker { true }
+) : HomeFeedGateway,
+    ExploreFeedGateway,
+    LibraryGateway,
+    SearchGateway,
+    UserProfileGateway,
+    ArticleGateway,
+    ArticleEditorGateway,
+    CreatePageGateway {
     private val categoryPoolCache = mutableMapOf<String, List<String>>()
-    private val recentRandomDraws = mutableMapOf<String, ArrayDeque<String>>()
+    private val smwPropertyValuesCache = ConcurrentHashMap<String, List<String>>()
+    private val subjectSemanticPropsCache = ConcurrentHashMap<String, List<SubjectSemanticProperty>>()
 
-    private data class CachedUserProfile(
-        val profile: LoadedUserProfile,
-        val cachedAtMs: Long
+    init {
+        templateBrowser.setExtraParserFunctionsProvider {
+            val bundle = parserFunctionDocs.status.value.cachedBundle
+            if (bundle == null) {
+                emptySet()
+            } else {
+                buildSet {
+                    for (entry in bundle.entries) {
+                        val canonical = entry.canonicalName.trim().removePrefix("#").lowercase()
+                        if (canonical.isNotEmpty()) add(canonical)
+                        for (alias in entry.aliases) {
+                            val clean = alias.trim().removePrefix("#").lowercase()
+                            if (clean.isNotEmpty()) add(clean)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private val articleLoader = WikiArticleLoader(
+        api = api,
+        getCachedCategoryTitles = { category, limit -> getCachedCategoryTitles(category, limit) },
+        recordHistory = { summary -> recordHistory(summary) },
+        offlineArticles = offlineArticles,
+        connectivityChecker = connectivityChecker
     )
 
-    private val userProfileCacheLock = Any()
-    private val userProfileCache = object : LinkedHashMap<String, CachedUserProfile>(12, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedUserProfile>?): Boolean {
-            return size > MAX_CACHED_PROFILES
-        }
-    }
-
-    @Volatile
-    private var cachedSiteStats: Pair<WikiSiteUserStats, Long>? = null
-
-    companion object {
-        private const val MAX_CACHED_ARTICLES = 12
-        private const val ARTICLE_CACHE_TTL_MS = 15L * 60L * 1000L
-        private const val MAX_CACHED_PROFILES = 10
-        private const val PROFILE_CACHE_TTL_MS = 5L * 60L * 1000L
-        private const val SITE_STATS_CACHE_TTL_MS = 10L * 60L * 1000L
-    }
-
-    private fun normalizeArticleCacheKey(title: String): String =
-        cc.thbwiki.reader.data.model.WikiTargetRef.parse(title).pageTitle.trim().replace(' ', '_')
-
-    private fun getCachedArticle(title: String): LoadedArticle? = synchronized(articleCacheLock) {
-        val key = normalizeArticleCacheKey(title)
-        if (key.isBlank()) return null
-        val entry = articleCache[key] ?: return null
-        if (System.currentTimeMillis() - entry.cachedAtMs > ARTICLE_CACHE_TTL_MS) {
-            articleCache.remove(key)
-            return null
-        }
-        entry.article
-    }
-
-    private fun putCachedArticle(title: String, article: LoadedArticle) = synchronized(articleCacheLock) {
-        val key = normalizeArticleCacheKey(title)
-        if (key.isNotBlank()) {
-            articleCache[key] = CachedFullArticle(article = article, cachedAtMs = System.currentTimeMillis())
-        }
-    }
-
-    fun evictArticleCache(title: String) = synchronized(articleCacheLock) {
-        val key = normalizeArticleCacheKey(title)
-        if (key.isNotBlank()) {
-            articleCache.remove(key)
-        }
-    }
+    private val communityAndProfile = WikiCommunityAndProfileRepository(
+        api = api,
+        auth = auth
+    )
 
     private val wideHeroSeedTitles = listOf(
         // Mainline & spin-off official games
@@ -190,7 +256,7 @@ class WikiRepository(
         "エロ", "r-18", "r18", "痴女", "凌辱", "催眠", "調教", "调教", "hentai", "性交", "触手", "姦", "縄戯"
     )
 
-    fun isSafeDiscoveryTitle(title: String): Boolean {
+    override fun isSafeDiscoveryTitle(title: String): Boolean {
         if (title.isBlank()) return false
         if (title.startsWith("THBWiki:") || title.startsWith("分类:") || title.contains("/")) return false
         val lower = title.lowercase()
@@ -220,15 +286,17 @@ class WikiRepository(
         return fetched
     }
 
-    fun observeHistory(): Flow<List<HistoryEntity>> = dao.observeHistory()
-    fun observeFavorites(): Flow<List<FavoriteEntity>> = dao.observeFavorites()
-    fun observeIsFavorite(title: String): Flow<Boolean> = dao.observeIsFavorite(title)
-    fun observeSearchHistory(): Flow<List<SearchHistoryEntity>> = dao.observeSearchHistory()
+    // --- Local reading history, favorites & search history ---
 
-    suspend fun clearHistory() = dao.clearHistory()
-    suspend fun clearSearchHistory() = dao.clearSearchHistory()
+    override fun observeHistory(): Flow<List<HistoryEntity>> = dao.observeHistory()
+    override fun observeFavorites(): Flow<List<FavoriteEntity>> = dao.observeFavorites()
+    override fun observeIsFavorite(title: String): Flow<Boolean> = dao.observeIsFavorite(title)
+    override fun observeSearchHistory(): Flow<List<SearchHistoryEntity>> = dao.observeSearchHistory()
 
-    suspend fun toggleFavorite(summary: WikiPageSummary, currentlyFav: Boolean) {
+    override suspend fun clearHistory() = dao.clearHistory()
+    override suspend fun clearSearchHistory() = dao.clearSearchHistory()
+
+    override suspend fun toggleFavorite(summary: WikiPageSummary, currentlyFav: Boolean) {
         if (currentlyFav) {
             dao.deleteFavorite(summary.title)
         } else {
@@ -258,7 +326,9 @@ class WikiRepository(
         )
     }
 
-    suspend fun fetchHomePortalSnapshot(): HomePortalSnapshot =
+    // --- Home portal, discovery, explore & search ---
+
+    override suspend fun fetchHomePortalSnapshot(): HomePortalSnapshot =
         runCatching {
             val html = api.fetchPageHtml("首页")
             val parsed = WikiHtmlParser.parseHomePortal(html)
@@ -274,15 +344,15 @@ class WikiRepository(
 
     suspend fun fetchHomePortal(): HomePortalData = fetchHomePortalSnapshot().portal
 
-    suspend fun fetchFeaturedPages(titles: List<String>): List<WikiPageSummary> {
+    override suspend fun fetchFeaturedPages(titles: List<String>): List<WikiPageSummary> {
         val fetched = api.fetchPageSummaries(titles, thumbSize = 480)
         val byTitle = fetched.associateBy { it.title }
         return titles.mapNotNull { t -> byTitle[t] } + fetched.filterNot { it.title in titles }
     }
 
-    suspend fun fetchCuratedHeroArtworks(
-        extraTitles: List<String> = emptyList(),
-        excludeUrls: Set<String> = emptySet()
+    override suspend fun fetchCuratedHeroArtworks(
+        extraTitles: List<String>,
+        excludeUrls: Set<String>
     ): List<String> = coroutineScope {
         runCatching {
             val dynamicTitlesDef = async {
@@ -314,10 +384,10 @@ class WikiRepository(
      * Samples diverse official Touhou characters across the full THBWiki character roster
      * (`分类:官方角色`) instead of a small hardcoded subset.
      */
-    suspend fun fetchRandomWanderCharacters(
-        count: Int = 5,
-        excludeTitles: Set<String> = emptySet(),
-        fallbackTitles: List<String> = emptyList()
+    override suspend fun fetchRandomWanderCharacters(
+        count: Int,
+        excludeTitles: Set<String>,
+        fallbackTitles: List<String>
     ): List<WikiPageSummary> = runCatching {
         val roster = getCachedCategoryTitles("官方角色", limit = 200)
         val pool = (roster + fallbackTitles).distinct()
@@ -334,8 +404,8 @@ class WikiRepository(
      * Picks a broad, high-variety spotlight item for the 巡礼 card across official works,
      * characters, print publications, music CDs, and illustrated wiki pages.
      */
-    suspend fun fetchRandomSpotlightPage(
-        excludeTitles: Set<String> = emptySet()
+    override suspend fun fetchRandomSpotlightPage(
+        excludeTitles: Set<String>
     ): WikiPageSummary? = runCatching {
         val dynamicCat = listOf("官方角色", "官方游戏", "官方出版物", "官方音乐CD").random()
         val catPool = getCachedCategoryTitles(dynamicCat, limit = 160)
@@ -348,10 +418,10 @@ class WikiRepository(
             ?: summaries.randomOrNull()
     }.getOrNull()
 
-    suspend fun loadMoreCategoryMembers(categoryTitle: String, continueToken: String): CategoryMembersPage =
+    override suspend fun loadMoreCategoryMembers(categoryTitle: String, continueToken: String): CategoryMembersPage =
         api.fetchCategoryMembersDetailed(categoryTitle, limit = 80, continueToken = continueToken)
 
-    suspend fun fetchRecentChanges(limit: Int = 18): List<RecentChangeItem> =
+    override suspend fun fetchRecentChanges(limit: Int): List<RecentChangeItem> =
         api.fetchRecentChanges(limit)
 
     suspend fun fetchRecentChangesPage(
@@ -365,10 +435,10 @@ class WikiRepository(
         bypassCache = true
     )
 
-    suspend fun fetchPageRevisions(
+    override suspend fun fetchPageRevisions(
         title: String,
-        continueToken: String? = null,
-        limit: Int = 30
+        continueToken: String?,
+        limit: Int
     ): PageRevisionsPage = api.fetchPageRevisions(
         title = title,
         limit = limit,
@@ -376,104 +446,10 @@ class WikiRepository(
         bypassCache = true
     )
 
-    /**
-     * Renders any historical revision (`oldid`) natively via `action=parse&oldid=<revId>` +
-     * [WikiHtmlParser], bypassing live article caches & reading history so snapshots stay isolated.
-     */
-    suspend fun loadArticleRevision(
-        oldId: Long,
-        fallbackTitle: String = "",
-        suppliedSnapshot: ArticleRevisionSnapshot? = null
-    ): LoadedArticle = coroutineScope {
-        require(oldId > 0L) { "无效的修订版本号" }
-        val parseDeferred = async {
-            api.fetchFullPageParseByOldId(oldId = oldId, fallbackTitle = fallbackTitle)
-        }
-        val needsMetaFetch = suppliedSnapshot == null ||
-            suppliedSnapshot.user.isBlank() ||
-            suppliedSnapshot.timestampIso.isBlank()
-        val metaDeferred = if (needsMetaFetch) {
-            async { runCatching { api.fetchRevisionSnapshotMeta(oldId) }.getOrNull() }
-        } else null
-
-        val parse = parseDeferred.await()
-        val fetchedMeta = metaDeferred?.await()
-        val canonicalTitle = parse.title.ifBlank { suppliedSnapshot?.title ?: fallbackTitle }
-        val nsId = fetchedMeta?.namespace?.takeIf { it != 0 }
-            ?: suppliedSnapshot?.namespace?.takeIf { it != 0 }
-            ?: WikiNamespaceMapper.resolveNamespaceId(canonicalTitle)
-        val ns = WikiNamespace.fromId(nsId)
-
-        val chartsById = if (parse.html.contains("srf-jqplot") && canonicalTitle.isNotBlank()) {
-            runCatching {
-                val headHtml = api.fetchPageHeadHtml(canonicalTitle)
-                withContext(Dispatchers.Default) {
-                    api.parseJqPlotCharts(headHtml).associateBy { it.chartId }
-                }
-            }.getOrDefault(emptyMap())
-        } else {
-            emptyMap()
-        }
-
-        val parsedPage = WikiHtmlParser.parse(
-            html = parse.html,
-            apiSections = parse.sections,
-            chartsById = chartsById
-        )
-
-        val resolvedSnapshot = ArticleRevisionSnapshot(
-            title = canonicalTitle,
-            revId = parse.revId.takeIf { it > 0L } ?: oldId,
-            parentId = suppliedSnapshot?.parentId?.takeIf { it > 0L }
-                ?: fetchedMeta?.parentId
-                ?: suppliedSnapshot?.parentId
-                ?: 0L,
-            namespace = nsId,
-            user = suppliedSnapshot?.user?.takeIf { it.isNotBlank() } ?: fetchedMeta?.user.orEmpty(),
-            userId = suppliedSnapshot?.userId?.takeIf { it > 0 } ?: fetchedMeta?.userId ?: 0,
-            timestampIso = suppliedSnapshot?.timestampIso?.takeIf { it.isNotBlank() }
-                ?: fetchedMeta?.timestampIso.orEmpty(),
-            comment = suppliedSnapshot?.comment?.takeIf { it.isNotBlank() } ?: fetchedMeta?.comment.orEmpty(),
-            sizeBytes = suppliedSnapshot?.sizeBytes ?: fetchedMeta?.sizeBytes,
-            sizeDiff = suppliedSnapshot?.sizeDiff ?: fetchedMeta?.sizeDiff,
-            isMinor = suppliedSnapshot?.isMinor ?: fetchedMeta?.isMinor ?: false,
-            isNewPage = suppliedSnapshot?.isNewPage ?: fetchedMeta?.isNewPage ?: false,
-            tags = suppliedSnapshot?.tags?.ifEmpty { fetchedMeta?.tags.orEmpty() } ?: fetchedMeta?.tags.orEmpty()
-        )
-
-        val summary = WikiPageSummary(
-            pageId = parse.pageId,
-            title = canonicalTitle,
-            displayTitle = parse.displayTitle.ifBlank { canonicalTitle },
-            namespace = nsId,
-            categories = parse.categories,
-            hiddenCategories = parse.hiddenCategories,
-            revId = resolvedSnapshot.revId
-        )
-
-        val rawSections = parsedPage.tocSections.ifEmpty { parse.sections }
-        val effectiveTocSections = parsedPage.tocMaxLevel?.let { maxLvl ->
-            rawSections.filter { it.htmlLevel <= maxLvl }.ifEmpty { rawSections }
-        } ?: rawSections
-
-        LoadedArticle(
-            summary = summary,
-            namespace = ns,
-            sections = effectiveTocSections,
-            leadBlocks = parsedPage.leadBlocks,
-            parsedSections = parsedPage.sections,
-            navboxes = parsedPage.navboxes,
-            footnotes = parsedPage.footnotes,
-            anchorTargets = parsedPage.anchorTargets,
-            tocMaxLevel = parsedPage.tocMaxLevel,
-            revisionSnapshot = resolvedSnapshot
-        )
-    }
-
     suspend fun fetchRandomTitle(): String? =
         api.fetchRandomTitles(1).firstOrNull()
 
-    suspend fun fetchRandomKeywords(limit: Int = 10): List<String> =
+    override suspend fun fetchRandomKeywords(limit: Int): List<String> =
         runCatching {
             api.fetchRandomTitles(limit + 6)
                 .map { it.trim() }
@@ -486,9 +462,9 @@ class WikiRepository(
      * Samples official Touhou works across 分类:官方游戏, 分类:官方出版物, and 分类:官方音乐CD
      * so the top Exhibition Carousel extends beyond the 2-4 static homepage highlights.
      */
-    suspend fun fetchOfficialExhibitionWorks(
-        count: Int = 7,
-        excludeTitles: Set<String> = emptySet()
+    override suspend fun fetchOfficialExhibitionWorks(
+        count: Int,
+        excludeTitles: Set<String>
     ): List<Pair<String, WikiPageSummary>> = coroutineScope {
         runCatching {
             val gamesDef = async { getCachedCategoryTitles("官方游戏", limit = 100) }
@@ -521,9 +497,9 @@ class WikiRepository(
      * combining uniform MediaWiki random pages with rotating THBWiki category samples so
      * users continually discover diverse characters, music, works, circles, and lore.
      */
-    suspend fun fetchHomeDiscoveryBatch(
-        count: Int = 6,
-        excludeTitles: Set<String> = emptySet()
+    override suspend fun fetchHomeDiscoveryBatch(
+        count: Int,
+        excludeTitles: Set<String>
     ): List<WikiPageSummary> = coroutineScope {
         runCatching {
             val randomDef = async {
@@ -555,18 +531,14 @@ class WikiRepository(
         }.getOrDefault(emptyList())
     }
 
-    suspend fun searchPrefix(prefix: String): List<String> =
+    override suspend fun searchPrefix(prefix: String): List<String> =
         api.searchPrefix(prefix, limit = 10)
 
-    private val smwPropertyValuesCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
-    private val subjectSemanticPropsCache =
-        java.util.concurrent.ConcurrentHashMap<String, List<cc.thbwiki.reader.data.model.SubjectSemanticProperty>>()
-
-    suspend fun searchFullText(
+    override suspend fun searchFullText(
         query: String,
-        offset: Int = 0,
-        namespaces: String = "0|506|508|512",
-        titleOnly: Boolean = false
+        offset: Int,
+        namespaces: String,
+        titleOnly: Boolean
     ): List<SearchResultItem> {
         if (offset == 0 && query.isNotBlank()) {
             dao.upsertSearchQuery(SearchHistoryEntity(query.trim(), System.currentTimeMillis()))
@@ -592,10 +564,10 @@ class WikiRepository(
         }
     }
 
-    suspend fun executeSmwSearch(spec: cc.thbwiki.reader.data.model.SmwQuerySpec): cc.thbwiki.reader.data.model.SmwQueryResponse {
+    override suspend fun executeSmwSearch(spec: SmwQuerySpec): SmwQueryResponse {
         val askQuery = spec.toAskQueryString()
         if (askQuery.isBlank()) {
-            return cc.thbwiki.reader.data.model.SmwQueryResponse(
+            return SmwQueryResponse(
                 items = emptyList(),
                 nextOffset = null,
                 queryTimeSec = null,
@@ -605,14 +577,14 @@ class WikiRepository(
         return api.executeSmwAsk(askQuery)
     }
 
-    suspend fun browseSmwProperties(search: String = "", limit: Int = 40): List<String> {
+    override suspend fun browseSmwProperties(search: String, limit: Int): List<String> {
         return runCatching { api.browseSmwProperties(search, limit) }.getOrDefault(emptyList())
     }
 
-    suspend fun browseSmwPropertyValues(
+    override suspend fun browseSmwPropertyValues(
         property: String,
-        search: String = "",
-        limit: Int = 24
+        search: String,
+        limit: Int
     ): List<String> {
         val cacheKey = "${property.trim()}|${search.trim().lowercase()}"
         smwPropertyValuesCache[cacheKey]?.let { return it }
@@ -625,9 +597,7 @@ class WikiRepository(
         return fetched
     }
 
-    suspend fun fetchSubjectSemanticProperties(
-        title: String
-    ): List<cc.thbwiki.reader.data.model.SubjectSemanticProperty> {
+    override suspend fun fetchSubjectSemanticProperties(title: String): List<SubjectSemanticProperty> {
         val key = title.trim().substringBefore("#")
         if (key.isBlank()) return emptyList()
         subjectSemanticPropsCache[key]?.let { return it }
@@ -644,27 +614,27 @@ class WikiRepository(
         return loadExploreCategoryPage(tabIndex, continueToken = null).first
     }
 
-    suspend fun loadExploreCategoryPage(
+    override suspend fun loadExploreCategoryPage(
         tabIndex: Int,
-        continueToken: String? = null,
-        limit: Int = 24
+        continueToken: String?,
+        limit: Int
     ): Pair<List<WikiPageSummary>, String?> {
         return when (tabIndex) {
-            0 -> api.fetchCategoryMembersWithSummaries("官方角色", limit = limit, continueToken = continueToken, thumbSize = 320)
-            1 -> api.fetchCategoryMembersWithSummaries("官方游戏", limit = limit, continueToken = continueToken, thumbSize = 320)
-            2 -> api.fetchCategoryMembersWithSummaries("原曲", limit = limit, continueToken = continueToken, thumbSize = 320)
-            3 -> api.fetchCategoryMembersWithSummaries("官方出版物", limit = limit, continueToken = continueToken, thumbSize = 320)
-            4 -> api.fetchNamespacePagesWithSummaries(508, limit = limit, continueToken = continueToken, thumbSize = 320)
-            5 -> api.fetchNamespacePagesWithSummaries(512, limit = limit, continueToken = continueToken, thumbSize = 320)
-            6 -> api.fetchCategoryMembersWithSummaries("同人社团", limit = limit, continueToken = continueToken, thumbSize = 320)
-            else -> api.fetchCategoryMembersWithSummaries("同人专辑", limit = limit, continueToken = continueToken, thumbSize = 320)
+            0 -> api.fetchCategoryMembersWithSummaries("官方角色", limit = limit, continueToken = continueToken, thumbSize = 320, randomizeStart = true)
+            1 -> api.fetchCategoryMembersWithSummaries("官方游戏", limit = limit, continueToken = continueToken, thumbSize = 320, randomizeStart = true)
+            2 -> api.fetchCategoryMembersWithSummaries("原曲", limit = limit, continueToken = continueToken, thumbSize = 320, randomizeStart = true)
+            3 -> api.fetchCategoryMembersWithSummaries("官方出版物", limit = limit, continueToken = continueToken, thumbSize = 320, randomizeStart = true)
+            4 -> api.fetchRandomNamespacePagesWithSummaries(508, limit = limit, continueToken = continueToken, thumbSize = 320)
+            5 -> api.fetchRandomNamespacePagesWithSummaries(512, limit = limit, continueToken = continueToken, thumbSize = 320)
+            6 -> api.fetchCategoryMembersWithSummaries("同人社团", limit = limit, continueToken = continueToken, thumbSize = 320, randomizeStart = true)
+            else -> api.fetchCategoryMembersWithSummaries("同人专辑", limit = limit, continueToken = continueToken, thumbSize = 320, randomizeStart = true)
         }
     }
 
-    suspend fun searchExploreCategory(
+    override suspend fun searchExploreCategory(
         tabIndex: Int,
         query: String,
-        limit: Int = 24
+        limit: Int
     ): List<WikiPageSummary> {
         val clean = query.trim()
         if (clean.isBlank()) return emptyList()
@@ -682,987 +652,485 @@ class WikiRepository(
         return api.fetchPageSummaries(titles.distinct(), thumbSize = 360)
     }
 
-    /**
-     * Loads a full article using namespace-aware routing and whole-page caching:
-     * - NS 506 (附带文档), NS 508 (游戏对话), NS 512 (歌词): Server `action=parse` HTML pipeline first
-     *   (reusing unified `table.tt-table` parsing for lists, notices, scene figures, Ruby, footnotes,
-     *   behavior switches, and `jaw`/`zhw`), falling back to hardened [WikiDslParsers] only on failure.
-     * - NS 14 (分类): Falls back to native `list=categorymembers` directory view when `action=parse`
-     *   returns `missingtitle` for a bodyless category that still contains subcategories or pages.
-     * - NS 0 & others: Concurrent page summary + full-page `action=parse` + SMW properties -> Jsoup AST.
-     */
-    suspend fun loadArticle(
+    // --- Article & revision loading (delegated to WikiArticleLoader) ---
+
+    override fun evictArticleCache(title: String) = articleLoader.evictArticleCache(title)
+
+    override fun observeArticleLoad(
         rawTitle: String,
-        forceRefresh: Boolean = false,
-        extraQueryParams: Map<String, String> = emptyMap()
-    ): LoadedArticle = coroutineScope {
-        val targetRef = WikiTargetRef.parse(rawTitle)
-        val requestedTitle = targetRef.pageTitle.ifBlank { rawTitle.trim() }
-        val explicitFragment = targetRef.fragment
-        val mergedQueryParams = WikiQueryParams.sanitizeApiParseExtraParams(
-            targetRef.queryParams + extraQueryParams
-        )
-        val hasDynamicQuery = mergedQueryParams.isNotEmpty()
+        forceRefresh: Boolean,
+        extraQueryParams: Map<String, String>
+    ): Flow<LoadedArticle> = articleLoader.observeArticleLoad(rawTitle, forceRefresh, extraQueryParams)
 
-        // Generic interception for MediaWiki Special:RandomInCategory / 特殊:分类内随机/<Category>
-        // and Special:Random / 特殊:随机页面 (THBWiki blocks direct Special: scrape with HTTP 468).
-        val randomSpecial = parseRandomSpecialTarget(requestedTitle)
+    override suspend fun loadArticle(
+        rawTitle: String,
+        forceRefresh: Boolean,
+        extraQueryParams: Map<String, String>
+    ): LoadedArticle = articleLoader.loadArticle(rawTitle, forceRefresh, extraQueryParams)
 
-        // Dynamic `#urlget` pages MUST bypass static article cache reads/writes so parameterized states
-        // never hit or pollute the parameterless static cache.
-        if (randomSpecial == null && !hasDynamicQuery) {
-            if (forceRefresh) {
-                evictArticleCache(requestedTitle)
-            } else {
-                getCachedArticle(requestedTitle)?.let { cached ->
-                    recordHistory(cached.summary)
-                    return@coroutineScope cached.copy(
-                        initialAnchor = explicitFragment ?: cached.summary.redirectFragment
-                    )
-                }
-            }
-        }
+    override suspend fun loadArticleRevision(
+        oldId: Long,
+        fallbackTitle: String,
+        suppliedSnapshot: ArticleRevisionSnapshot?
+    ): LoadedArticle = articleLoader.loadArticleRevision(oldId, fallbackTitle, suppliedSnapshot)
 
-        val (title, randomCategory) = if (randomSpecial != null) {
-            val picked = pickRandomPageForSpecial(randomSpecial)
-                ?: throw IllegalStateException(
-                    if (randomSpecial.isNotBlank()) "分类「$randomSpecial」内暂无可抽取词条"
-                    else "暂无可抽取的随机词条"
-                )
-            picked to randomSpecial
-        } else {
-            requestedTitle to null
-        }
+    override suspend fun hasOfflineSnapshot(rawTitle: String): Boolean =
+        offlineArticles.isOfflineSaved(rawTitle)
 
-        // Decoupled Family A fast-path: bypass 5,000-row `#urlget` HTML generation for event-works directories
-        cc.thbwiki.reader.data.directory.eventworks.EventWorksDirectoryPlugin.tryLoadNativeArticle(
-            requestedTitle = title,
-            queryParams = mergedQueryParams,
-            explicitFragment = explicitFragment,
-            api = api
-        )?.let { nativeEventArticle ->
-            if (!hasDynamicQuery) {
-                putCachedArticle(nativeEventArticle.summary.title, nativeEventArticle)
-            }
-            recordHistory(nativeEventArticle.summary)
-            return@coroutineScope nativeEventArticle
-        }
+    override fun isNetworkAvailable(): Boolean = connectivityChecker.isOnline()
 
-        val guessedNsId = guessNamespaceFromTitle(title)
-        val isLikelyCategory = guessedNsId == 14
+    override fun observeIsOffline(rawTitle: String): Flow<Boolean> =
+        offlineArticles.observeIsOffline(rawTitle)
 
-        // Overlap summary + full-page parse + SMW in a single RTT across all namespaces (including TT NS 506/508/512)
-        val summaryDeferred = async {
-            runCatching { api.fetchPageSummaries(listOf(title), thumbSize = 600).firstOrNull() }.getOrNull()
-        }
-        val speculativeParseDeferred: Deferred<Result<ThbWikiApiClient.FullPageParseResponse>> =
-            async { runCatching { api.fetchFullPageParse(title, extraQueryParams = mergedQueryParams) } }
-        val speculativeSmwDeferred: Deferred<List<SmwProperty>> =
-            async { api.fetchSmwProperties(title) }
-        val speculativeCatDeferred: Deferred<CategoryMembersPage?>? =
-            if (isLikelyCategory) {
-                async { runCatching { api.fetchCategoryMembersDetailed(title) }.getOrNull() }
-            } else null
-
-        val initialSummary = summaryDeferred.await()
-        val resolvedTitle = initialSummary?.title ?: title
-        val ns = WikiNamespace.fromId(
-            initialSummary?.namespace ?: guessedNsId
+    override suspend fun saveArticleOffline(
+        rawTitle: String,
+        readingState: OfflineReadingState?
+    ): OfflineSaveResult =
+        offlineArticles.saveArticleFromNetwork(
+            rawTitle = rawTitle,
+            pinMode = OfflinePinMode.MANUAL,
+            cachedBundleProvider = { title -> articleLoader.getCachedOfflineBundle(title) },
+            readingState = readingState
         )
 
-        val result = when (ns) {
-            WikiNamespace.DIALOGUE,
-            WikiNamespace.LYRICS,
-            WikiNamespace.OMAKETXT -> loadTtNamespaceArticleWithFallback(
-                resolvedTitle = resolvedTitle,
-                requestedTitle = title,
-                explicitFragment = explicitFragment,
-                initialSummary = initialSummary,
-                ns = ns,
-                extraQueryParams = mergedQueryParams,
-                speculativeParseDeferred = speculativeParseDeferred,
-                speculativeSmwDeferred = speculativeSmwDeferred,
-                speculativeCatDeferred = speculativeCatDeferred
-            )
-            else -> loadStandardArticle(
-                resolvedTitle = resolvedTitle,
-                requestedTitle = title,
-                explicitFragment = explicitFragment,
-                initialSummary = initialSummary,
-                ns = ns,
-                extraQueryParams = mergedQueryParams,
-                speculativeParseDeferred = speculativeParseDeferred,
-                speculativeSmwDeferred = speculativeSmwDeferred,
-                speculativeCatDeferred = speculativeCatDeferred
-            )
-        }.let { loaded ->
-            loaded.copy(
-                randomSourceCategory = randomCategory ?: loaded.randomSourceCategory,
-                activeQueryParams = mergedQueryParams
-            )
-        }
-
-        // Cache whole article under canonical title ONLY for static parameterless pages (skip empty talk
-        // pages and dynamic `#urlget` parameterized states so static caches are never polluted).
-        if (!result.isEmptyTalkPage) {
-            if (!hasDynamicQuery) {
-                val cacheEntry = result.copy(
-                    initialAnchor = null,
-                    randomSourceCategory = null,
-                    activeQueryParams = emptyMap()
-                )
-                putCachedArticle(result.summary.title, cacheEntry)
-                if (randomCategory == null && !requestedTitle.equals(result.summary.title, ignoreCase = true)) {
-                    putCachedArticle(requestedTitle, cacheEntry)
-                }
-            }
-            recordHistory(result.summary)
-        }
-        result
+    override suspend fun deleteOfflineArticle(rawTitle: String) {
+        offlineArticles.deleteArticle(rawTitle)
     }
 
-    private suspend fun loadTtNamespaceArticleWithFallback(
-        resolvedTitle: String,
-        requestedTitle: String,
-        explicitFragment: String?,
-        initialSummary: WikiPageSummary?,
-        ns: WikiNamespace,
-        extraQueryParams: Map<String, String> = emptyMap(),
-        speculativeParseDeferred: Deferred<Result<ThbWikiApiClient.FullPageParseResponse>>?,
-        speculativeSmwDeferred: Deferred<List<SmwProperty>>?,
-        speculativeCatDeferred: Deferred<CategoryMembersPage?>?
-    ): LoadedArticle {
-        val primaryResult = try {
-            Result.success(
-                loadStandardArticle(
-                    resolvedTitle = resolvedTitle,
-                    requestedTitle = requestedTitle,
-                    explicitFragment = explicitFragment,
-                    initialSummary = initialSummary,
-                    ns = ns,
-                    extraQueryParams = extraQueryParams,
-                    speculativeParseDeferred = speculativeParseDeferred,
-                    speculativeSmwDeferred = speculativeSmwDeferred,
-                    speculativeCatDeferred = speculativeCatDeferred
-                )
-            )
-        } catch (ce: kotlinx.coroutines.CancellationException) {
-            throw ce
-        } catch (t: Throwable) {
-            Result.failure(t)
-        }
+    override suspend fun saveOfflineReadingState(rawTitle: String, state: OfflineReadingState) =
+        offlineArticles.saveReadingState(rawTitle, state)
 
-        val parsedArticle = primaryResult.getOrNull()
-        val hasRenderableContent = parsedArticle != null && (
-            parsedArticle.leadBlocks.isNotEmpty() ||
-                parsedArticle.parsedSections.any { it.blocks.isNotEmpty() }
-            )
-        if (hasRenderableContent) {
-            return parsedArticle!!
-        }
+    override suspend fun getOfflineReadingState(rawTitle: String): OfflineReadingState? =
+        offlineArticles.getReadingState(rawTitle)
 
-        // Only fall back to hardened raw wikitext DSL parser when server action=parse fails or yields no blocks
-        val fallback = runCatching {
-            loadDslFallbackArticle(
-                resolvedTitle = resolvedTitle,
-                explicitFragment = explicitFragment,
-                initialSummary = initialSummary,
-                ns = ns
-            )
-        }.getOrNull()
-        if (fallback != null) {
-            return fallback
-        }
+    override fun observeOfflineArticles(): Flow<List<OfflineArticleMetadata>> =
+        offlineArticles.observeOfflineArticles()
 
-        return parsedArticle ?: throw primaryResult.exceptionOrNull()!!
-    }
+    override fun observeOfflineTotalBytes(): Flow<Long> =
+        offlineArticles.observeTotalBytes()
 
-    private suspend fun loadDslFallbackArticle(
-        resolvedTitle: String,
-        explicitFragment: String?,
-        initialSummary: WikiPageSummary?,
-        ns: WikiNamespace
-    ): LoadedArticle? {
-        val (realTitle, raw) = api.fetchRawWikitext(resolvedTitle)
-        return when (ns) {
-            WikiNamespace.DIALOGUE -> {
-                if (!WikiDslParsers.isDialogueDsl(raw)) return null
-                val summary = (initialSummary ?: WikiPageSummary(title = realTitle, namespace = 508))
-                    .copy(title = realTitle, displayTitle = realTitle.removePrefix("游戏对话:"))
-                val doc = withContext(Dispatchers.Default) {
-                    WikiDslParsers.parseDialogue(summary.displayTitle, raw)
-                }
-                LoadedArticle(
-                    summary = summary,
-                    namespace = ns,
-                    dialogueDoc = doc,
-                    initialAnchor = explicitFragment ?: initialSummary?.redirectFragment
-                )
-            }
-            WikiNamespace.LYRICS -> {
-                if (!WikiDslParsers.isLyricsDsl(raw)) return null
-                val summary = (initialSummary ?: WikiPageSummary(title = realTitle, namespace = 512))
-                    .copy(title = realTitle, displayTitle = realTitle.removePrefix("歌词:"))
-                val doc = withContext(Dispatchers.Default) {
-                    WikiDslParsers.parseLyrics(summary.displayTitle, raw)
-                }
-                LoadedArticle(
-                    summary = summary,
-                    namespace = ns,
-                    lyricsDoc = doc,
-                    initialAnchor = explicitFragment ?: initialSummary?.redirectFragment
-                )
-            }
-            WikiNamespace.OMAKETXT -> {
-                if (!WikiDslParsers.isOmakeDsl(raw)) return null
-                val summary = (initialSummary ?: WikiPageSummary(title = realTitle, namespace = 506))
-                    .copy(title = realTitle, displayTitle = realTitle.removePrefix("附带文档:"))
-                val doc = withContext(Dispatchers.Default) {
-                    WikiDslParsers.parseOmake(summary.displayTitle, raw)
-                }
-                LoadedArticle(
-                    summary = summary,
-                    namespace = ns,
-                    omakeDoc = doc,
-                    initialAnchor = explicitFragment ?: initialSummary?.redirectFragment
-                )
-            }
-            else -> null
-        }
-    }
+    override suspend fun deleteOfflineArticles(rawTitles: List<String>): OrphanGcResult =
+        offlineArticles.deleteArticles(rawTitles)
 
-    /**
-     * Parses MediaWiki random special page targets:
-     * - `特殊:分类内随机/<Category>` or `Special:RandomInCategory/<Category>` -> returns `<Category>`
-     * - `特殊:随机页面` or `Special:Random` -> returns `""` (site-wide random)
-     * - Anything else -> returns `null`
-     */
-    private fun parseRandomSpecialTarget(rawTitle: String): String? {
-        val normalized = rawTitle.trim().replace('_', ' ')
-        val randomInCatPrefixes = listOf(
-            "特殊:分类内随机/",
-            "特殊:随机分类内页面/",
-            "Special:RandomInCategory/",
-            "Special:Randomincategory/"
-        )
-        for (prefix in randomInCatPrefixes) {
-            if (normalized.startsWith(prefix, ignoreCase = true)) {
-                val cat = normalized.substring(prefix.length).trim().trim('/')
-                if (cat.isNotBlank()) return cat
-            }
-        }
-        if (normalized.equals("特殊:随机页面", ignoreCase = true) ||
-            normalized.equals("Special:Random", ignoreCase = true) ||
-            normalized.equals("Special:RandomPage", ignoreCase = true)
-        ) {
-            return ""
-        }
-        return null
-    }
+    override suspend fun clearAllOfflineArticles() =
+        offlineArticles.clearAll()
 
-    private suspend fun pickRandomPageForSpecial(categoryName: String): String? {
-        if (categoryName.isBlank()) {
-            return api.fetchRandomTitles(1).firstOrNull()
-        }
-        val pool = getCachedCategoryTitles(categoryName, limit = 500)
-        if (pool.isEmpty()) return null
-        val recent = recentRandomDraws.getOrPut(categoryName) { ArrayDeque() }
-        val candidates = pool.filterNot { it in recent }.ifEmpty {
-            recent.clear()
-            pool
-        }
-        val picked = candidates.random()
-        recent.addLast(picked)
-        val maxRemember = (pool.size / 2).coerceIn(1, 24)
-        while (recent.size > maxRemember) {
-            recent.removeFirst()
-        }
-        return picked
-    }
+    override suspend fun runOfflineGc(): OrphanGcResult =
+        offlineArticles.runGarbageCollection()
 
-    private suspend fun loadStandardArticle(
-        resolvedTitle: String,
-        requestedTitle: String,
-        explicitFragment: String?,
-        initialSummary: WikiPageSummary?,
-        ns: WikiNamespace,
-        extraQueryParams: Map<String, String> = emptyMap(),
-        speculativeParseDeferred: Deferred<Result<ThbWikiApiClient.FullPageParseResponse>>? = null,
-        speculativeSmwDeferred: Deferred<List<SmwProperty>>? = null,
-        speculativeCatDeferred: Deferred<CategoryMembersPage?>? = null
-    ): LoadedArticle = coroutineScope {
-        val isCategoryRequest = ns.id == 14 ||
-            resolvedTitle.startsWith("分类:") ||
-            resolvedTitle.startsWith("Category:", ignoreCase = true) ||
-            requestedTitle.startsWith("分类:") ||
-            requestedTitle.startsWith("Category:", ignoreCase = true)
-
-        val parse = try {
-            speculativeParseDeferred?.await()?.getOrThrow()
-                ?: api.fetchFullPageParse(resolvedTitle, extraQueryParams = extraQueryParams)
-        } catch (e: MediaWikiApiException) {
-            if (isCategoryRequest && e.code.equals("missingtitle", ignoreCase = true)) {
-                val normalizedCatTitle = when {
-                    resolvedTitle.startsWith("分类:") -> resolvedTitle
-                    resolvedTitle.startsWith("Category:", ignoreCase = true) ->
-                        "分类:${resolvedTitle.substring(9).trim()}"
-                    requestedTitle.startsWith("分类:") -> requestedTitle
-                    requestedTitle.startsWith("Category:", ignoreCase = true) ->
-                        "分类:${requestedTitle.substring(9).trim()}"
-                    else -> "分类:$resolvedTitle"
-                }
-                val catMembers = speculativeCatDeferred?.await()
-                    ?: runCatching { api.fetchCategoryMembersDetailed(normalizedCatTitle) }.getOrNull()
-                if (catMembers != null && (
-                        catMembers.subcategories.isNotEmpty() ||
-                            catMembers.pages.isNotEmpty() ||
-                            catMembers.files.isNotEmpty()
-                        )
-                ) {
-                    speculativeSmwDeferred?.cancel()
-                    val catShortName = normalizedCatTitle.removePrefix("分类:").removePrefix("Category:")
-                    val countSummary = buildList {
-                        if (catMembers.subcategories.isNotEmpty()) add("${catMembers.subcategories.size} 个子分类")
-                        if (catMembers.pages.isNotEmpty()) {
-                            add("${catMembers.pages.size}${if (catMembers.nextContinue != null) "+" else ""} 篇词条")
-                        }
-                        if (catMembers.files.isNotEmpty()) add("${catMembers.files.size} 个媒体文件")
-                    }.joinToString(" · ")
-                    val summary = (initialSummary ?: WikiPageSummary(
-                        title = normalizedCatTitle,
-                        displayTitle = normalizedCatTitle,
-                        namespace = WikiNamespace.CATEGORY.id
-                    )).copy(
-                        title = normalizedCatTitle,
-                        displayTitle = normalizedCatTitle,
-                        namespace = WikiNamespace.CATEGORY.id,
-                        description = countSummary.ifBlank { "分类「$catShortName」成员索引" }
-                    )
-                    return@coroutineScope LoadedArticle(
-                        summary = summary,
-                        namespace = WikiNamespace.CATEGORY,
-                        leadBlocks = listOf(
-                            WikiBlock.Callout(
-                                title = "分类成员浏览",
-                                text = "分类「$catShortName」尚未撰写说明正文，已自动载入该分类下的子分类与词条索引。",
-                                tone = "info"
-                            )
-                        ),
-                        categoryMembers = catMembers,
-                        initialAnchor = explicitFragment ?: initialSummary?.redirectFragment
-                    )
-                }
-            }
-            val isTalkMissing = e.code.equals("missingtitle", ignoreCase = true) && (
-                WikiNamespaceMapper.isTalkTitle(resolvedTitle) ||
-                    WikiNamespaceMapper.isTalkTitle(requestedTitle) ||
-                    WikiNamespaceMapper.isTalkNamespace(ns.id)
-                )
-            if (isTalkMissing) {
-                speculativeSmwDeferred?.cancel()
-                speculativeCatDeferred?.cancel()
-                val pair = WikiNamespaceMapper.resolvePair(resolvedTitle)
-                    ?: WikiNamespaceMapper.resolvePair(requestedTitle)
-                val talkTitle = pair?.talkTitle ?: resolvedTitle
-                val talkNsId = pair?.talkNamespaceId ?: WikiNamespaceMapper.resolveNamespaceId(talkTitle)
-                val isFlowDefault = pair?.isFlowDefaultTalk
-                    ?: WikiNamespaceMapper.isFlowDefaultTalkNamespace(talkNsId)
-                val summary = WikiPageSummary(
-                    pageId = 0,
-                    title = talkTitle,
-                    displayTitle = talkTitle,
-                    namespace = talkNsId,
-                    description = "暂无讨论记录"
-                )
-                return@coroutineScope LoadedArticle(
-                    summary = summary,
-                    namespace = WikiNamespace.fromId(talkNsId),
-                    isEmptyTalkPage = true,
-                    isFlowDefaultTalkNamespace = isFlowDefault
-                )
-            }
-            throw e
-        }
-        val canonicalTitle = parse.title.ifBlank { resolvedTitle }
-        val sameAsRequested = canonicalTitle.equals(requestedTitle.replace('_', ' '), ignoreCase = true)
-
-        val smwDeferred = if (speculativeSmwDeferred != null && sameAsRequested) {
-            speculativeSmwDeferred
-        } else {
-            speculativeSmwDeferred?.cancel()
-            async { api.fetchSmwProperties(canonicalTitle) }
-        }
-
-        val isCategory = ns.id == 14 ||
-            canonicalTitle.startsWith("分类:") ||
-            canonicalTitle.startsWith("Category:", ignoreCase = true)
-        val catDeferred = if (isCategory) {
-            if (speculativeCatDeferred != null && sameAsRequested) {
-                speculativeCatDeferred
-            } else {
-                speculativeCatDeferred?.cancel()
-                async { runCatching { api.fetchCategoryMembersDetailed(canonicalTitle) }.getOrNull() }
-            }
-        } else {
-            speculativeCatDeferred?.cancel()
-            null
-        }
-
-        val chartsDeferred: Deferred<Map<String, WikiBlock.StatChart>>? = if (parse.html.contains("srf-jqplot")) {
-            async {
-                runCatching {
-                    val headHtml = api.fetchPageHeadHtml(canonicalTitle)
-                    withContext(Dispatchers.Default) {
-                        api.parseJqPlotCharts(headHtml).associateBy { it.chartId }
-                    }
-                }.getOrDefault(emptyMap())
-            }
-        } else null
-
-        val mergedCategories = parse.categories.ifEmpty { initialSummary?.categories.orEmpty() }
-        val disambigDeferred = if (
-            cc.thbwiki.reader.data.parser.templates.disambiguation.DisambiguationParser
-                .isDisambiguationPage(mergedCategories, parse.html)
-        ) {
-            async {
-                runCatching {
-                    val renderedHtml = api.fetchRenderedPageHtml(canonicalTitle)
-                    withContext(Dispatchers.Default) {
-                        cc.thbwiki.reader.data.parser.templates.disambiguation.DisambiguationParser
-                            .parseRenderedHtml(renderedHtml)
-                    }
-                }.getOrNull()
-            }
-        } else null
-
-        val chartsById = chartsDeferred?.await().orEmpty()
-        val parsedPage = WikiHtmlParser.parse(
-            html = parse.html,
-            apiSections = parse.sections,
-            chartsById = chartsById,
-            queryParams = extraQueryParams
-        )
-        val smw = smwDeferred.await()
-        val catMembers = catDeferred?.await()
-        val disambigBlock = disambigDeferred?.await()
-
-        val finalLeadBlocks = if (disambigBlock != null) {
-            listOf(disambigBlock) + parsedPage.leadBlocks
-        } else {
-            parsedPage.leadBlocks
-        }
-        val finalAnchorTargets = if (disambigBlock != null && parsedPage.anchorTargets.isNotEmpty()) {
-            parsedPage.anchorTargets.mapValues { (_, target) ->
-                if (target is WikiAnchorTarget.LeadBlock) {
-                    target.copy(blockIndex = target.blockIndex + 1)
-                } else {
-                    target
-                }
-            }
-        } else {
-            parsedPage.anchorTargets
-        }
-
-        val effectiveRevId = if ((initialSummary?.revId ?: 0L) > 0L) initialSummary!!.revId else parse.revId
-        val resolvedNsId = initialSummary?.namespace
-            ?: WikiNamespaceMapper.resolveNamespaceId(canonicalTitle)
-        val detectedThumbRating = resolveThumbnailContentRating(
-            initialFileRating = initialSummary?.thumbnailContentRating ?: ContentRatingLevel.NONE,
-            thumbnailUrl = initialSummary?.thumbnailUrl,
-            originalUrl = initialSummary?.originalImageUrl,
-            namespaceId = resolvedNsId,
-            categories = mergedCategories + parse.hiddenCategories,
-            allBlocks = finalLeadBlocks + parsedPage.sections.flatMap { it.blocks }
-        )
-        val summary = (initialSummary ?: WikiPageSummary(
-            pageId = parse.pageId,
-            title = canonicalTitle,
-            displayTitle = parse.displayTitle,
-            namespace = resolvedNsId,
-            thumbnailContentRating = detectedThumbRating,
-            categories = mergedCategories,
-            hiddenCategories = parse.hiddenCategories,
-            revId = effectiveRevId
-        )).copy(
-            pageId = if ((initialSummary?.pageId ?: 0) > 0) initialSummary!!.pageId else parse.pageId,
-            title = canonicalTitle,
-            displayTitle = parse.displayTitle,
-            namespace = resolvedNsId,
-            thumbnailContentRating = detectedThumbRating,
-            categories = mergedCategories,
-            hiddenCategories = parse.hiddenCategories,
-            revId = effectiveRevId,
-            redirectedFrom = if (!requestedTitle.equals(canonicalTitle, ignoreCase = true)) requestedTitle else null
+    override suspend fun syncFavoritesOfflineIncremental(
+        favoriteTitles: List<String>,
+        onProgress: ((completed: Int, total: Int) -> Unit)?
+    ): OfflineBatchSyncSummary =
+        offlineArticles.syncFavoritesIncremental(
+            favoriteTitles = favoriteTitles,
+            pinMode = OfflinePinMode.FAVORITE_AUTO,
+            cachedBundleProvider = { title -> articleLoader.getCachedOfflineBundle(title) },
+            onProgress = onProgress
         )
 
-        val rawSections = parsedPage.tocSections.ifEmpty { parse.sections }
-        val effectiveTocSections = parsedPage.tocMaxLevel?.let { maxLvl ->
-            rawSections.filter { it.htmlLevel <= maxLvl }.ifEmpty { rawSections }
-        } ?: rawSections
+    override suspend fun syncOutdatedOfflineArticles(
+        onProgress: ((completed: Int, total: Int) -> Unit)?
+    ): OfflineBatchSyncSummary =
+        offlineArticles.syncOutdatedOfflineArticles(onProgress = onProgress)
 
-        LoadedArticle(
-            summary = summary,
-            namespace = ns,
-            sections = effectiveTocSections,
-            leadBlocks = finalLeadBlocks,
-            parsedSections = parsedPage.sections,
-            navboxes = parsedPage.navboxes,
-            footnotes = parsedPage.footnotes,
-            anchorTargets = finalAnchorTargets,
-            smwProperties = smw,
-            categoryMembers = catMembers,
-            initialAnchor = explicitFragment ?: initialSummary?.redirectFragment ?: parse.redirectFragment,
-            tocMaxLevel = parsedPage.tocMaxLevel
+    suspend fun cacheMissingFavoritesOffline(
+        favoriteTitles: List<String>,
+        onProgress: ((completed: Int, total: Int) -> Unit)? = null
+    ): OfflineBatchSyncSummary =
+        offlineArticles.cacheMissingFavorites(
+            favoriteTitles = favoriteTitles,
+            cachedBundleProvider = { title -> articleLoader.getCachedOfflineBundle(title) },
+            onProgress = onProgress
         )
-    }
 
-    private fun resolveThumbnailContentRating(
-        initialFileRating: ContentRatingLevel,
-        thumbnailUrl: String?,
-        originalUrl: String?,
-        namespaceId: Int,
-        categories: List<String>,
-        allBlocks: List<WikiBlock>
-    ): ContentRatingLevel {
-        if (initialFileRating.isRestricted) return initialFileRating
-        if (namespaceId == WikiNamespace.FILE.id) {
-            for (cat in categories) {
-                when {
-                    cat.equals("R18G文件", ignoreCase = true) || cat.equals("R-18G文件", ignoreCase = true) ->
-                        return ContentRatingLevel.R18G
-                    cat.equals("R18文件", ignoreCase = true) || cat.equals("R-18文件", ignoreCase = true) ->
-                        return ContentRatingLevel.R18
-                    cat.equals("R15文件", ignoreCase = true) || cat.equals("R-15文件", ignoreCase = true) ->
-                        return ContentRatingLevel.R15
-                }
-            }
-        }
-        fun normalizeMediaFileName(rawUrl: String?): String {
-            if (rawUrl.isNullOrBlank()) return ""
-            val clean = rawUrl.substringBefore("?").substringAfterLast("/")
-            val decoded = runCatching { java.net.URLDecoder.decode(clean, "UTF-8") }.getOrDefault(clean)
-            // Strip MediaWiki thumb width prefixes like `200px-` or `420px-`
-            return decoded
-                .replace(Regex("^\\d+px-", RegexOption.IGNORE_CASE), "")
-                .replace(' ', '_')
-                .lowercase()
-        }
-        val candidates = listOfNotNull(thumbnailUrl, originalUrl)
-            .map { normalizeMediaFileName(it) }
-            .filter { it.isNotBlank() }
-            .distinct()
-        if (candidates.isEmpty()) return ContentRatingLevel.NONE
+    // --- Community, discussions, user profiles & member directory (delegated) ---
 
-        fun matchesCandidate(url: String?): Boolean {
-            val normalized = normalizeMediaFileName(url)
-            if (normalized.isBlank()) return false
-            return candidates.any { cand ->
-                normalized == cand || normalized.contains(cand) || cand.contains(normalized)
-            }
-        }
-
-        fun inspectGalleryImage(img: cc.thbwiki.reader.data.model.GalleryImage): ContentRatingLevel? {
-            if (!img.contentRating.isRestricted) return null
-            if (matchesCandidate(img.thumbnailUrl) || matchesCandidate(img.fullUrl)) {
-                return img.contentRating
-            }
-            return null
-        }
-
-        for (block in allBlocks) {
-            when (block) {
-                is WikiBlock.Infobox -> {
-                    if (block.imageContentRating.isRestricted && matchesCandidate(block.imageUrl)) {
-                        return block.imageContentRating
-                    }
-                }
-                is WikiBlock.ImageFigure -> {
-                    inspectGalleryImage(block.image)?.let { return it }
-                }
-                is WikiBlock.Gallery -> {
-                    block.items.firstNotNullOfOrNull { inspectGalleryImage(it) }?.let { return it }
-                }
-                is WikiBlock.MultiImageRow -> {
-                    block.items.firstNotNullOfOrNull { inspectGalleryImage(it) }?.let { return it }
-                }
-                is WikiBlock.MediaShowcase -> {
-                    block.images.firstNotNullOfOrNull { inspectGalleryImage(it) }?.let { return it }
-                }
-                is WikiBlock.WorkCard -> {
-                    if (block.coverContentRating.isRestricted && matchesCandidate(block.coverUrl)) {
-                        return block.coverContentRating
-                    }
-                }
-                is WikiBlock.VolumeInfoCatalog -> {
-                    block.volumes.firstNotNullOfOrNull { vol ->
-                        vol.coverImage?.let { inspectGalleryImage(it) }
-                    }?.let { return it }
-                }
-                is WikiBlock.DataTable -> {
-                    for (row in block.rows) {
-                        for (cell in row) {
-                            cell.images.firstNotNullOfOrNull { inspectGalleryImage(it) }?.let { return it }
-                        }
-                    }
-                }
-                else -> Unit
-            }
-        }
-        return ContentRatingLevel.NONE
-    }
-
-    suspend fun loadComments(
+    override suspend fun loadComments(
         pageId: Int,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean
     ): Pair<List<FlowThreadComment>, List<FlowThreadComment>> =
-        api.fetchFlowThreadComments(pageId, bypassCache = forceRefresh)
+        communityAndProfile.loadComments(pageId, forceRefresh)
 
-    /**
-     * Posts a new FlowThread comment or replies to an existing [parentPostId] on [pageId].
-     * Requires an active authenticated THBWiki session and syncs global auth state if expired.
-     */
-    suspend fun postComment(
+    suspend fun loadSitewideComments(
+        limit: Int,
+        offset: Int,
+        forceRefresh: Boolean
+    ): SitewideFlowThreadPage =
+        communityAndProfile.loadSitewideComments(limit = limit, offset = offset, forceRefresh = forceRefresh)
+
+    override suspend fun postComment(
         pageId: Int,
         content: String,
-        parentPostId: String? = null
-    ): Result<Unit> {
-        if (!auth.isLoggedIn) {
-            return Result.failure(
-                MediaWikiApiException("notloggedin", "请先登录 THBWiki 账号后再发表评论")
-            )
-        }
-        return try {
-            api.postFlowThreadComment(
-                pageId = pageId,
-                content = content,
-                parentPostId = parentPostId,
-                useWikitext = false
-            )
-            Result.success(Unit)
-        } catch (e: MediaWikiApiException) {
-            if (e.code.equals("notloggedin", ignoreCase = true) ||
-                e.code.equals("assertuserfailed", ignoreCase = true)
-            ) {
-                auth.handleSessionExpired()
-            }
-            Result.failure(e)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Result.failure(e)
-        }
-    }
+        parentPostId: String?
+    ): Result<Unit> = communityAndProfile.postComment(pageId, content, parentPostId)
 
-    /**
-     * Replies to a StructuredDiscussions (`Extension:Flow`) topic or specific post,
-     * automatically acquiring and retrying the CSRF token on `badtoken`.
-     */
-    suspend fun postFlowReply(
+    override suspend fun postFlowReply(
         topicPage: String,
         replyToId: String,
         content: String
-    ): Result<Unit> {
-        if (!auth.isLoggedIn) {
-            return Result.failure(
-                MediaWikiApiException("notloggedin", "请先登录 THBWiki 账号后再参与讨论")
-            )
-        }
-        return try {
-            auth.executeWithCsrfRetry(requireAuthenticated = true) { csrfToken ->
-                api.postFlowReply(
-                    topicPage = topicPage,
-                    replyToId = replyToId,
-                    content = content,
-                    csrfToken = csrfToken
-                )
-            }
-            Result.success(Unit)
-        } catch (e: MediaWikiApiException) {
-            if (e.code.equals("notloggedin", ignoreCase = true) ||
-                e.code.equals("assertuserfailed", ignoreCase = true)
-            ) {
-                auth.handleSessionExpired()
-            }
-            Result.failure(e)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Result.failure(e)
-        }
-    }
+    ): Result<Unit> = communityAndProfile.postFlowReply(topicPage, replyToId, content)
 
-    /**
-     * Starts a new StructuredDiscussions (`Extension:Flow`) topic on a Flow board,
-     * automatically acquiring and retrying the CSRF token on `badtoken`.
-     */
-    suspend fun createFlowTopic(
+    override suspend fun createFlowTopic(
         boardPage: String,
         topicTitle: String,
         content: String
-    ): Result<Unit> {
-        if (!auth.isLoggedIn) {
-            return Result.failure(
-                MediaWikiApiException("notloggedin", "请先登录 THBWiki 账号后再发起话题")
-            )
-        }
-        return try {
-            auth.executeWithCsrfRetry(requireAuthenticated = true) { csrfToken ->
-                api.createFlowTopic(
-                    boardPage = boardPage,
-                    topicTitle = topicTitle,
-                    content = content,
-                    csrfToken = csrfToken
-                )
-            }
-            Result.success(Unit)
-        } catch (e: MediaWikiApiException) {
-            if (e.code.equals("notloggedin", ignoreCase = true) ||
-                e.code.equals("assertuserfailed", ignoreCase = true)
-            ) {
-                auth.handleSessionExpired()
-            }
-            Result.failure(e)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Throwable) {
-            Result.failure(e)
-        }
-    }
+    ): Result<Unit> = communityAndProfile.createFlowTopic(boardPage, topicTitle, content)
 
-    private val flowAuthorBadgeCache =
-        java.util.concurrent.ConcurrentHashMap<String, cc.thbwiki.reader.data.parser.templates.flow.FlowAuthorBadge>()
-
-    /**
-     * Loads the next batch of topics on a StructuredDiscussions (`Extension:Flow`) board,
-     * and enriches paginated posts with THBWiki user avatars & achievement titles in a single batch call.
-     */
-    suspend fun loadMoreFlowTopics(
+    override suspend fun loadMoreFlowTopics(
         boardPage: String,
         offset: String?,
         offsetId: String?,
-        sortBy: String = "updated",
-        limit: Int = 10
-    ): Result<cc.thbwiki.reader.data.parser.templates.flow.FlowTopicPageResult> =
-        withContext(Dispatchers.Default) {
-            try {
-                val json = api.fetchFlowTopicListJson(
-                    boardPage = boardPage,
-                    offset = offset,
-                    offsetId = offsetId,
-                    sortBy = sortBy,
-                    limit = limit
-                )
-                val parsed = cc.thbwiki.reader.data.parser.templates.flow.FlowTopicListJsonParser.parse(json)
-                val allAuthors = cc.thbwiki.reader.data.parser.templates.flow.FlowTopicListJsonParser
-                    .collectNonAnonymousAuthors(parsed.topics)
-                val missingAuthors = allAuthors.filter { !flowAuthorBadgeCache.containsKey(it) }
-                if (missingAuthors.isNotEmpty()) {
-                    // Chunk in groups of 25 to keep GET URL length compact
-                    for (chunk in missingAuthors.chunked(25)) {
-                        runCatching {
-                            val html = api.fetchFlowAuthorBadgesHtml(chunk)
-                            if (!html.isNullOrBlank()) {
-                                val resolved = cc.thbwiki.reader.data.parser.templates.flow.FlowTopicListJsonParser
-                                    .parseAuthorBadgesHtml(html, chunk)
-                                resolved.forEach { (name, badge) ->
-                                    flowAuthorBadgeCache[name] = badge
-                                }
-                            }
-                        }
-                    }
-                }
-                val enrichedTopics = cc.thbwiki.reader.data.parser.templates.flow.FlowTopicListJsonParser
-                    .enrichTopicsWithAuthorBadges(parsed.topics, flowAuthorBadgeCache)
-                Result.success(parsed.copy(topics = enrichedTopics))
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                Result.failure(e)
-            }
-        }
+        sortBy: String,
+        limit: Int
+    ): Result<FlowTopicPageResult> =
+        communityAndProfile.loadMoreFlowTopics(boardPage, offset, offsetId, sortBy, limit)
 
-    private fun getCachedUserProfile(username: String): LoadedUserProfile? = synchronized(userProfileCacheLock) {
-        val key = WikiUserIdentity.normalizeUsername(username).lowercase()
-        if (key.isBlank()) return null
-        val entry = userProfileCache[key] ?: return null
-        if (System.currentTimeMillis() - entry.cachedAtMs > PROFILE_CACHE_TTL_MS) {
-            userProfileCache.remove(key)
-            return null
-        }
-        entry.profile
-    }
+    fun evictUserProfileCache(username: String) = communityAndProfile.evictUserProfileCache(username)
 
-    private fun putCachedUserProfile(username: String, profile: LoadedUserProfile) = synchronized(userProfileCacheLock) {
-        val key = WikiUserIdentity.normalizeUsername(username).lowercase()
-        if (key.isNotBlank()) {
-            userProfileCache[key] = CachedUserProfile(profile = profile, cachedAtMs = System.currentTimeMillis())
-        }
-    }
-
-    fun evictUserProfileCache(username: String) = synchronized(userProfileCacheLock) {
-        val key = WikiUserIdentity.normalizeUsername(username).lowercase()
-        if (key.isNotBlank()) {
-            userProfileCache.remove(key)
-        }
-    }
-
-    /**
-     * Loads a native THBWiki user profile concurrently:
-     * 1. User metadata (`list=users`, editcount/registration/groups/gender)
-     * 2. Recent contributions (`list=usercontribs`, limit=30)
-     * 3. User intro page (`用户:<name>`) parsed into native [WikiBlock] AST
-     *
-     * Safely distinguishes registered users, IP editors, and anonymous/masked FlowThread guests.
-     */
-    suspend fun loadUserProfile(
+    override suspend fun loadUserProfile(
         rawUsername: String,
-        initialUserId: Int = 0,
-        forceRefresh: Boolean = false
-    ): LoadedUserProfile = coroutineScope {
-        val normalized = WikiUserIdentity.normalizeUsername(rawUsername)
-        val initialKind = WikiUserIdentity.classifyInitial(normalized, initialUserId)
+        initialUserId: Int,
+        forceRefresh: Boolean
+    ): LoadedUserProfile = communityAndProfile.loadUserProfile(rawUsername, initialUserId, forceRefresh)
 
-        if (initialKind == WikiUserAccountKind.ANONYMOUS_GUEST) {
-            return@coroutineScope LoadedUserProfile(
-                userInfo = WikiUserInfo(
-                    userId = 0,
-                    username = normalized.ifBlank { "匿名访客" },
-                    accountKind = WikiUserAccountKind.ANONYMOUS_GUEST
-                ),
-                contributions = emptyList(),
-                contributionsContinue = null,
-                userPageState = UserPageContentState.NotCreated
-            )
-        }
-
-        if (forceRefresh) {
-            evictUserProfileCache(normalized)
-        } else {
-            getCachedUserProfile(normalized)?.let { return@coroutineScope it }
-        }
-
-        val userInfoDeferred = async {
-            runCatching { api.fetchUserInfo(normalized) }
-        }
-        val contribsDeferred = async {
-            runCatching { api.fetchUserContributions(normalized, limit = 30) }
-        }
-        val userPageDeferred = async {
-            loadUserIntroPageState(normalized)
-        }
-
-        val infoResult = userInfoDeferred.await()
-        val contribsResult = contribsDeferred.await()
-        val userPageState = userPageDeferred.await()
-
-        // If both metadata and contributions failed due to connectivity, surface the network error
-        if (infoResult.isFailure && contribsResult.isFailure && userPageState is UserPageContentState.Error) {
-            throw infoResult.exceptionOrNull()!!
-        }
-
-        val rawInfo = infoResult.getOrElse {
-            WikiUserInfo(
-                userId = initialUserId.coerceAtLeast(0),
-                username = normalized,
-                accountKind = initialKind
-            )
-        }
-        val mergedUserId = if (rawInfo.userId > 0) rawInfo.userId else initialUserId.coerceAtLeast(0)
-        val finalInfo = if (rawInfo.accountKind == WikiUserAccountKind.MISSING && mergedUserId > 0) {
-            rawInfo.copy(userId = mergedUserId, accountKind = WikiUserAccountKind.REGISTERED)
-        } else {
-            rawInfo.copy(userId = mergedUserId)
-        }
-
-        val contribsPage = contribsResult.getOrDefault(UserContributionsPage())
-        val loaded = LoadedUserProfile(
-            userInfo = finalInfo,
-            contributions = contribsPage.items,
-            contributionsContinue = contribsPage.nextContinue,
-            userPageState = userPageState
-        )
-
-        if (infoResult.isSuccess || contribsResult.isSuccess) {
-            putCachedUserProfile(normalized, loaded)
-        }
-        loaded
-    }
-
-    suspend fun loadMoreUserContributions(
+    override suspend fun loadMoreUserContributions(
         rawUsername: String,
         continueToken: String,
-        limit: Int = 30
-    ): UserContributionsPage {
-        val normalized = WikiUserIdentity.normalizeUsername(rawUsername)
-        return api.fetchUserContributions(
-            username = normalized,
-            limit = limit,
-            continueToken = continueToken
-        )
-    }
+        limit: Int
+    ): UserContributionsPage =
+        communityAndProfile.loadMoreUserContributions(rawUsername, continueToken, limit)
 
-    suspend fun fetchSiteUserStats(forceRefresh: Boolean = false): WikiSiteUserStats {
-        val now = System.currentTimeMillis()
-        if (!forceRefresh) {
-            cachedSiteStats?.let { (stats, ts) ->
-                if (now - ts <= SITE_STATS_CACHE_TTL_MS) return stats
-            }
-        }
-        val fetched = api.fetchSiteUserStats()
-        if (fetched.totalUsers > 0 || fetched.activeUsers > 0 || fetched.adminCount > 0) {
-            cachedSiteStats = fetched to now
-        }
-        return fetched
-    }
+    override suspend fun loadUserExtras(rawUsername: String, forceRefresh: Boolean): UserProfileExtras =
+        extraApi.loadUserExtras(rawUsername = rawUsername, forceRefresh = forceRefresh)
+
+    override suspend fun loadUserWikiPage(rawUsername: String, forceRefresh: Boolean): UserPageContentState =
+        extraApi.loadUserWikiPage(rawUsername = rawUsername, forceRefresh = forceRefresh)
+
+    override suspend fun fetchSiteUserStats(forceRefresh: Boolean): WikiSiteUserStats =
+        communityAndProfile.fetchSiteUserStats(forceRefresh)
 
     suspend fun fetchMemberDirectory(
         prefix: String = "",
         filter: MemberDirectoryFilter = MemberDirectoryFilter.ACTIVE,
         continueFrom: String? = null,
         limit: Int = 30
-    ): WikiMemberDirectoryPage = api.fetchAllUsers(
-        prefix = prefix,
-        group = filter.augroup,
-        activeOnly = filter.activeOnly,
-        withEditsOnly = filter.withEditsOnly,
-        continueFrom = continueFrom,
-        limit = limit
-    )
+    ): WikiMemberDirectoryPage =
+        communityAndProfile.fetchMemberDirectory(prefix, filter, continueFrom, limit)
 
-    private suspend fun loadUserIntroPageState(username: String): UserPageContentState {
-        val targetTitle = "用户:$username"
-        return try {
-            val parse = api.fetchFullPageParse(targetTitle)
-            val parsedPage = WikiHtmlParser.parse(
-                html = parse.html,
-                apiSections = parse.sections
-            )
-            val loaded = UserPageContentState.Loaded(
-                pageTitle = parse.title.ifBlank { targetTitle },
-                displayTitle = parse.displayTitle.ifBlank { targetTitle },
-                leadBlocks = parsedPage.leadBlocks,
-                sections = parsedPage.sections,
-                footnotes = parsedPage.footnotes,
-                categories = parse.categories
-            )
-            if (loaded.hasRenderableContent) loaded else UserPageContentState.NotCreated
-        } catch (e: MediaWikiApiException) {
-            if (e.code.equals("missingtitle", ignoreCase = true) ||
-                e.code.equals("invalidtitle", ignoreCase = true)
-            ) {
-                UserPageContentState.NotCreated
-            } else {
-                UserPageContentState.Error(
-                    NetworkErrorFormatter.format(e, "用户页").toCompactMessage()
-                )
-            }
-        } catch (e: Throwable) {
-            UserPageContentState.Error(
-                NetworkErrorFormatter.format(e, "用户页").toCompactMessage()
-            )
-        }
+    // --- Narrow gateway delegations for ViewModels ---
+
+    override val authRepository: AuthRepository
+        get() = auth
+
+    override val hotCatRepository: HotCatRepository
+        get() = hotCat
+
+    override val authSessionState: StateFlow<AuthSessionState>
+        get() = auth.sessionState
+
+    override val resolvedAchievementTitleDisplay: StateFlow<String?>
+        get() = userSettings.resolvedAchievementTitleDisplay
+
+    override val unreadNotificationsCount: StateFlow<Int>
+        get() = notifications.unreadCount
+
+    override val watchedStates: StateFlow<Map<String, Boolean>>
+        get() = watchlist.watchedStates
+
+    override val readingDisplayDefaults: StateFlow<ReadingDisplayDefaultsSnapshot>
+        get() = userSettings.readingDisplayDefaults
+
+    override val editorDefaults: StateFlow<EditorDefaultsSnapshot>
+        get() = userSettings.editorDefaults
+
+    override val fontScale: Flow<Float>
+        get() = preferences.fontScale
+
+    override val themeSeedIndex: Flow<Int>
+        get() = preferences.themeSeedIndex
+
+    override val themeMode: Flow<Int>
+        get() = preferences.themeMode
+
+    override val linkOpenMode: Flow<Int>
+        get() = preferences.linkOpenMode
+
+    override val linkModeFabEnabled: Flow<Boolean>
+        get() = preferences.linkModeFabEnabled
+
+    override val linkModeFabXFraction: Flow<Float>
+        get() = preferences.linkModeFabXFraction
+
+    override val linkModeFabYFraction: Flow<Float>
+        get() = preferences.linkModeFabYFraction
+
+    override val headingWeightOffset: Flow<Int>
+        get() = preferences.headingWeightOffset
+
+    override val bodyWeightOffset: Flow<Int>
+        get() = preferences.bodyWeightOffset
+
+    override val immersiveThemeEnabled: Flow<Boolean>
+        get() = preferences.immersiveThemeEnabled
+
+    override val localEditorPreferences: Flow<LocalEditorPreferences>
+        get() = preferences.localEditorPreferences
+
+    override val savedSmwPresets: Flow<List<SavedSmwPreset>>
+        get() = preferences.savedSmwPresets
+
+    override suspend fun saveSmwPreset(preset: SavedSmwPreset) =
+        preferences.saveSmwPreset(preset)
+
+    override suspend fun deleteSmwPreset(presetId: String) =
+        preferences.deleteSmwPreset(presetId)
+
+    override suspend fun setFontScale(scale: Float) =
+        preferences.setFontScale(scale)
+
+    override suspend fun setThemeSeedIndex(index: Int) =
+        preferences.setThemeSeedIndex(index)
+
+    override suspend fun setThemeMode(mode: Int) =
+        preferences.setThemeMode(mode)
+
+    override suspend fun setHeadingWeightOffset(offset: Int) =
+        preferences.setHeadingWeightOffset(offset)
+
+    override suspend fun setBodyWeightOffset(offset: Int) =
+        preferences.setBodyWeightOffset(offset)
+
+    override suspend fun setImmersiveThemeEnabled(enabled: Boolean) =
+        preferences.setImmersiveThemeEnabled(enabled)
+
+    override suspend fun setLinkOpenMode(mode: Int) =
+        preferences.setLinkOpenMode(mode)
+
+    override suspend fun setLinkModeFabEnabled(enabled: Boolean) =
+        preferences.setLinkModeFabEnabled(enabled)
+
+    override suspend fun setLinkModeFabPosition(xFraction: Float, yFraction: Float) =
+        preferences.setLinkModeFabPosition(xFraction, yFraction)
+
+    override suspend fun updateLocalEditorPreferences(
+        transform: (LocalEditorPreferences) -> LocalEditorPreferences
+    ) = preferences.updateLocalEditorPreferences(transform)
+
+    override suspend fun checkCreatePagePreflight(title: String): CreatePagePreflightResult =
+        editorWorkflow.checkCreatePagePreflight(title)
+
+    override fun clearCachedWatchStates() = watchlist.clearCachedWatchStates()
+
+    override fun recordLocalWatchState(title: String, watched: Boolean) =
+        watchlist.recordLocalWatchState(title, watched)
+
+    override suspend fun fetchWatchStatus(title: String): Boolean =
+        watchlist.fetchWatchStatus(title)
+
+    override suspend fun watchTitles(titles: List<String>) {
+        watchlist.watchTitles(titles)
     }
 
-    private fun guessNamespaceFromTitle(title: String): Int =
-        WikiNamespaceMapper.resolveNamespaceId(title)
+    override suspend fun unwatchTitles(titles: List<String>) {
+        watchlist.unwatchTitles(titles)
+    }
+
+    override suspend fun loadEditableWikitext(
+        title: String,
+        section: String?,
+        sectionTitle: String?
+    ): LoadedEditableWikitext = editor.loadEditableWikitext(title, section, sectionTitle)
+
+    override fun getCachedPreview(
+        title: String,
+        section: String?,
+        wikitext: String,
+        singleSectionOnly: Boolean
+    ): EditorPreviewResult? {
+        val key = editor.previewCache.buildKey(
+            title = title,
+            section = section,
+            wikitext = wikitext,
+            singleSectionOnly = singleSectionOnly
+        )
+        return editor.previewCache.get(key)
+    }
+
+    override suspend fun previewWikitext(
+        title: String,
+        wikitext: String,
+        section: String?,
+        singleSectionOnly: Boolean,
+        forceRefresh: Boolean
+    ): EditorPreviewResult = editor.previewWikitext(title, wikitext, section, singleSectionOnly, forceRefresh)
+
+    override suspend fun submitEdit(
+        title: String,
+        text: String,
+        summary: String,
+        minor: Boolean,
+        watchlist: String,
+        section: String?,
+        baseTimestamp: String?,
+        startTimestamp: String?,
+        captchaAnswer: EditorCaptchaAnswer?,
+        createOnly: Boolean
+    ): EditSubmitOutcome = editor.submitEdit(
+        title = title,
+        text = text,
+        summary = summary,
+        minor = minor,
+        watchlist = watchlist,
+        section = section,
+        baseTimestamp = baseTimestamp,
+        startTimestamp = startTimestamp,
+        captchaAnswer = captchaAnswer,
+        createOnly = createOnly
+    )
+
+    override suspend fun loadDraft(title: String, section: String?): EditorDraftRecord? =
+        editor.loadDraft(title, section)
+
+    override suspend fun saveDraft(record: EditorDraftRecord) =
+        editor.saveDraft(record)
+
+    override suspend fun deleteDraft(title: String, section: String?) =
+        editor.deleteDraft(title, section)
+
+    override suspend fun getSiteInfo(forceRefresh: Boolean): WikitextSiteInfo =
+        editorIntelligence.getSiteInfo(forceRefresh)
+
+    override suspend fun searchTemplates(query: String, limit: Int): List<TemplateCompletionCandidate> =
+        editorIntelligence.searchTemplates(query, limit)
+
+    override suspend fun suggestTemplateParams(
+        templateName: String,
+        query: String,
+        existingParams: Set<String>
+    ): List<TemplateParamInfo> = editorIntelligence.suggestTemplateParams(templateName, query, existingParams)
+
+    override suspend fun searchWikiLinksAndFiles(
+        query: String,
+        filesOnly: Boolean,
+        limit: Int
+    ): List<WikiLinkSuggestion> = editorIntelligence.searchWikiLinksAndFiles(query, filesOnly, limit)
+
+    override suspend fun searchCategories(query: String, limit: Int): List<CategorySuggestion> =
+        editorIntelligence.searchCategories(query, limit)
+
+    override suspend fun checkLinksExistence(titles: Collection<String>): LinkDiagnosticResult =
+        editorIntelligence.checkLinksExistence(titles)
+
+    override suspend fun compareWithServerPst(
+        title: String,
+        originalText: String,
+        currentText: String,
+        fromRevId: Long,
+        section: String?,
+        isNewPage: Boolean
+    ): ServerCompareDiffResult = editorWorkflow.compareWithServerPst(
+        title = title,
+        originalText = originalText,
+        currentText = currentText,
+        fromRevId = fromRevId,
+        section = section,
+        isNewPage = isNewPage
+    )
+
+    override suspend fun checkRemoteRevisionConflict(
+        title: String,
+        baseRevId: Long
+    ): EditConflictPrecheckResult? = editorWorkflow.checkRemoteRevisionConflict(title, baseRevId)
+
+    override suspend fun prewarmStashEditSilent(
+        title: String,
+        text: String,
+        summary: String,
+        baseRevId: Long,
+        section: String?
+    ) {
+        editorWorkflow.prewarmStashEditSilent(title, text, summary, baseRevId, section)
+    }
+
+    override suspend fun fetchPagePermissionState(
+        title: String,
+        isNewPage: Boolean
+    ): EditorPagePermissionState? = editorWorkflow.fetchPagePermissionState(title, isNewPage)
+
+    override suspend fun fetchRecentUserSummaries(username: String, limit: Int): List<String> =
+        editorWorkflow.fetchRecentUserSummaries(username, limit)
+
+    override suspend fun fetchEditTools(forceRefresh: Boolean): CachedEditToolsSnapshot =
+        editorWorkflow.fetchEditTools(forceRefresh)
+
+    override suspend fun runPreSubmitRiskCheck(
+        title: String,
+        originalWikitext: String,
+        currentWikitext: String,
+        isNewPage: Boolean
+    ): PreSubmitRiskCheckResult = editorWorkflow.runPreSubmitRiskCheck(
+        title = title,
+        originalWikitext = originalWikitext,
+        currentWikitext = currentWikitext,
+        isNewPage = isNewPage
+    )
+
+    override suspend fun uploadImage(
+        filename: String,
+        comment: String,
+        descriptionText: String,
+        mimeType: String,
+        fileBytes: ByteArray,
+        ignoreWarnings: Boolean
+    ): EditorUploadOutcome = editorWorkflow.uploadImage(
+        filename = filename,
+        comment = comment,
+        descriptionText = descriptionText,
+        mimeType = mimeType,
+        fileBytes = fileBytes,
+        ignoreWarnings = ignoreWarnings
+    )
+
+    override suspend fun resolveActiveFormAssist(
+        wikitext: String,
+        pageTitle: String,
+        activeCall: ActiveTemplateCallContext?,
+        cursorOffset: Int?
+    ): ThbActiveFormAssist = formEdit.resolveActiveFormAssist(wikitext, pageTitle, activeCall, cursorOffset)
+
+    override suspend fun suggestConditionalTemplateParams(
+        wikitext: String,
+        pageTitle: String,
+        templateName: String,
+        query: String,
+        existingParams: Set<String>
+    ): List<TemplateParamInfo> = formEdit.suggestConditionalTemplateParams(
+        wikitext = wikitext,
+        pageTitle = pageTitle,
+        templateName = templateName,
+        query = query,
+        existingParams = existingParams
+    )
+
+    override val editorWorkflowRepository: EditorWorkflowRepository
+        get() = editorWorkflow
+
+    override val formEditRepository: ThbFormEditRepository
+        get() = formEdit
+
+    override val parserFunctionDocRepository: ParserFunctionDocRepository
+        get() = parserFunctionDocs
+
+    override val scribuntoConsoleRepository: ScribuntoConsoleRepository
+        get() = scribuntoConsole
+
+    override suspend fun fetchEditorTemplateAnalysis(templateName: String): TemplateInspectionReport? =
+        templateBrowser.fetchEditorTemplateAnalysis(templateName)
+
+    override suspend fun fetchBoilerplateCatalog(forceRefresh: Boolean): CachedBoilerplateCatalog =
+        formEdit.fetchBoilerplateCatalog(forceRefresh)
+
+    override suspend fun fetchBoilerplateContent(fullTitle: String): String? =
+        formEdit.fetchBoilerplateContent(fullTitle)
 }

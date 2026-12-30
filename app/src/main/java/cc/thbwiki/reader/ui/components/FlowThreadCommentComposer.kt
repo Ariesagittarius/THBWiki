@@ -2,6 +2,7 @@ package cc.thbwiki.reader.ui.components
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.CapturedAnimatedVisibility
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -271,12 +272,12 @@ fun FlowThreadCommentComposerBar(
                         }
 
                         // Active reply target banner
-                        AnimatedVisibility(
+                        CapturedAnimatedVisibility(
                             visible = replyTarget != null,
                             enter = wikiExpandTransition(),
                             exit = wikiCollapseTransition()
                         ) {
-                            val target = replyTarget ?: return@AnimatedVisibility
+                            val target = replyTarget ?: return@CapturedAnimatedVisibility
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
@@ -320,7 +321,7 @@ fun FlowThreadCommentComposerBar(
                         }
 
                         // Failure banner (draft preserved!)
-                        AnimatedVisibility(
+                        CapturedAnimatedVisibility(
                             visible = !submitError.isNullOrBlank(),
                             enter = wikiExpandTransition(),
                             exit = wikiCollapseTransition()

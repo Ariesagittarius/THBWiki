@@ -1,6 +1,7 @@
 package cc.thbwiki.reader.data.network
 
 import androidx.compose.runtime.Immutable
+import cc.thbwiki.reader.data.template.TemplateNotFoundException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.serialization.SerializationException
 import java.io.IOException
@@ -186,6 +187,12 @@ object NetworkErrorFormatter {
                 title = "请求被拒绝 (HTTP $httpCode)",
                 reason = "服务器拒绝了本次${targetLabel}请求${if (rawMsg.isNotBlank()) "（${rawMsg.take(80)}）" else ""}。",
                 hint = "请稍后重试，若持续出现可切换网络环境。"
+            )
+
+            root is TemplateNotFoundException -> FriendlyRequestError(
+                title = "未找到对应模板",
+                reason = "服务器（${ThbWikiSiteConfig.PRIMARY_HOST}）上不存在模板「${root.templateName}」，可能尚未创建、已被删除或名称拼写有误。",
+                hint = "请核对模板名称，或前往模板浏览器检索已有模板。"
             )
 
             root is SocketException || root is IOException -> FriendlyRequestError(

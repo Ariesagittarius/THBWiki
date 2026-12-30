@@ -30,6 +30,13 @@ object WikiDslParsers {
         RegexOption.IGNORE_CASE
     )
 
+    private val DIALOGUE_NS_PREFIX = Regex("""^(?:游戏对话|Dialogue)\s*:""", RegexOption.IGNORE_CASE)
+    private val LYRICS_NS_PREFIX = Regex("""^(?:歌词|Lyrics)\s*:""", RegexOption.IGNORE_CASE)
+    private val OMAKE_NS_PREFIX = Regex("""^(?:附带文档|OmakeTxt)\s*:""", RegexOption.IGNORE_CASE)
+    private val STANDALONE_DIALOGUE_SWITCH = Regex("""(?m)^\s*__DIALOGUE__\s*$""")
+    private val STANDALONE_LYRICS_SWITCH = Regex("""(?m)^\s*__LYRICS__\s*$""")
+    private val STANDALONE_OMAKE_SWITCH = Regex("""(?m)^\s*__(?:OMAKETXT|OMAKE)__\s*$""")
+
     fun isDialogueDsl(raw: String): Boolean =
         raw.contains("__DIALOGUE__") || raw.contains("{{对话表")
 
@@ -38,6 +45,38 @@ object WikiDslParsers {
 
     fun isOmakeDsl(raw: String): Boolean =
         raw.contains("__OMAKETXT__") || raw.contains("__OMAKE__")
+
+    /**
+     * Title/namespace-aware DSL detection for contexts (such as Editor Preview) that do not
+     * carry a pre-resolved [cc.thbwiki.reader.data.model.WikiNamespace].
+     *
+     * Regular articles (e.g. character pages embedding `{{对话表...}}` or album pages containing
+     * `lyrics=`) are never hijacked as full-page DSL documents unless they belong to the
+     * corresponding DSL namespace or explicitly declare a standalone behavior switch on its own line.
+     */
+    fun isDialogueDslPage(title: String, raw: String): Boolean {
+        val trimmedTitle = title.trim()
+        if (DIALOGUE_NS_PREFIX.containsMatchIn(trimmedTitle)) {
+            return isDialogueDsl(raw)
+        }
+        return STANDALONE_DIALOGUE_SWITCH.containsMatchIn(raw)
+    }
+
+    fun isLyricsDslPage(title: String, raw: String): Boolean {
+        val trimmedTitle = title.trim()
+        if (LYRICS_NS_PREFIX.containsMatchIn(trimmedTitle)) {
+            return isLyricsDsl(raw)
+        }
+        return STANDALONE_LYRICS_SWITCH.containsMatchIn(raw)
+    }
+
+    fun isOmakeDslPage(title: String, raw: String): Boolean {
+        val trimmedTitle = title.trim()
+        if (OMAKE_NS_PREFIX.containsMatchIn(trimmedTitle)) {
+            return isOmakeDsl(raw)
+        }
+        return STANDALONE_OMAKE_SWITCH.containsMatchIn(raw)
+    }
 
     fun parseDialogue(title: String, rawWikitext: String): DialogueDocument {
         val entries = mutableListOf<DialogueEntry>()

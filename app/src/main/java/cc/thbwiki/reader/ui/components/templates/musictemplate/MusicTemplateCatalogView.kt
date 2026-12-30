@@ -64,7 +64,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -79,6 +78,7 @@ import cc.thbwiki.reader.data.parser.templates.musictemplate.MusicTemplateTrack
 import cc.thbwiki.reader.data.parser.templates.musictemplate.MusicTemplateWorkGroup
 import cc.thbwiki.reader.ui.theme.LocalThbReduceMotion
 import kotlinx.coroutines.launch
+import cc.thbwiki.reader.ui.theme.ThbCodeFontFamily
 
 /**
  * Native Material 3 Expressive renderer for Family C (`音乐名模板目录`).
@@ -391,11 +391,6 @@ fun MusicTemplateCatalogView(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
-                    Text(
-                        text = "点击曲名查看词条 · 点击代码复制",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                    )
                 }
             }
         }
@@ -580,7 +575,7 @@ private fun MusicTemplateWorkGroupBlock(
                             Text(
                                 text = "{{$tpl}}",
                                 style = MaterialTheme.typography.labelSmall.copy(
-                                    fontFamily = FontFamily.Monospace,
+                                    fontFamily = ThbCodeFontFamily,
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
@@ -638,7 +633,7 @@ private fun MusicTemplateTrackRow(
                     Text(
                         text = track.primaryBadgeIndex,
                         style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = ThbCodeFontFamily,
                             fontWeight = FontWeight.Bold
                         ),
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -683,7 +678,7 @@ private fun MusicTemplateTrackRow(
                         Text(
                             text = track.stageCode,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontFamily = FontFamily.Monospace,
+                                fontFamily = ThbCodeFontFamily,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 10.5.sp
                             ),
@@ -728,7 +723,7 @@ private fun MusicTemplateTrackRow(
                                 Text(
                                     text = code,
                                     style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = FontFamily.Monospace,
+                                        fontFamily = ThbCodeFontFamily,
                                         fontSize = 11.sp
                                     ),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
