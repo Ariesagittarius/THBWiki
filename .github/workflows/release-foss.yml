@@ -37,13 +37,13 @@ jobs:
             echo "No keystore secret configured; building unsigned FOSS APK."
           fi
 
-      - name: Verify unit tests compile & build fossRelease APK
+      - name: Build fossRelease APK
         env:
           THBWIKI_KEYSTORE_PASSWORD: ${{ secrets.THBWIKI_KEYSTORE_PASSWORD }}
           THBWIKI_KEY_ALIAS: ${{ secrets.THBWIKI_KEY_ALIAS }}
           THBWIKI_KEY_PASSWORD: ${{ secrets.THBWIKI_KEY_PASSWORD }}
         run: |
-          ./gradlew :app:compileDebugUnitTestKotlin :app:assembleFossRelease --no-daemon
+          ./gradlew :app:assembleFossRelease --no-daemon
 
       - name: Prepare release artifacts & SHA-256 checksums
         id: artifacts

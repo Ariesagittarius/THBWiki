@@ -1,8 +1,8 @@
 # THBWiki for Android
 
-[THBWiki（东方 Project 百科）](https://thwiki.cc) 的原生 Android 客户端，使用 Jetpack Compose 与 Material 3 编写，不依赖 WebView。
+[THBWiki（东方 Project 百科）](https://thwiki.cc) 的原生 Android 客户端，使用 Jetpack Compose 与 Material 3 编写，不使用 WebView。
 
-A native Android client for [THBWiki](https://thwiki.cc) built with Jetpack Compose and Material 3, without WebView.
+Native Android client for [THBWiki](https://thwiki.cc), written in Jetpack Compose and Material 3 without WebView.
 
 ## 界面预览
 
@@ -15,37 +15,37 @@ A native Android client for [THBWiki](https://thwiki.cc) built with Jetpack Comp
 
 ## 主要功能
 
-- **原生词条排版**：直接解析 MediaWiki 接口与页面 HTML，原生渲染信息框、音乐室（含音频试听）、双语歌词、展会作品目录、导航框、折叠块、消歧义页、东方幻存神签与 LaTeX 公式（JLaTeXMath），适配平板分栏与大屏阅读。
-- **检索与语义筛选**：支持按命名空间与标题范围过滤的 CirrusSearch 检索，以及基于 Semantic MediaWiki 的属性组合筛选、常用模板预设和词条语义反查。
-- **编辑与维护工具**：内置基于 Sora Editor 的 Wikitext / Lua / JSON 编辑器，支持语法高亮、补全提示、行内差异对比、预览诊断、HotCat 分类增删与模板表单编辑。
-- **社区与账号**：支持多账号登录切换、FlowThread 评论、监视列表、站内通知、最近更改、修订历史对比以及常用 MediaWiki 特殊页。
-- **阅读与离线**：支持词条离线缓存、书签、阅读历史、页内搜索、多套主题配色、字重调整与预测性返回手势。
+- **原生词条排版**：直接解析 MediaWiki API 与页面结构，原生渲染信息框、音乐室及内联音频、双语歌词、折叠块、导航框、消歧义、东方幻存神签和 LaTeX 公式（JLaTeXMath）。
+- **检索与语义筛选**：支持 CirrusSearch 命名空间与标题过滤，内置 Semantic MediaWiki（SMW）条件查询和词条属性反查。
+- **词条编辑**：内置 Wikitext / Lua / JSON 源码编辑器（语法高亮、补全、预览、行内对比），支持 HotCat 分类修改、表单编辑与模板查看。
+- **社区与离线**：支持多账号登录、FlowThread 评论、监视列表、站内通知、最近更改及常用特殊页；支持离线缓存、书签收藏与阅读历史。
+- **界面与适配**：支持手机与平板自适应布局、深浅色与多套配色、字重调节、滚动隐显底栏及预测性返回。
 
 ## 下载与安装
 
-- **GitHub Releases**：在 [Releases](https://github.com/Ariesagittarius/THBWiki/releases) 下载 `THBWiki-v*-foss-release.apk`（可使用 [Obtainium](https://obtainium.imranr.dev/) 跟踪更新）。
-- **F-Droid**：仓库包含 `fastlane/` 商店元数据与 `fdroid/cc.thbwiki.reader.yml` 构建脚本，供 F-Droid 收录构建。
+- **GitHub Releases**：在 [Releases](https://github.com/Ariesagittarius/THBWiki/releases) 下载 `THBWiki-v*-foss-release.apk`（可使用 [Obtainium](https://obtainium.imranr.dev/) 订阅更新）。
+- **F-Droid**：仓库包含 `fastlane/` 元数据与 `fdroid/cc.thbwiki.reader.yml` 构建配置。
 
 ## 从源码构建
 
-项目提供两种发布构建方式：
+项目提供两种发布构建：
 
-- **开源版（`fossRelease`）**：关闭应用内更新检查，移除 Google 专有依赖元数据块，用于 GitHub Releases 与 F-Droid：
+- **开源版（`fossRelease`）**：关闭应用内自更新，不含 Google 专有依赖元数据块，用于 GitHub Releases 与 F-Droid：
   ```bash
   ./gradlew :app:assembleFossRelease
   ```
-- **直装版（`release`）**：保留应用内更新检查，输出位于 `app/build/outputs/apk/release/app-release.apk`：
+- **直装版（`release`）**：保留应用内更新检查，产物位于 `app/build/outputs/apk/release/app-release.apk`：
   ```bash
   ./gradlew :app:assembleRelease
   ```
 
 ## 隐私与统计
 
-应用默认集成开源的 [PostHog Android SDK](https://github.com/PostHog/posthog-android)（MIT 协议），仅用于排查排版兼容问题和了解版本分布：
+应用默认接入开源的 [PostHog Android SDK](https://github.com/PostHog/posthog-android)（MIT 协议），仅用于基础匿名统计以排查排版与版本兼容问题：
 
-- 仅上报匿名页面访问、应用生命周期及基础版本/设备信息；
-- 不关联个人账号，不收集个人身份信息，已关闭录屏（Session Replay）；
-- 可随时在应用内 **设置 → 体验分析** 中关闭。
+- 仅记录匿名页面访问、生命周期及基础版本/设备分布；
+- 不关联个人账号，不采集身份信息，已关闭录屏（Session Replay）；
+- 可在应用内 **设置 → 体验分析** 中随时关闭。
 
 ## 开源协议
 

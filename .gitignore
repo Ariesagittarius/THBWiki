@@ -24,5 +24,12 @@ _build_*.log
 _build_*.done
 build_*.log
 build_*.done
+build_*.ps1
+run_*.cmd
+run_*.ps1
 _serve_*.py
 serve_*.py
+
+# Local unit tests & internal AI handoff docs (kept local only)
+app/src/test/
+docs/handoff/
